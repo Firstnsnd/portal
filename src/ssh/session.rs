@@ -297,6 +297,21 @@ async fn exec_command(
     Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
+/// Resolve the remote shell from the two probes: `shell_var` (`echo $SHELL`)
+/// then `argv0` (`echo $0`). The first non-empty, whitespace-trimmed value
+/// wins — `$SHELL` is the configured login shell, so it's preferred over
+/// `$0`, which only reflects whatever shell the server ran the probe under.
+/// `None` when both are empty.
+fn resolve_remote_shell(shell_var: &str, argv0: &str) -> Option<String> {
+    for candidate in [shell_var, argv0] {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
 /// SSH session that mirrors RealPtySession's interface
 pub struct SshSession {
     pub grid: Arc<Mutex<TerminalGrid>>,
@@ -628,25 +643,32 @@ impl SshSession {
             }
         };
 
-        // 3. Detect remote shell via a short-lived exec channel
-        if let Ok(mut exec_ch) = handle.channel_open_session().await {
-            if exec_ch.exec(false, "echo $SHELL").await.is_ok() {
-                let mut output = Vec::new();
-                loop {
-                    match exec_ch.wait().await {
-                        Some(russh::ChannelMsg::Data { data }) => output.extend_from_slice(&data),
-                        Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) | None => {
-                            break
+        // 3. Detect remote shell via a short-lived exec channel. `$SHELL`
+        //    carries the login shell path; when it's unset/empty (minimal
+        //    environments), fall back to `$0` — the shell running the probe —
+        //    so a usable name still lands instead of the "sh" guess.
+        let mut shell_var = String::new();
+        let mut argv0 = String::new();
+        for (probe, slot) in [("echo $SHELL", &mut shell_var), ("echo $0", &mut argv0)] {
+            if let Ok(mut exec_ch) = handle.channel_open_session().await {
+                if exec_ch.exec(false, probe).await.is_ok() {
+                    let mut output = Vec::new();
+                    loop {
+                        match exec_ch.wait().await {
+                            Some(russh::ChannelMsg::Data { data }) => output.extend_from_slice(&data),
+                            Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) | None => {
+                                break
+                            }
+                            _ => {}
                         }
-                        _ => {}
                     }
+                    *slot = String::from_utf8_lossy(&output).into_owned();
                 }
-                let shell_path = String::from_utf8_lossy(&output).trim().to_string();
-                if !shell_path.is_empty() {
-                    if let Ok(mut h) = shell_hint.lock() {
-                        *h = Some(shell_path);
-                    }
-                }
+            }
+        }
+        if let Some(shell_path) = resolve_remote_shell(&shell_var, &argv0) {
+            if let Ok(mut h) = shell_hint.lock() {
+                *h = Some(shell_path);
             }
         }
 
@@ -1453,4 +1475,53 @@ pub fn remove_known_hosts_key(host: &str, port: u16) -> Result<usize, String> {
     }
 
     Ok(removed_count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_remote_shell;
+
+    #[test]
+    fn prefers_shell_var_when_set() {
+        assert_eq!(
+            resolve_remote_shell("/bin/zsh", "/bin/zsh"),
+            Some("/bin/zsh".to_string())
+        );
+        // Even when $0 disagrees, $SHELL is the configured login shell.
+        assert_eq!(
+            resolve_remote_shell("/usr/local/bin/bash", "sh"),
+            Some("/usr/local/bin/bash".to_string())
+        );
+    }
+
+    #[test]
+    fn falls_back_to_argv0_when_shell_var_empty() {
+        // The core robustness case: $SHELL unset → the probe running shell.
+        assert_eq!(
+            resolve_remote_shell("", "/bin/zsh"),
+            Some("/bin/zsh".to_string())
+        );
+        assert_eq!(resolve_remote_shell("", "zsh"), Some("zsh".to_string()));
+    }
+
+    #[test]
+    fn trims_whitespace_and_skips_blank() {
+        // Leading/trailing whitespace is stripped; whitespace-only counts as
+        // empty and falls through to the next candidate.
+        assert_eq!(
+            resolve_remote_shell("  /bin/zsh \n", "zsh"),
+            Some("/bin/zsh".to_string())
+        );
+        assert_eq!(
+            resolve_remote_shell("   ", "/bin/bash"),
+            Some("/bin/bash".to_string())
+        );
+        assert_eq!(resolve_remote_shell(" \t ", "\n zsh "), Some("zsh".to_string()));
+    }
+
+    #[test]
+    fn both_empty_resolves_none() {
+        assert_eq!(resolve_remote_shell("", ""), None);
+        assert_eq!(resolve_remote_shell("   ", "\n\t"), None);
+    }
 }

@@ -1803,7 +1803,7 @@ impl PortalApp {
                 if let Some(cwd) = &session.cwd {
                     env.cwd = cwd.clone();
                 }
-                let wrapped = crate::terminal::ai_capture::wrap_command(&cmd);
+                let wrapped = crate::terminal::ai_capture::wrap_command(&cmd, &env.shell);
                 let capture = std::sync::Arc::new(std::sync::Mutex::new(
                     crate::terminal::ai_capture::AiCapture::for_wrapped(&cmd, &wrapped),
                 ));
@@ -1811,6 +1811,15 @@ impl PortalApp {
                 session
                     .kind
                     .set_ai_capture(Some(std::sync::Arc::clone(&capture)));
+                // Tell the shell to stop recording space-prefixed commands so
+                // the wrapper never lands in history (recorded at most once,
+                // before the option takes effect); the wrapper's write-back
+                // line records the bare command instead.
+                if let Some(setup) =
+                    crate::terminal::ai_capture::history_ignore_setup(&env.shell)
+                {
+                    session.write(&format!("{}\r", setup));
+                }
                 session.write(&wrapped);
                 session.write("\r");
 

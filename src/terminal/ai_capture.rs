@@ -43,10 +43,11 @@ pub type AiCaptureSlot =
 
 /// Wrap a user-confirmed command in the sentinel printers. Executed through
 /// the interactive shell (unchanged UX: the command still runs exactly where
-/// the user is), it types three lines:
+/// the user is), it types:
 ///
 /// ```text
-/// printf '__PORTAL_AI_%s__\n' BEGIN ; {
+///  printf '__PORTAL_AI_%s__\n' BEGIN ; {
+/// <history write-back: zsh `print -s`, bash `history -s`, else none>
 /// <cmd>
 /// } ; printf '\n__PORTAL_AI_DONE__:%s\n' "$?"
 /// ```
@@ -54,11 +55,61 @@ pub type AiCaptureSlot =
 /// The brace group keeps the command on its own lines so trailing comments or
 /// multiline bodies can't swallow the closing `}` / the final printf. No
 /// stderr redirection is needed: a PTY merges stdout and stderr already.
-pub fn wrap_command(cmd: &str) -> String {
-    format!(
-        "printf '__PORTAL_AI_%s__\\n' BEGIN ; {{\n{}\n}} ; printf '\\n__PORTAL_AI_DONE__:%s\\n' \"$?\"",
-        cmd
-    )
+///
+/// The leading space, together with the shell's "ignore space-prefixed
+/// commands" option installed by [`history_ignore_setup`], keeps the wrapper
+/// out of the shell's own history; the write-back line then records the *bare*
+/// command so up-arrow recalls exactly what a native keystroke would have.
+pub fn wrap_command(cmd: &str, shell: &str) -> String {
+    let writeback = match shell {
+        "zsh" => format!("print -s -- {}", shell_quote_ansi_c(cmd)),
+        "bash" => format!("history -s {}", shell_quote_ansi_c(cmd)),
+        _ => String::new(),
+    };
+    if writeback.is_empty() {
+        format!(
+            " printf '__PORTAL_AI_%s__\\n' BEGIN ; {{\n{}\n}} ; printf '\\n__PORTAL_AI_DONE__:%s\\n' \"$?\"",
+            cmd
+        )
+    } else {
+        format!(
+            " printf '__PORTAL_AI_%s__\\n' BEGIN ; {{\n{}\n{}\n}} ; printf '\\n__PORTAL_AI_DONE__:%s\\n' \"$?\"",
+            writeback, cmd
+        )
+    }
+}
+
+/// A one-line setup command the execution site types *before* the wrapper, so
+/// the shell stops recording space-prefixed commands. Space-prefixed itself,
+/// it is recorded at most once (before the option takes effect) and then
+/// suppresses itself. `None` for shells without an ignore-space toggle.
+pub fn history_ignore_setup(shell: &str) -> Option<&'static str> {
+    match shell {
+        "zsh" => Some(" setopt HIST_IGNORE_SPACE"),
+        "bash" => Some(" HISTCONTROL=\"${HISTCONTROL:+$HISTCONTROL:}ignorespace\""),
+        _ => None,
+    }
+}
+
+/// Single-line `$'…'` (ANSI-C) quoting for a history write-back: newlines and
+/// friends collapse to escapes so the write-back stays on one physical line
+/// (the wrapper's line structure survives multiline commands), while
+/// `print -s` / `history -s` reconstructs the real command for up-arrow recall.
+fn shell_quote_ansi_c(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    out.push_str("$'");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
 }
 
 /// Per-run capture state tapped into a session's output stream.
@@ -261,10 +312,11 @@ fn normalize_newlines(s: &str) -> String {
     out
 }
 
-/// Byte prefix of the wrapper's first echoed line. The echo is recognized by
-/// this anchor; a mangled `printf '` prefix is still accepted via the bare
-/// `__PORTAL_AI_` signature — ordinary output carries neither.
-const WRAPPER_ANCHOR: &[u8] = b"printf '__PORTAL_AI_";
+/// Byte prefix of the wrapper's first echoed line (leading space included).
+/// The echo is recognized by this anchor; a mangled ` printf '` prefix is
+/// still accepted via the bare `__PORTAL_AI_` signature — ordinary output
+/// carries neither.
+const WRAPPER_ANCHOR: &[u8] = b" printf '__PORTAL_AI_";
 const WRAPPER_SIGNATURE: &[u8] = b"__PORTAL_AI_";
 
 /// Lead budget: bytes that may pass without any wrapper signature before the
@@ -718,7 +770,7 @@ mod tests {
 
     #[test]
     fn wraps_command_with_split_sentinels() {
-        let wrapped = wrap_command("echo hi");
+        let wrapped = wrap_command("echo hi", "sh");
         // The typed line must contain the TEMPLATE forms (never the executed
         // markers), or the shell's echo would trip the capture.
         assert!(wrapped.contains("__PORTAL_AI_%s__"));
@@ -729,9 +781,76 @@ mod tests {
     }
 
     #[test]
+    fn wrapper_has_leading_space_for_all_shells() {
+        // The leading space is what lets the ignore-space option suppress the
+        // wrapper from history — it must be present even for unknown shells.
+        assert!(wrap_command("ls", "sh").starts_with(' '));
+        assert!(wrap_command("ls", "zsh").starts_with(' '));
+        assert!(wrap_command("ls", "bash").starts_with(' '));
+    }
+
+    #[test]
+    fn wrapper_records_bare_command_for_zsh_and_bash() {
+        let z = wrap_command("ls -la", "zsh");
+        assert!(z.starts_with(' '));
+        assert!(z.contains("print -s -- $'ls -la'"), "zsh write-back: {z}");
+        assert!(!z.contains("history -s"), "no bash write-back for zsh");
+
+        let b = wrap_command("ls -la", "bash");
+        assert!(b.starts_with(' '));
+        assert!(b.contains("history -s $'ls -la'"), "bash write-back: {b}");
+        assert!(!b.contains("print -s"), "no zsh write-back for bash");
+
+        // Unknown shell: leading space only, no write-back at all.
+        let s = wrap_command("ls -la", "sh");
+        assert!(s.starts_with(' '));
+        assert!(!s.contains("print -s"));
+        assert!(!s.contains("history -s"));
+    }
+
+    #[test]
+    fn wrapper_multiline_writeback_stays_on_one_line() {
+        // A multiline command's write-back must collapse newlines to `\n`
+        // escapes, or the wrapper's brace-group line structure breaks.
+        let z = wrap_command("echo a\necho b", "zsh");
+        let line = z.lines().nth(1).unwrap(); // the write-back line
+        assert!(
+            line.starts_with("print -s -- $'echo a\\necho b'"),
+            "line: {line}"
+        );
+        // It is a single physical line (no embedded real newline).
+        assert!(!line.contains('\n'));
+    }
+
+    #[test]
+    fn history_ignore_setup_is_shell_specific() {
+        assert_eq!(
+            history_ignore_setup("zsh"),
+            Some(" setopt HIST_IGNORE_SPACE")
+        );
+        let bash = history_ignore_setup("bash").unwrap();
+        assert!(bash.contains("HISTCONTROL"));
+        assert!(bash.contains("ignorespace"));
+        assert_eq!(history_ignore_setup("sh"), None);
+        assert_eq!(history_ignore_setup("fish"), None);
+    }
+
+    #[test]
+    fn display_rewrites_zsh_wrapper_with_writeback() {
+        // The full zsh wrapper (leading space + write-back line) still
+        // rewrites to just the bare command.
+        let cmd = "echo hi";
+        let mut cap = AiCapture::for_wrapped(cmd, &wrap_command(cmd, "zsh"));
+        let mut e = wrap_command(cmd, "zsh").into_bytes();
+        e.push(b'\r');
+        let echo = normalize_newlines(std::str::from_utf8(&e).unwrap()).into_bytes();
+        assert_eq!(cap.rewrite_display(&echo), b"echo hi\r\n");
+    }
+
+    #[test]
     fn captures_output_between_markers() {
         let mut cap = AiCapture::new();
-        cap.feed(wrap_command("echo hi").as_bytes());
+        cap.feed(wrap_command("echo hi", "sh").as_bytes());
         cap.feed(b"\r\n");
         // Shell echo + BEGIN + output + DONE.
         cap.feed(b"printf '__PORTAL_AI_%s__\\n' BEGIN ; {\r\necho hi\r\n} ; printf '\\n__PORTAL_AI_DONE__:%s\\n' \"$?\"\r\n");
@@ -836,14 +955,14 @@ mod tests {
     /// The echo bytes a line discipline sends back for `wrap_command("echo
     /// hi")` + Enter (templates intact, newlines expanded to `\r\n`).
     fn echoed_wrapper() -> Vec<u8> {
-        let mut e = wrap_command("echo hi").into_bytes();
+        let mut e = wrap_command("echo hi", "sh").into_bytes();
         e.push(b'\r');
         normalize_newlines(std::str::from_utf8(&e).unwrap()).into_bytes()
     }
 
     #[test]
     fn display_shows_only_bare_command_and_output() {
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let echo = echoed_wrapper();
         let d = cap.rewrite_display(&echo);
         cap.feed(&echo);
@@ -861,7 +980,7 @@ mod tests {
 
     #[test]
     fn display_echo_split_across_chunks_is_replaced() {
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let echo = echoed_wrapper();
         let (a, b) = echo.split_at(17);
         assert_eq!(cap.rewrite_display(a), b""); // held mid-match
@@ -874,7 +993,7 @@ mod tests {
     fn display_diverged_echo_still_shows_bare_command() {
         // First byte mangled (echo quirk / redraw): the rewrite must never
         // fall back to showing the wrapper — the bare command still renders.
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let mut echo = echoed_wrapper();
         echo[0] = b'X';
         assert_eq!(cap.rewrite_display(&echo), b"echo hi\r\n");
@@ -888,7 +1007,7 @@ mod tests {
         // A byte inside the `printf '` prefix gets mangled (echo quirk) —
         // the bare `__PORTAL_AI_` signature still recognizes the echo, the
         // junk prefix is dropped, and only the bare command renders.
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let mut echo = echoed_wrapper();
         echo[2] = b'@'; // breaks `printf '…` — signature still present
         assert_eq!(cap.rewrite_display(&echo), b"echo hi\r\n");
@@ -898,7 +1017,7 @@ mod tests {
     fn display_lookalike_output_without_signature_flows_verbatim() {
         // Ordinary output (no wrapper signature) before the lead budget is
         // passed through untouched once the rewrite gives up.
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let mut noise = Vec::new();
         for i in 0..80 {
             noise.extend_from_slice(format!("out {i}\r\n").as_bytes());
@@ -910,7 +1029,7 @@ mod tests {
 
     #[test]
     fn display_sentinels_split_across_chunks_are_hidden() {
-        let mut cap = AiCapture::for_wrapped("true", &wrap_command("true"));
+        let mut cap = AiCapture::for_wrapped("true", &wrap_command("true", "sh"));
         let echo = echoed_wrapper_for("true");
         cap.rewrite_display(&echo);
         cap.feed(&echo);
@@ -928,7 +1047,7 @@ mod tests {
 
     #[test]
     fn display_lookalike_lines_stay_visible() {
-        let mut cap = AiCapture::for_wrapped("true", &wrap_command("true"));
+        let mut cap = AiCapture::for_wrapped("true", &wrap_command("true", "sh"));
         cap.rewrite_display(&echoed_wrapper_for("true"));
         // No digits after DONE:, or non-marker text containing the prefix:
         // neither forms an executed marker line, so both render.
@@ -938,7 +1057,7 @@ mod tests {
 
     #[test]
     fn display_after_done_passes_through() {
-        let mut cap = AiCapture::for_wrapped("true", &wrap_command("true"));
+        let mut cap = AiCapture::for_wrapped("true", &wrap_command("true", "sh"));
         cap.rewrite_display(&echoed_wrapper_for("true"));
         cap.feed(b"__PORTAL_AI_BEGIN__\nout\n__PORTAL_AI_DONE__:0\n");
         assert!(cap.done);
@@ -966,7 +1085,7 @@ mod tests {
 
     /// Echo bytes for an arbitrary command's wrapper (tests above).
     fn echoed_wrapper_for(cmd: &str) -> Vec<u8> {
-        let mut e = wrap_command(cmd).into_bytes();
+        let mut e = wrap_command(cmd, "sh").into_bytes();
         e.push(b'\r');
         normalize_newlines(std::str::from_utf8(&e).unwrap()).into_bytes()
     }
@@ -976,7 +1095,7 @@ mod tests {
     /// `\r\n` with no prompt after it.
     fn echoed_wrapper_bash(cmd: &str) -> Vec<u8> {
         let mut e = Vec::new();
-        for (i, line) in wrap_command(cmd).split('\n').enumerate() {
+        for (i, line) in wrap_command(cmd, "sh").split('\n').enumerate() {
             if i > 0 {
                 e.extend_from_slice(b"> ");
             }
@@ -988,7 +1107,7 @@ mod tests {
 
     #[test]
     fn display_bash_ps2_prompts_are_tolerated() {
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let echo = echoed_wrapper_bash("echo hi");
         let d = cap.rewrite_display(&echo);
         cap.feed(&echo);
@@ -1000,7 +1119,7 @@ mod tests {
         // `> /tmp/x` as the command: bash echoes `> ` (PS2) + `> /tmp/x`.
         // The smallest-skip rule must resolve k=2, not k=0.
         let cmd = "> /tmp/x";
-        let mut cap = AiCapture::for_wrapped(cmd, &wrap_command(cmd));
+        let mut cap = AiCapture::for_wrapped(cmd, &wrap_command(cmd, "sh"));
         let echo = echoed_wrapper_bash(cmd);
         let d = cap.rewrite_display(&echo);
         cap.feed(&echo);
@@ -1009,7 +1128,7 @@ mod tests {
 
     #[test]
     fn display_bash_echo_split_across_chunks_is_replaced() {
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let echo = echoed_wrapper_bash("echo hi");
         let (a, b) = echo.split_at(echo.len() / 2);
         assert_eq!(cap.rewrite_display(a), b""); // held mid-match
@@ -1019,7 +1138,7 @@ mod tests {
     #[test]
     fn display_multiline_command_keeps_inner_lines() {
         let cmd = "echo a\necho b";
-        let mut cap = AiCapture::for_wrapped(cmd, &wrap_command(cmd));
+        let mut cap = AiCapture::for_wrapped(cmd, &wrap_command(cmd, "sh"));
         let echo = echoed_wrapper_bash(cmd);
         let d = cap.rewrite_display(&echo);
         cap.feed(&echo);
@@ -1032,7 +1151,7 @@ mod tests {
     fn echoed_wrapper_colored_ps2(cmd: &str) -> Vec<u8> {
         let prompt = "\u{1b}[38;5;208mcursh> \u{1b}[0m"; // 11 + 7 + 4 = 22 bytes
         let mut e = Vec::new();
-        for (i, line) in wrap_command(cmd).split('\n').enumerate() {
+        for (i, line) in wrap_command(cmd, "sh").split('\n').enumerate() {
             if i > 0 {
                 e.extend_from_slice(prompt.as_bytes());
             }
@@ -1044,7 +1163,7 @@ mod tests {
 
     #[test]
     fn display_ansi_colored_ps2_prompt_is_tolerated() {
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let echo = echoed_wrapper_colored_ps2("echo hi");
         let d = cap.rewrite_display(&echo);
         cap.feed(&echo);
@@ -1053,7 +1172,7 @@ mod tests {
 
     #[test]
     fn display_colored_ps2_split_across_chunks_is_replaced() {
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let echo = echoed_wrapper_colored_ps2("echo hi");
         let (a, b) = echo.split_at(echo.len() / 2);
         assert_eq!(cap.rewrite_display(a), b""); // held mid-match
@@ -1065,7 +1184,7 @@ mod tests {
         // A stray blank line between two echo lines (multi-line prompt
         // jitter) is noise — matching resumes after it; the wrapper never
         // shows.
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let mut echo = echoed_wrapper();
         let at = echo.iter().position(|&b| b == b'\n').unwrap() + 1;
         echo.splice(at..at, b"\r\n".to_vec());
@@ -1077,7 +1196,7 @@ mod tests {
     fn echoed_wrapper_fancy_ps2(cmd: &str) -> Vec<u8> {
         let prompt = "\u{1b}[1m\u{1b}[38;2;255;165;0muser\u{1b}[0m@\u{1b}[38;5;39mhost\u{1b}[0m \u{1b}[38;5;208mcursh\u{1b}[0m\u{1b}[38;5;46m❯\u{1b}[0m ";
         let mut e = Vec::new();
-        for (i, line) in wrap_command(cmd).split('\n').enumerate() {
+        for (i, line) in wrap_command(cmd, "sh").split('\n').enumerate() {
             if i > 0 {
                 e.extend_from_slice(prompt.as_bytes());
             }
@@ -1089,7 +1208,7 @@ mod tests {
 
     #[test]
     fn display_long_fancy_ps2_prompt_is_tolerated() {
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let echo = echoed_wrapper_fancy_ps2("echo hi");
         assert!(echo.len() > 240);
         let d = cap.rewrite_display(&echo);
@@ -1105,13 +1224,13 @@ mod tests {
         let sgr = b"\x1b[32m";
         let reset = b"\x1b[0m";
         let mut echo = Vec::new();
-        for line in wrap_command("echo hi").split('\n') {
+        for line in wrap_command("echo hi", "sh").split('\n') {
             echo.extend_from_slice(sgr);
             echo.extend_from_slice(line.as_bytes());
             echo.extend_from_slice(reset);
             echo.extend_from_slice(b"\r\n");
         }
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let d = cap.rewrite_display(&echo);
         cap.feed(&echo);
         assert_eq!(d, b"echo hi\r\n");
@@ -1121,7 +1240,7 @@ mod tests {
     fn display_readline_redraw_noise_is_tolerated() {
         // Horizontal-scroll redraws: `\r` + clear-to-EOL + re-rendered
         // prompt right in the middle of the echo.
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let mut echo = echoed_wrapper();
         let at = echo.iter().position(|&b| b == b'\n').unwrap() + 1;
         echo.splice(at..at, b"\r\x1b[2K\x1b[1mcursh> \x1b[0m".to_vec());
@@ -1137,7 +1256,7 @@ mod tests {
             .copied()
             .filter(|&b| b != b'\r')
             .collect::<Vec<u8>>();
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let d = cap.rewrite_display(&echo);
         cap.feed(&echo);
         assert_eq!(d, b"echo hi\r\n");
@@ -1149,7 +1268,7 @@ mod tests {
             .iter()
             .map(|&b| if b == b'\n' { 0u8 } else { b })
             .collect::<Vec<u8>>();
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let d = cap.rewrite_display(&echo);
         cap.feed(&echo);
         assert_eq!(d, b"echo hi\r\n");
@@ -1163,7 +1282,7 @@ mod tests {
         let prompt = b"\x1b[38;5;208mcursh> \x1b[0m";
         let mut echo = prompt.to_vec();
         echo.extend_from_slice(&echoed_wrapper());
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let d = cap.rewrite_display(&echo);
         cap.feed(&echo);
         assert_eq!(d, b"echo hi\r\n");
@@ -1174,7 +1293,7 @@ mod tests {
         // Echo disabled: the wrapper never comes back. Pre-signature output
         // is dropped with it, the run's own output renders, and no wrapper
         // text ever does.
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let mut stream = Vec::new();
         for i in 0..40 {
             stream.extend_from_slice(format!("line {i}\r\n").as_bytes());
@@ -1195,7 +1314,7 @@ mod tests {
     fn display_begin_in_lead_never_renders() {
         // Execution output arrives with no echo at all — BEGIN in the very
         // first bytes discards the pre-anchor buffer instead of showing it.
-        let mut cap = AiCapture::for_wrapped("true", &wrap_command("true"));
+        let mut cap = AiCapture::for_wrapped("true", &wrap_command("true", "sh"));
         let raw = &b"__PORTAL_AI_BEGIN__\r\nok\r\n__PORTAL_AI_DONE__:2\r\n"[..];
         let d = cap.rewrite_display(raw);
         cap.feed(raw);
@@ -1207,7 +1326,7 @@ mod tests {
     #[test]
     fn display_split_mid_escape_sequence_is_replaced() {
         // Chunk boundary lands inside a prompt's ANSI sequence.
-        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi"));
+        let mut cap = AiCapture::for_wrapped("echo hi", &wrap_command("echo hi", "sh"));
         let echo = echoed_wrapper_fancy_ps2("echo hi");
         // Split right after the ESC of the second line's prompt.
         let second_esc = echo
