@@ -2,7 +2,7 @@
 
 All notable changes to Portal will be documented in this file.
 
-## [Unreleased]
+## [0.19.11] - 2026-12-04
 
 ### Fixed
 
