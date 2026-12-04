@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 
 use crate::config::{ResolvedAuth, ResolvedProxy};
 use crate::terminal::metrics::MetricsSnapshot;
-use crate::terminal::{CellAttrs, TerminalGrid, VteHandler};
+use crate::terminal::{CellAttrs, TerminalGrid};
 
 #[derive(Clone)]
 pub struct JumpHostInfo {
@@ -273,6 +273,11 @@ pub async fn connect_via_jump(
     Ok(handle)
 }
 
+/// Cap on how long a probe exec may run before we give up and treat it as
+/// failed. Some restricted servers accept the channel but never send EOF;
+/// without this the session would stall in Connecting forever.
+const EXEC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Execute a one-off command over an open SSH handle and return stdout.
 async fn exec_command(
     handle: &Arc<russh::client::Handle<SshClient>>,
@@ -286,14 +291,19 @@ async fn exec_command(
         .exec(false, cmd)
         .await
         .map_err(|e| format!("exec: {}", e))?;
-    let mut output = Vec::new();
-    loop {
-        match channel.wait().await {
-            Some(russh::ChannelMsg::Data { data }) => output.extend_from_slice(&data),
-            Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) | None => break,
-            _ => {}
+    let output = tokio::time::timeout(EXEC_TIMEOUT, async {
+        let mut output = Vec::new();
+        loop {
+            match channel.wait().await {
+                Some(russh::ChannelMsg::Data { data }) => output.extend_from_slice(&data),
+                Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) | None => break,
+                _ => {}
+            }
         }
-    }
+        output
+    })
+    .await
+    .map_err(|_| "command timed out".to_string())?;
     Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
@@ -652,17 +662,25 @@ impl SshSession {
         for (probe, slot) in [("echo $SHELL", &mut shell_var), ("echo $0", &mut argv0)] {
             if let Ok(mut exec_ch) = handle.channel_open_session().await {
                 if exec_ch.exec(false, probe).await.is_ok() {
-                    let mut output = Vec::new();
-                    loop {
-                        match exec_ch.wait().await {
-                            Some(russh::ChannelMsg::Data { data }) => output.extend_from_slice(&data),
-                            Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) | None => {
-                                break
+                    // A restricted server may never send EOF; bound the wait
+                    // so the shell probe can't stall the connection.
+                    let probe_result = tokio::time::timeout(EXEC_TIMEOUT, async {
+                        let mut output = Vec::new();
+                        loop {
+                            match exec_ch.wait().await {
+                                Some(russh::ChannelMsg::Data { data }) => output.extend_from_slice(&data),
+                                Some(russh::ChannelMsg::Eof)
+                                | Some(russh::ChannelMsg::Close)
+                                | None => break,
+                                _ => {}
                             }
-                            _ => {}
                         }
+                        output
+                    })
+                    .await;
+                    if let Ok(output) = probe_result {
+                        *slot = String::from_utf8_lossy(&output).into_owned();
                     }
-                    *slot = String::from_utf8_lossy(&output).into_owned();
                 }
             }
         }
@@ -938,42 +956,18 @@ impl SshSession {
                                 &zmodem_bridge,
                                 &data,
                                 |bytes| {
-                                    // Display path goes through the AI
-                                    // capture's echo rewrite when armed;
-                                    // the taps below see the raw bytes.
-                                    let display =
-                                        crate::terminal::ai_capture::display_bytes(
-                                            &ai_capture,
-                                            bytes,
-                                        );
-                                    if let Ok(mut g) = grid.lock() {
-                                        let mut handler = VteHandler {
-                                            grid: &mut g,
-                                            attrs: &mut attrs,
-                                        };
-                                        for &byte in &display {
-                                            parser.advance(&mut handler, byte);
-                                        }
-                                        // One bump per chunk — the renderer's
-                                        // visible-rows cache keys on this version.
-                                        g.version = g.version.wrapping_add(1);
-                                    }
-                                    // Asciicast tap (outside the grid lock;
-                                    // stderr merges into the same stream).
-                                    if let Ok(mut slot) = recorder.lock() {
-                                        if let Some(rec) = slot.as_mut() {
-                                            rec.output(bytes);
-                                        }
-                                    }
-                                    // AI run-feedback tap (same tap point;
-                                    // only armed while a capture is active).
-                                    if let Ok(slot) = ai_capture.lock() {
-                                        if let Some(cap) = slot.as_ref() {
-                                            if let Ok(mut cap) = cap.lock() {
-                                                cap.feed(bytes);
-                                            }
-                                        }
-                                    }
+                                    // Display rewrite → VTE parse → version bump →
+                                    // asciicast tap → AI capture tap live in one
+                                    // shared choreography with the local PTY reader
+                                    // (terminal::feed_chunk) so the two paths can't drift.
+                                    crate::terminal::feed_chunk(
+                                        &mut parser,
+                                        &mut attrs,
+                                        &grid,
+                                        &recorder,
+                                        &ai_capture,
+                                        bytes,
+                                    );
                                 },
                             );
                             // Wake the UI: new output painted, or the
@@ -1396,7 +1390,7 @@ pub async fn test_connection(
 /// Returns Ok(lines_removed) on success or Err(message) on failure.
 pub fn remove_known_hosts_key(host: &str, port: u16) -> Result<usize, String> {
     use std::fs::File;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader};
 
     // Resolve the known_hosts path via dirs::home_dir rather than $HOME —
     // HOME is normally unset on Windows (USERPROFILE is the equivalent),
@@ -1466,13 +1460,15 @@ pub fn remove_known_hosts_key(host: &str, port: u16) -> Result<usize, String> {
         return Err("No matching host key found in known_hosts".to_string());
     }
 
-    // Write back the filtered lines
-    let mut file = File::create(&known_hosts_path)
-        .map_err(|e| format!("Failed to open known_hosts for writing: {}", e))?;
-
+    // Write back the filtered lines atomically (temp + fsync + rename, 0600)
+    // so a crash mid-write can't leave known_hosts truncated or world-readable.
+    let mut contents = String::new();
     for line in lines {
-        writeln!(file, "{}", line).map_err(|e| format!("Failed to write to known_hosts: {}", e))?;
+        contents.push_str(&line);
+        contents.push('\n');
     }
+    crate::config::atomic_write_private_file(&known_hosts_path, contents.as_bytes())
+        .map_err(|e| format!("Failed to write known_hosts: {}", e))?;
 
     Ok(removed_count)
 }

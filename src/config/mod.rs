@@ -162,7 +162,7 @@ impl std::fmt::Display for PortForwardConfig {
 use uuid::Uuid;
 
 /// Authentication method for SSH connections (LEGACY — kept for migration/fallback)
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(tag = "type")]
 pub enum AuthMethod {
     #[default]
@@ -184,6 +184,21 @@ pub enum AuthMethod {
     /// Delegate authentication to the local ssh-agent (SSH_AUTH_SOCK).
     #[serde(rename = "agent")]
     Agent,
+}
+
+// AuthMethod is the LEGACY scheme but can still carry a plaintext password /
+// key / passphrase (restored from the keychain during load_hosts, before the
+// migration re-keys it). Its Debug must never print those, since HostEntry
+// (which derives Debug) embeds AuthMethod.
+impl std::fmt::Debug for AuthMethod {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AuthMethod::None => f.write_str("None"),
+            AuthMethod::Password { .. } => f.write_str("Password(<redacted>)"),
+            AuthMethod::Key { .. } => f.write_str("Key(<redacted>)"),
+            AuthMethod::Agent => f.write_str("Agent"),
+        }
+    }
 }
 
 // ── Credential (first-class entity) ─────────────────────────────────
@@ -272,7 +287,7 @@ impl Credential {
 
 /// Resolved authentication data (transient, in-memory only).
 /// Built on-demand by `resolve_auth` — loads secrets from keychain.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum ResolvedAuth {
     None,
     Password {
@@ -284,6 +299,19 @@ pub enum ResolvedAuth {
     },
     /// Try the keys held by the local ssh-agent (SSH_AUTH_SOCK).
     Agent,
+}
+
+// ResolvedAuth carries a live password / private key / passphrase. Any
+// `{:?}`/`dbg!`/`unwrap`-panic must not print those to logs or stderr.
+impl std::fmt::Debug for ResolvedAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ResolvedAuth::None => f.write_str("None"),
+            ResolvedAuth::Password { .. } => f.write_str("Password(<redacted>)"),
+            ResolvedAuth::Key { .. } => f.write_str("Key(<redacted>)"),
+            ResolvedAuth::Agent => f.write_str("Agent"),
+        }
+    }
 }
 
 // ── Proxy (per-host outbound connection path) ───────────────────────
@@ -319,13 +347,27 @@ pub struct ProxyConfig {
 
 /// A proxy with secrets resolved (transient, in-memory only) — what the
 /// transport layer actually dials through.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ResolvedProxy {
     pub kind: ProxyKind,
     pub host: String,
     pub port: u16,
     pub username: Option<String>,
     pub password: Option<String>,
+}
+
+// ResolvedProxy holds a resolved proxy password; Debug prints the non-secret
+// fields and redacts the password.
+impl std::fmt::Debug for ResolvedProxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedProxy")
+            .field("kind", &self.kind)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// A saved host/connection entry

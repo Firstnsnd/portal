@@ -2,6 +2,18 @@
 
 All notable changes to Portal will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- **SSH probe exec no longer hangs the session** - A server that accepts the `exec` channel but never sends EOF used to stall the connection in `Connecting` indefinitely. Shell, OS, architecture, ZMODEM, and metrics probes now time out after 10s and fall back gracefully.
+- **Host-key removal now writes `known_hosts` atomically** - Removing a changed host key rewrites the file via a temp-file + fsync + rename (owner-only `0600`) instead of a truncating write, so a crash mid-write can no longer corrupt `known_hosts`.
+- **Credential types no longer leak secrets through `Debug`** - `AuthMethod`, `ResolvedAuth`, and `ResolvedProxy` now use redacting `Debug` impls, so passwords and private keys never appear in logs or error output.
+
+### Changed
+
+- **Unified terminal tap choreography** - The local PTY and SSH output paths now share one `feed_chunk` routine (display rewrite, VTE parse, grid version bump, asciicast tap, AI capture tap) instead of two drift-prone copies. No user-visible change.
+
 ## [0.18.8] - 2026-11-14
 
 ### Added

@@ -77,9 +77,9 @@ fn make_recorder_slot(
 }
 
 /// Shared reader-side chunk handling: AI display rewrite → VTE parse into the
-/// grid → version bump → asciicast tap → AI capture tap. Both platform
-/// constructors call this so the choreography can't drift.
-fn feed_chunk(
+/// grid → version bump → asciicast tap → AI capture tap. Both local platform
+/// constructors AND the SSH task call this so the choreography can't drift.
+pub(crate) fn feed_chunk(
     parser: &mut Parser,
     attrs: &mut CellAttrs,
     grid: &Arc<Mutex<TerminalGrid>>,
