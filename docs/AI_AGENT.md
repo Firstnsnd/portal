@@ -1,0 +1,220 @@
+# Portal AI Assistant — File Agent + Session Control
+
+The AI drawer's **Agent mode** lets the model read and edit files directly,
+see the window's terminal sessions, and — with explicit human approval —
+run commands in them and manage tabs/panes. This document describes what it
+does, the safety model, and the known risks. The composer input recalls
+sent history with ↑/↓ (shell-style, multiline caret motion unaffected).
+
+## One conversation, two capability modes
+
+Every tab has ONE continuous AI conversation. **Chat / Agent** at the top of
+the drawer is a capability switch over that single conversation: the
+transcript, wire history, tool cards and streaming state are shared and
+continuous across switches.
+
+- **Chat** — no tools advertised; the command-assistant prompt (suggests
+  commands as ```sh blocks; Run → manual confirm executes them).
+- **Agent** — the file tools + session tools below, plus the agent prompt.
+
+The switch is disabled (with a tooltip) while a turn is running: the shared
+conversation must not change capabilities mid-turn.
+
+## Tools
+
+| Tool | Arguments | Approval | Effect |
+|---|---|---|---|
+| `list_dir` | `scope`, `path` | none | Directory listing (name, type, size) |
+| `read_file` | `scope`, `path` | none | Read a UTF-8 text file (≤ 2 MB) |
+| `write_file` | `scope`, `path`, `content` | diff modal, auto-apply eligible | Create or fully overwrite a file |
+| `edit_file` | `scope`, `path`, `old_string`, `new_string` | diff modal, auto-apply eligible | Replace exactly one unique occurrence |
+| `list_sessions` | — | none | Fresh roster of this window's tabs/sessions |
+| `switch_tab` | `tab_id` | **none** | Pure view change; the user sees it immediately |
+| `close_tab` | `tab_id` | action modal | Shut a tab down; the window's last tab is refused |
+| `run_command` | `command`, `session_id?` | **command modal — never auto-apply** | Type the command into one session, capture its output |
+| `new_tab` | `cwd?` | action modal | Open a local tab; an inaccessible `cwd` is refused without raising permission dialogs |
+| `connect_host` | `name` | action modal | Open a tab connected to a **configured host entry matched by exact saved name** |
+| `split_pane` | `tab_id?`, `direction?` | action modal | Split a pane (horizontal default) |
+
+- **Scope** is per file-tool call: `local` (the machine Portal runs on) or
+  `remote` (the connected remote host over SFTP). With no SFTP session
+  connected, remote calls fail with "no remote session connected" — Portal
+  never connects implicitly.
+- Reads are capped before re-entering model context (40k characters for
+  `read_file` results, 500 entries per listing).
+- `edit_file` verifies `old_string` matches the file's **current** content
+  exactly once, both at plan time and again at apply time (drift guard).
+
+## Safety model — approval matrix
+
+Portal's rule — *the AI never acts without the user* — is enforced
+structurally, per tool class:
+
+- **File writes** show the real on-disk diff (absolute path, scope badge,
+  byte counts) in a modal; **Apply** writes, **Reject** feeds "the user
+  rejected this change" back to the model. The modal renders statistics and
+  a preview; **Open full diff** lifts the complete diff into a **full-window
+  review surface covering the content display area only** (the real tab bar
+  and status bar stay visible; the nav sidebar, terminal, and AI drawer are
+  covered while it is open and return when it closes via the surface's ✕;
+  the file list takes the sidebar's slot and tone,
+  the diff the terminal's; line numbers for both sides, `+N −M` header) that
+  carries its own
+  Apply/Reject in a footer styled like the tab bar while the same approval is
+  still pending, so a large change
+  can be reviewed and decided in one place. **Auto-apply** (session-scoped,
+  default OFF) skips *file-write* modals only; applied writes still leave a
+  card in the transcript.
+- **Multi-file turns stay readable.** Consecutive file-write cards in one
+  turn share a single transcript bubble listing every changed file (scope,
+  path, per-file status and `+N −M`, combined totals in the header). The
+  full-diff viewer is a two-column takeover surface: the file list on the left
+  (path + stats, current row highlighted, in the sidebar's slot and tone), the
+  selected file's complete diff on the terminal-toned body — clicking a row
+  switches it. Diff text is selectable: dragging selects lines and the
+  right-click menu offers send-to-AI (into the composer), copy selected, and
+  copy whole diff (the complete diff, not just the rendered tail). From a
+  pending approval,
+  Apply/Reject ride along in the viewer's footer.
+- **`run_command` is NEVER bypassed by auto-apply.** Every call parks on a
+  modal that shows the target session (`tab N · session M (host)`) and the
+  exact command line before anything is typed; only **Apply** arms it. This
+  is the hard safety rule, enforced in the approval routing and pinned by a
+  dedicated end-to-end test (`run_command_parks_for_approval_even_with_auto_apply`).
+- **Structural actions** (`close_tab`, `new_tab`, `connect_host`,
+  `split_pane`) each park on an action modal describing exactly what will
+  happen; the last tab of a window cannot be closed at all.
+- **Reads and `switch_tab` need no approval** — they touch nothing beyond
+  the model context or the window's active-tab pointer.
+- **`connect_host` accepts configured names only.** The model cannot make
+  Portal connect to an arbitrary host or supply credentials; an unmatched
+  name fails with the list of configured names.
+- **Window binding.** Every session request carries the originating
+  window's viewport id; the GUI-side executor refuses requests whose window
+  no longer exists or does not match, so one window's drawer can never
+  steer another window.
+- **Labels only.** The roster and every tool result carry display labels
+  (`tab 12 "Terminal 12"`, `user@prod-01`, state, cwd) — never credentials.
+- **Shell history hygiene.** An AI-run command is wrapped in sentinel
+  printers; the wrapper itself is kept out of the shell's history and the
+  history write-back records the *bare* command, so up-arrow recalls exactly
+  what a native keystroke would have.
+- **Stop semantics.** Stop is checked *during* a model request too: the
+  streaming read loop polls the abort flag between chunks (connection closed
+  when set) and the run finalizes as stopped, not failed; the request also
+  carries bounded connect (15s) and inter-chunk read (180s) timeouts so a
+  stalled connection cannot wedge the run. Abort while an approval modal is
+  open counts as Reject. Abort while a command's output is being captured
+  detaches the output tap immediately (guarded so a newer run's capture is
+  never removed) and reports the partial output as "stopped by the user". A
+  command that never prints its completion marker is reported as partial
+  after 120s.
+- Local writes use an atomic replace that preserves the file's permissions;
+  remote writes go through the SFTP task like any other transfer.
+- The API key is fetched from the system keychain as before and never logged.
+
+## Session awareness & addressing contract
+
+The system prompt embeds a roster of the hosting window's tabs/sessions —
+stable ids, titles, active/focused markers, kinds, hosts, states, working
+directories. The contract the model is held to:
+
+- Address sessions and tabs **only** by ids taken from the roster or a fresh
+  `list_sessions` result; never guess or invent ids.
+- Ids are unique across the whole process (tabs and sessions share one
+  counter) and valid for the process lifetime only — they are not persisted;
+  session restore assigns new ones.
+- A stale id produces a recoverable error listing the ids that DO exist,
+  prompting a fresh `list_sessions`.
+
+## History management & wire degradation
+
+- The wire history is trimmed to the last 160 items by dropping **whole
+  turn groups** from the head — an `AssistantToolUse` is never separated
+  from its `ToolResults`. The displayed transcript is never trimmed.
+- Chat-mode turns advertise no tools; any tool-carrying history is degraded
+  to plain text echoes (tool name + argument summary, capped) on **both**
+  backends, because Anthropic rejects tool history without a `tools` block
+  and OpenAI-compatible servers vary in their `role:"tool"` support.
+
+## Known risks
+
+- **Prompt injection.** File content *and command output* are model input;
+  a malicious file or command can contain instructions the model may follow
+  and turn into tool calls. The mitigations are structural, not textual:
+  every effective action still passes a human gate — diff modals for file
+  writes, the command modal for every `run_command` (auto-apply never
+  bypasses it), action modals for tab/pane/host changes. Treat auto-apply
+  as "I have reviewed the task scope"; keep it off when browsing untrusted
+  content. Model-side hardening is best-effort only and cannot be relied
+  upon.
+- **Model tool support.** The agent uses native tool calling (OpenAI
+  `tools`/`tool_calls`, Anthropic `tools`/`tool_use`). Models without tool
+  support fail with the provider's error (typically HTTP 400) surfaced in
+  the drawer; there is no text-protocol fallback.
+- **Blocking waits.** Stop takes effect at turn/tool boundaries; a model
+  request or an SFTP round-trip in progress finishes (or times out) first.
+  Waiting on a command's output is interruptible immediately (the tap is
+  detached); waiting on an approval ends the turn as Reject.
+- **Large diffs / long outputs.** Approval previews and tool cards cap the
+  rendered diff with a hidden-lines note; the full diff (up to 4 000 lines,
+  with an explicit "N more lines not shown" note beyond that) is reachable
+  through **Open full diff** (the full-diff review surface), and the full
+  before/after is still what gets written. In a multi-file group the viewer
+  shows one file at a time —
+  switch via the left-hand list. `run_command` feedback keeps the last 4000 characters of output
+  and marks partial output after the 120s completion timeout — verify
+  long-running effects directly in the terminal.
+
+## Manual smoke checklist
+
+With a real model configured (Settings → AI) and a throwaway directory:
+
+1. **Local write**: Agent mode → "create /tmp/portal-agent-test/hello.txt
+   containing a greeting" → approve the diff → file exists with the content.
+2. **Local edit**: "append today's date to hello.txt" → the model should
+   `read_file` first, then `edit_file` → approve → verify content.
+3. **Reject path**: ask for a further edit → **Reject** → the model should
+   acknowledge and not re-attempt the same edit.
+4. **Remote**: connect SFTP → "append a comment line to <remote file copy>"
+   → approve → refresh the SFTP panel and verify the remote content.
+5. **Auto-apply**: enable the switch → a write lands without the modal but
+   with a transcript card.
+6. **Stop**: start a multi-step task → press Stop → the run ends at the next
+   boundary; no pending approval should linger.
+7. **Roster**: "列出当前打开的会话" → a `list_sessions` card with ids.
+8. **Switch tab**: "切到 tab N" → the window switches immediately, no modal.
+9. **Run a command**: "在 <会话> 执行 df -h" → a command modal shows the
+   target and the exact command → **Apply** types it into that terminal and
+   the output comes back as a tool result; **Reject** tells the model and
+   nothing is typed.
+10. **Auto-apply never bypasses commands**: with auto-apply ON, a
+    `run_command` still shows the command modal.
+11. **Structural actions**: "新建一个 tab" / "连接 <主机>" / "分屏" /
+    "关闭 tab N" → action modals; the last tab cannot be closed.
+12. **Stop mid-command**: ask it to run `tail -f <file>` → Apply → Stop →
+    the run ends with partial output and the terminal behaves normally
+    afterwards.
+13. **History continuity**: chat about a topic → switch to Agent → the
+    earlier turns are still visible and referenced (one conversation).
+
+## Implementation map
+
+- `src/llm/` — tool-aware wire format + SSE tool-call accumulators
+  (`stream_chat_with_tools`); `degrade_tool_history` + `trim_history`
+  (`MAX_HISTORY_ITEMS`).
+- `src/agent/` — UI-agnostic core: `tools.rs` (11 schemas + strict parsing
+  + approval routing), `session.rs` (request channel, roster rendering,
+  `ArmedCommand`), `runner.rs` (loop, approvals, command-output polling),
+  `store.rs` (`FileStore`; `LocalStore`, `RemoteStore`), `diff.rs`
+  (Myers line diff).
+- `src/terminal/ai_capture.rs` — sentinel wrapping, output capture, display
+  rewrite, `run_command_result` formatting.
+- `src/app/ai_session_bridge.rs` — the GUI-side executor: roster snapshots,
+  id resolution, request execution, command arming.
+- `src/ui/types/session.rs` — `TerminalSession::run_ai_command`, the single
+  arming point shared by the Run-confirm path and the `run_command` tool.
+- `src/ui/views/ai_drawer.rs` — mode switch (locked while running),
+  transcript, tool cards, the three-arm approval modal, auto-apply/Stop.
+- `src/sftp/` — `ListDirSync`/`ReadFileSync`/`WriteFileSync` commands acked
+  through a oneshot, bypassing the GUI-polled response queue.

@@ -1,106 +1,133 @@
 //! # Per-tab AI chat state
 //!
-//! The chat drawer and draggable orb share this state. The LLM runner thread
-//! updates it through the shared [`AiChatHandle`] (an `Arc<Mutex<..>>`) so the
-//! UI never holds a mutable borrow across the network trip.
+//! The chat drawer and draggable orb share this state. There is ONE
+//! conversation per tab: the transcript, wire history, streaming text,
+//! approvals and errors all live in [`crate::agent::types::AgentRunState`]
+//! behind the shared `agent` handle. Chat and Agent mode are capability
+//! switches over that one conversation (see [`begin_ai_turn`]); this struct
+//! keeps only the drawer's own UI concerns.
 
 use std::sync::{Arc, Mutex};
 
-use crate::llm::types::{ChatMessage, ChatRole, ExecutionEnvironment};
+use crate::agent::diff::DiffView;
+use crate::agent::types::AgentRunHandle;
+use crate::llm::types::{ExecutionEnvironment, ToolSpec};
 
 /// Shared handle the background runner and the UI both use to read/write state.
 pub type AiChatHandle = Arc<Mutex<AiChatState>>;
+
+/// One changed file inside the docked full-diff viewer.
+#[derive(Debug, Clone)]
+pub struct DiffViewerFile {
+    /// Target path as shown in the viewer's file list.
+    pub path: String,
+    pub diff: Arc<DiffView>,
+}
+
+/// The docked full-diff viewer's contents. Tool cards and approval modals
+/// only show stats/preview; this carries the complete diffs the viewer
+/// panel renders — one entry per changed file: the list on the left, the
+/// selected file's diff on the right. `pending_call_id` links the viewer to
+/// an open file-write approval: when set and still matching the pending
+/// approval, the viewer shows Apply/Reject so the decision can be made
+/// inside the large view.
+#[derive(Debug, Clone)]
+pub struct DiffViewerState {
+    pub files: Vec<DiffViewerFile>,
+    /// Index into `files` of the file shown on the right.
+    pub selected: usize,
+    pub pending_call_id: Option<String>,
+}
+
+impl DiffViewerState {
+    /// A viewer with exactly one file (the approval-modal entry point).
+    pub fn single(
+        path: impl Into<String>,
+        diff: DiffView,
+        pending_call_id: Option<String>,
+    ) -> Self {
+        Self {
+            files: vec![DiffViewerFile {
+                path: path.into(),
+                diff: Arc::new(diff),
+            }],
+            selected: 0,
+            pending_call_id,
+        }
+    }
+}
 
 /// State of one tab's AI chat (drawer + orb).
 #[derive(Debug, Clone)]
 pub struct AiChatState {
     /// Whether the drawer is open.
     pub open: bool,
-    /// Complete, non-streaming conversation history (user + finished assistant).
-    pub messages: Vec<ChatMessage>,
-    /// The in-flight assistant reply being streamed, if any.
-    pub streaming: Option<StreamingBuf>,
     /// Draft text in the composer.
     pub input: String,
-    /// Last error to surface (e.g. missing key, HTTP error).
-    pub error: Option<String>,
-    /// A request is in flight.
-    pub running: bool,
     /// Drag offset of the orb relative to its default bottom-right anchor.
     pub orb_offset: egui::Vec2,
     /// A command awaiting user confirmation before running (from a code block).
     pub confirm_run: Option<String>,
     /// A command queued to run on the next frame (see `Tab::pending_ai_command`).
     pub pending_run: Option<String>,
+    /// Drawer mode: false = command chat (no tools advertised), true = file
+    /// agent (file tools advertised + agent prompt). Per-tab; the transcript
+    /// is shared and continuous across switches.
+    pub agent_mode: bool,
+    /// Unified run state (transcript, wire history, streaming, approvals,
+    /// errors). Shared with the runner thread; lives for the tab's lifetime.
+    pub agent: AgentRunHandle,
+    /// Currently open full-diff viewer, if any.
+    pub diff_viewer: Option<DiffViewerState>,
+    /// Sent messages for the composer's Up/Down history recall, oldest
+    /// first, capped at [`MAX_INPUT_HISTORY`].
+    pub input_history: Vec<String>,
+    /// Index into [`Self::input_history`] while navigating with the arrow
+    /// keys; `None` when not navigating (the composer shows the live draft).
+    pub history_pos: Option<usize>,
+    /// Draft saved when history recall starts, restored when navigating past
+    /// the newest entry.
+    pub history_draft: Option<String>,
 }
 
-/// A streaming assistant reply chunk (role is always Assistant while streaming).
-#[derive(Debug, Clone)]
-pub struct StreamingBuf {
-    pub text: String,
+/// Cap on [`AiChatState::input_history`] — oldest entries drop first.
+pub const MAX_INPUT_HISTORY: usize = 100;
+
+impl AiChatState {
+    /// Record a sent message for the composer's Up/Down recall. Consecutive
+    /// duplicates collapse (pressing Enter twice on the same text must not
+    /// eat two history steps) and the buffer keeps its cap.
+    pub fn record_input_history(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        if self.input_history.last().map(|last| last != text) != Some(false) {
+            self.input_history.push(text.to_owned());
+        }
+        if self.input_history.len() > MAX_INPUT_HISTORY {
+            let overflow = self.input_history.len() - MAX_INPUT_HISTORY;
+            self.input_history.drain(0..overflow);
+        }
+        self.history_pos = None;
+        self.history_draft = None;
+    }
 }
 
 impl Default for AiChatState {
     fn default() -> Self {
         Self {
             open: false,
-            messages: Vec::new(),
-            streaming: None,
             input: String::new(),
-            error: None,
-            running: false,
             orb_offset: egui::Vec2::ZERO,
             confirm_run: None,
             pending_run: None,
+            agent_mode: false,
+            agent: Arc::new(Mutex::new(crate::agent::types::AgentRunState::default())),
+            diff_viewer: None,
+            input_history: Vec::new(),
+            history_pos: None,
+            history_draft: None,
         }
-    }
-}
-
-impl AiChatState {
-    /// Push a finished user message into history.
-    pub fn push_user(&mut self, text: impl Into<String>) {
-        self.messages.push(ChatMessage::user(text));
-    }
-
-    /// Begin (or continue) streaming an assistant reply.
-    pub fn begin_stream(&mut self) {
-        if self.streaming.is_none() {
-            self.streaming = Some(StreamingBuf {
-                text: String::new(),
-            });
-        }
-        self.running = true;
-        self.error = None;
-    }
-
-    /// Append a token to the streaming reply.
-    pub fn append_token(&mut self, token: &str) {
-        if let Some(buf) = self.streaming.as_mut() {
-            buf.text.push_str(token);
-        }
-    }
-
-    /// Finalize the streaming reply into history.
-    pub fn finish_stream(&mut self) {
-        if let Some(buf) = self.streaming.take() {
-            if !buf.text.is_empty() {
-                self.messages.push(ChatMessage::assistant(buf.text));
-            }
-        }
-        self.running = false;
-    }
-
-    /// Abort the streaming reply on error.
-    pub fn fail(&mut self, err: impl Into<String>) {
-        // Keep any partial text as a finished assistant message so the user
-        // still sees what was generated before the failure.
-        if let Some(buf) = self.streaming.take() {
-            if !buf.text.is_empty() {
-                self.messages.push(ChatMessage::assistant(buf.text));
-            }
-        }
-        self.error = Some(err.into());
-        self.running = false;
     }
 }
 
@@ -146,11 +173,89 @@ impl ExecutionEnvironment {
     }
 }
 
+/// Everything the agent system prompt needs about the current context.
+///
+/// `local_root` / `remote_root` are the SFTP panels' current directories —
+/// the default scopes the model should resolve relative targets against.
+#[derive(Debug, Clone)]
+pub struct AgentContext {
+    /// The tab's focused terminal session (os/arch/shell/cwd/host).
+    pub env: ExecutionEnvironment,
+    pub local_root: String,
+    /// Present only when an SFTP panel is connected for this window.
+    pub remote_root: Option<String>,
+    /// Display name of the connected remote host, when any.
+    pub remote_host: Option<String>,
+    /// Roster of the hosting window's tabs/sessions (read-only snapshot at
+    /// send time) so prompts can ground session addressing by stable id.
+    pub roster: Vec<crate::agent::session::SessionInfo>,
+    /// The hosting window's viewport id — every session-control request the
+    /// runner makes is bound to this token (the bridge refuses others).
+    pub window: egui::ViewportId,
+}
+
+/// Build the agent system prompt: tool contract + execution context + the
+/// same Markdown contract the chat assistant uses (so replies render in the
+/// drawer's zero-dependency markdown view).
+pub fn build_agent_system_prompt(ctx: &AgentContext) -> String {
+    let shell = if ctx.env.shell.is_empty() {
+        "sh"
+    } else {
+        ctx.env.shell.as_str()
+    };
+    let local_root = if ctx.local_root.is_empty() {
+        "?"
+    } else {
+        ctx.local_root.as_str()
+    };
+    let mut s = format!(
+        "You are Portal's file agent: you read and edit files directly with the \
+         provided tools instead of suggesting commands.\n\n\
+         Context:\n\
+         - Local machine: {os} ({arch}), shell {shell}, local starting directory: {local_root}\n",
+        os = ctx.env.os,
+        arch = ctx.env.arch,
+        shell = shell,
+        local_root = local_root,
+    );
+    if let (Some(host), Some(root)) = (&ctx.remote_host, &ctx.remote_root) {
+        s.push_str(&format!(
+            "- Remote host {host} is connected over SFTP; its starting directory is {root}. \
+             Use scope \"remote\" for files there, \"local\" otherwise.\n"
+        ));
+    } else {
+        s.push_str("- No remote host is connected; every tool call must use scope \"local\".\n");
+    }
+    s.push_str(&crate::agent::session::roster_prompt_block(&ctx.roster));
+    s.push_str(
+        "\nTool rules:\n\
+         - Paths must be absolute.\n\
+         - Read a file before editing it, so old_string matches its exact current content.\n\
+         - Prefer edit_file (unique old_string) for changes to existing files; use write_file \
+         only for new files or deliberate full rewrites.\n\
+         - Write operations require the user's approval with a diff preview; if the user \
+         rejects a change, do not re-attempt the same edit.\n\
+         - When the task is done, stop calling tools and summarize the changes in text.\n\n\
+         Every reply must follow this Markdown contract:\n\
+         - Never use ATX headings (no `#`, `##`, ... `######` lines). Use a **bold** line \
+         for emphasis instead.\n\
+         - Use `- ` for bullet lists and `1.` `2.` for ordered lists.\n\
+         - Do not use Markdown tables; present tabular data as lists.\n\
+         - Write math in LaTeX: inline `$...$`, display `$$...$$`.",
+    );
+    s
+}
+
 /// Build the default system prompt describing the execution environment so the
 /// assistant proposes commands that actually run where they'll be executed.
+/// When the window has open sessions, a roster block grounds session
+/// addressing (see `crate::agent::session::roster_prompt_block`).
 ///
 /// This is pure and injectable for testing; see [`tests`].
-pub fn build_system_prompt(env: &ExecutionEnvironment) -> String {
+pub fn build_system_prompt(
+    env: &ExecutionEnvironment,
+    roster: &[crate::agent::session::SessionInfo],
+) -> String {
     let location = match &env.host {
         Some(host) => format!("connected to remote host {host}"),
         None => "running on the local machine".to_string(),
@@ -166,7 +271,7 @@ pub fn build_system_prompt(env: &ExecutionEnvironment) -> String {
         env.cwd.as_str()
     };
 
-    format!(
+    let mut s = format!(
         "You are a terminal assistant {location}. The execution environment is \
          {os} ({arch}), shell {shell}, working directory {cwd}. When you suggest \
          a command to run, wrap it in a ```sh code block so it can be executed, \
@@ -183,94 +288,123 @@ pub fn build_system_prompt(env: &ExecutionEnvironment) -> String {
         arch = env.arch,
         shell = shell,
         cwd = cwd,
-    )
+    );
+    s.push_str(&crate::agent::session::roster_prompt_block(roster));
+    s
 }
 
-/// Start streaming a chat reply on a background thread, writing tokens into the
-/// shared `handle`. The user message is already in `messages`; this injects the
-/// default system prompt if absent and appends the assistant reply as it streams.
+/// Tool set + system prompt for one drawer mode (pure, so tests can pin the
+/// mapping): chat advertises no tools and uses the command-assistant prompt;
+/// agent advertises the file-tool set and uses the agent prompt.
+fn mode_capabilities(agent_mode: bool, ctx: &AgentContext) -> (Vec<ToolSpec>, String) {
+    if agent_mode {
+        (
+            crate::agent::tools::tool_specs(),
+            build_agent_system_prompt(ctx),
+        )
+    } else {
+        (Vec::new(), build_system_prompt(&ctx.env, &ctx.roster))
+    }
+}
+
+/// Start one AI turn on a background thread — the single spawn entry point,
+/// shared by the drawer's composer and the run-feedback watcher.
 ///
-/// `api_key` may be empty — the key is then loaded from the keychain for the
-/// configured backend. `env` describes where a proposed command will run and is
-/// baked into the system prompt.
-pub fn spawn_chat(
+/// Chat and Agent mode are capability switches over ONE continuous
+/// conversation: the runner pushes `text` as the next user message (callers
+/// must NOT pre-push it), streams the reply, and appends everything — tool
+/// cards included — to the shared transcript. The API key is resolved from
+/// the keychain on the runner thread; a missing key surfaces as the
+/// `no_api_key` sentinel in the agent state's error.
+pub fn begin_ai_turn(
     cfg: crate::llm::types::LlmConfig,
-    api_key: String,
-    messages: Vec<ChatMessage>,
-    env: ExecutionEnvironment,
+    agent_mode: bool,
+    ctx: AgentContext,
+    remote_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::sftp::SftpCommand>>,
     handle: AiChatHandle,
+    text: String,
 ) {
-    let default_system = build_system_prompt(&env);
-    std::thread::spawn(move || {
-        // Resolve the API key from the keychain when not supplied.
-        let key = if api_key.is_empty() {
-            let backend = match cfg.backend {
-                crate::llm::types::LlmBackend::OpenAiCompatible => "openai",
-                crate::llm::types::LlmBackend::Anthropic => "anthropic",
-            };
-            match crate::config::load_llm_api_key(backend) {
-                Some(k) => k,
-                None => {
-                    if let Ok(mut s) = handle.lock() {
-                        s.fail("no_api_key");
-                    }
-                    crate::repaint::notify_repaint();
-                    return;
-                }
-            }
-        } else {
-            api_key
-        };
+    let agent = match handle.lock() {
+        Ok(s) => Arc::clone(&s.agent),
+        Err(_) => return,
+    };
+    // A fresh run must not inherit a stale Stop request.
+    if let Ok(st) = agent.lock() {
+        st.abort.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
 
-        // Inject the default system prompt if the caller didn't provide one.
-        let mut msgs = messages;
-        if !msgs.iter().any(|m| matches!(m.role, ChatRole::System)) {
-            msgs.insert(0, ChatMessage::system(default_system));
-        }
-
-        {
-            let mut s = handle.lock().unwrap();
-            s.begin_stream();
-        }
-        crate::repaint::notify_repaint();
-
-        let result = crate::llm::stream::stream_chat(&cfg, &key, &msgs, {
-            let handle = Arc::clone(&handle);
-            move |token| {
-                if let Ok(mut s) = handle.lock() {
-                    s.append_token(token);
-                }
-                crate::repaint::notify_repaint();
-            }
-        });
-
-        let mut s = handle.lock().unwrap();
-        match result {
-            Ok(_) => s.finish_stream(),
-            Err(e) => s.fail(e),
-        }
-        crate::repaint::notify_repaint();
-    });
+    let (tools, system_prompt) = mode_capabilities(agent_mode, &ctx);
+    let env = crate::agent::runner::AgentEnv {
+        local: Box::new(crate::agent::store::LocalStore),
+        remote: remote_tx.map(|tx| {
+            Box::new(crate::agent::store::RemoteStore::new(tx))
+                as Box<dyn crate::agent::store::FileStore>
+        }),
+        system_prompt,
+        tools,
+        window: ctx.window,
+        session_tx: None,
+    };
+    // The stream layer polls this flag between chunks, so Stop cancels an
+    // in-flight model request instead of waiting for it to finish.
+    let provider = crate::agent::runner::LlmTurnProvider::new(cfg, String::new())
+        .with_abort(agent.lock().map(|s| s.abort.clone()).unwrap_or_default());
+    crate::agent::runner::spawn_agent_turn(provider, env, agent, text);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llm::types::ChatRole;
+
+    fn agent_ctx() -> AgentContext {
+        AgentContext {
+            env: ExecutionEnvironment {
+                os: "macOS".to_string(),
+                arch: "aarch64".to_string(),
+                shell: "zsh".to_string(),
+                cwd: "/tmp/work".to_string(),
+                host: None,
+            },
+            local_root: "/tmp/work".to_string(),
+            remote_root: None,
+            remote_host: None,
+            roster: Vec::new(),
+            window: egui::ViewportId(egui::Id::new("ai-chat-test-window")),
+        }
+    }
+
+    fn roster_row(
+        tab_id: u64,
+        session_id: u64,
+        tab_active: bool,
+    ) -> crate::agent::session::SessionInfo {
+        crate::agent::session::SessionInfo {
+            tab_id,
+            tab_title: format!("Terminal {tab_id}"),
+            tab_active,
+            session_id,
+            session_focused: true,
+            kind: "local",
+            host: None,
+            state: "running".to_string(),
+            cwd: Some("/tmp/work".to_string()),
+        }
+    }
 
     #[test]
     fn default_state_is_closed_idle() {
         let s = AiChatState::default();
         assert!(!s.open);
-        assert!(!s.running);
-        assert!(s.messages.is_empty());
+        assert!(!s.agent_mode);
         assert!(s.confirm_run.is_none());
+        assert!(s.pending_run.is_none());
+        assert!(!s.agent.lock().unwrap().is_running());
     }
 
     #[test]
     fn system_prompt_embeds_local_environment() {
         let env = ExecutionEnvironment::local();
-        let prompt = build_system_prompt(&env);
+        let prompt = build_system_prompt(&env, &[]);
         // OS, arch, shell, and working directory should all be described.
         assert!(prompt.contains(&env.os));
         assert!(prompt.contains(&env.arch));
@@ -295,7 +429,7 @@ mod tests {
             cwd: "/home/alice".to_string(),
             host: Some("alice@prod-01".to_string()),
         };
-        let prompt = build_system_prompt(&env);
+        let prompt = build_system_prompt(&env, &[]);
         assert!(prompt.contains("Linux"));
         assert!(prompt.contains("x86_64"));
         assert!(prompt.contains("bash"));
@@ -325,27 +459,90 @@ mod tests {
     }
 
     #[test]
-    fn stream_lifecycle_accumulates_then_history() {
-        let mut s = AiChatState::default();
-        s.begin_stream();
-        s.append_token("he");
-        s.append_token("llo");
-        assert_eq!(s.streaming.as_ref().unwrap().text, "hello");
-        s.finish_stream();
-        assert!(s.streaming.is_none());
-        assert_eq!(s.messages.len(), 1);
-        assert_eq!(s.messages[0].role, ChatRole::Assistant);
-        assert_eq!(s.messages[0].content, "hello");
+    fn mode_capabilities_chat_advertises_no_tools() {
+        let ctx = agent_ctx();
+        let (tools, prompt) = mode_capabilities(false, &ctx);
+        assert!(tools.is_empty(), "chat mode must advertise no tools");
+        // The chat prompt is the command-assistant one (env + code blocks).
+        assert_eq!(prompt, build_system_prompt(&ctx.env, &ctx.roster));
+        assert!(prompt.contains("```sh"));
+        // Empty roster → no roster block.
+        assert!(!prompt.contains("Addressing contract"));
     }
 
     #[test]
-    fn fail_keeps_partial_and_sets_error() {
-        let mut s = AiChatState::default();
-        s.begin_stream();
-        s.append_token("partial");
-        s.fail("boom");
-        assert!(s.streaming.is_none());
-        assert_eq!(s.error.as_deref(), Some("boom"));
-        assert_eq!(s.messages.last().unwrap().content, "partial");
+    fn system_prompt_grounds_session_ids_from_roster() {
+        let mut ctx = agent_ctx();
+        ctx.roster = vec![roster_row(7, 3, true)];
+        let prompt = build_system_prompt(&ctx.env, &ctx.roster);
+        assert!(prompt.contains("tab 7 \"Terminal 7\" [active]"));
+        assert!(prompt.contains("session 3"));
+        assert!(prompt.contains("never guess or invent ids"));
+    }
+
+    #[test]
+    fn agent_prompt_embeds_roster_and_contract() {
+        let mut ctx = agent_ctx();
+        ctx.roster = vec![roster_row(7, 3, true), roster_row(9, 4, false)];
+        let p = build_agent_system_prompt(&ctx);
+        assert!(p.contains("tab 7 \"Terminal 7\" [active]"));
+        assert!(p.contains("tab 9 \"Terminal 9\""));
+        assert!(p.contains("session 3"));
+        assert!(p.contains("session 4"));
+        assert!(p.contains("never guess or invent ids"));
+    }
+
+    #[test]
+    fn mode_capabilities_agent_advertises_file_tools() {
+        let ctx = agent_ctx();
+        let (tools, prompt) = mode_capabilities(true, &ctx);
+        let specs = crate::agent::tools::tool_specs();
+        assert_eq!(tools.len(), specs.len());
+        assert_eq!(
+            tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            specs.iter().map(|t| t.name.as_str()).collect::<Vec<_>>()
+        );
+        assert_eq!(prompt, build_agent_system_prompt(&ctx));
+        assert!(prompt.contains("edit_file"));
+    }
+
+    #[test]
+    fn agent_prompt_embeds_roots_and_tool_rules() {
+        let p = build_agent_system_prompt(&agent_ctx());
+        // Local context + starting directory.
+        assert!(p.contains("macOS"));
+        assert!(p.contains("aarch64"));
+        assert!(p.contains("/tmp/work"));
+        // Tool contract essentials.
+        assert!(p.contains("absolute"));
+        assert!(p.contains("edit_file"));
+        assert!(p.contains("write_file"));
+        assert!(p.contains("reject"));
+        // No remote connected → the model must stay on the local scope.
+        assert!(p.contains("scope \"local\""));
+        assert!(!p.contains("scope \"remote\""));
+        // The markdown contract is shared with the chat prompt.
+        assert!(p.contains("Never use ATX headings"));
+    }
+
+    #[test]
+    fn agent_prompt_announces_connected_remote() {
+        let mut ctx = agent_ctx();
+        ctx.remote_root = Some("/srv/app".to_string());
+        ctx.remote_host = Some("prod-01".to_string());
+        let p = build_agent_system_prompt(&ctx);
+        assert!(p.contains("prod-01"));
+        assert!(p.contains("/srv/app"));
+        assert!(p.contains("scope \"remote\""));
+    }
+
+    #[test]
+    fn agent_state_lives_in_chat_state_by_default() {
+        let s = AiChatState::default();
+        let a = s.agent.lock().unwrap();
+        assert!(!a.is_running());
+        assert!(!a.auto_apply);
+        assert!(a.entries.is_empty());
+        assert!(a.history.is_empty());
     }
 }

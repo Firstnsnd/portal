@@ -22,8 +22,8 @@ mod windows_pty;
 // Re-export core types for external use
 pub use color::DEFAULT_BG;
 pub use grid::TerminalGrid;
-pub use session::RealPtySession;
 pub(crate) use session::feed_chunk;
+pub use session::RealPtySession;
 pub use types::{CellAttrs, TerminalCell};
 pub use vte::VteHandler;
 

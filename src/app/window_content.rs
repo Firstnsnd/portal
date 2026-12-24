@@ -13,8 +13,10 @@ use crate::config::ShortcutAction;
 use crate::ssh::{NotificationLevel, SshConnectionState};
 use crate::ui::pane::{PaneAction, PaneNode, SplitDirection, Tab};
 use crate::ui::pane_view::{ViewActions, WindowContext};
+use crate::ui::state::ai_chat::{begin_ai_turn, AgentContext};
 use crate::ui::types::dialogs::AppView;
 use crate::ui::types::session::{SessionKind, TerminalSession};
+use crate::ui::views::ai_drawer::agent_panel_context;
 use crate::ui::views::tab_view::{render_tab_bar, TabBarAction};
 use crate::ui::*;
 
@@ -375,11 +377,14 @@ impl PortalApp {
             };
 
             egui::TopBottomPanel::top(tab_bar_id)
-                .frame(egui::Frame {
-                    fill: self.theme.bg_secondary,
-                    inner_margin: egui::Margin::symmetric(8.0, if is_detached { 4.0 } else { 8.0 }),
-                    stroke: egui::Stroke::NONE,
-                    ..Default::default()
+                .frame({
+                    let mut frame = crate::ui::views::tab_view::tab_bar_frame(&self.theme);
+                    // Detached windows keep their tighter tab bar.
+                    if is_detached {
+                        frame.inner_margin.bottom = 4.0;
+                        frame.inner_margin.top = 4.0;
+                    }
+                    frame
                 })
                 .show(ctx, |ui| {
                     let mut showmore_menu_id =
@@ -1018,6 +1023,7 @@ impl PortalApp {
                 window.next_id += 1;
                 let default_shell = crate::terminal::default_shell_path();
                 let new_tab = Tab {
+                    id: crate::ui::types::ids::next_id(),
                     title: format!("Terminal {}", id),
                     sessions: vec![TerminalSession::new_local(id, &default_shell)],
                     layout: PaneNode::Terminal(0),
@@ -1750,7 +1756,22 @@ impl PortalApp {
         // ── AI orb (one per tab) + pending command execution ──
         // Owned before `tab` borrows the window mutably (see ai_composer_id).
         let composer_id = self.windows[window_idx].ai_composer_id();
-        let tab = &mut self.windows[window_idx].tabs[active];
+        // SFTP panel roots the AI feedback turn will ground against — same
+        // gather-before-borrow pattern as the drawer's own send path.
+        let panel_ctx = agent_panel_context(&self.windows[window_idx]);
+        // The action handled above may have REMOVED this tab (ClosePane/
+        // CloseTab on a tab's last pane drops the whole tab when others
+        // exist) or reordered tabs (ReorderTab rebinds active_tab). The
+        // entry-frame `active` is stale here: indexing it was an
+        // out-of-bounds panic — cancelling a connecting SSH on its tab's
+        // last pane killed the whole app. Re-resolve from the live
+        // active_tab instead; if the tab vanished this frame, the remaining
+        // sections (all focused-tab scoped) have nothing to draw.
+        let window = &mut self.windows[window_idx];
+        if window.active_tab >= window.tabs.len() {
+            return;
+        }
+        let tab = &mut window.tabs[window.active_tab];
         let prev_offset = tab.ai_chat.lock().map(|s| s.orb_offset).unwrap_or_default();
         // Hide the orb while the drawer is open (it overlaps the drawer area and
         // its Foreground Area would otherwise steal the drawer's input).
@@ -1790,10 +1811,10 @@ impl PortalApp {
                     session.write("\r");
                 }
             } else if let Some(session) = tab.sessions.get_mut(focused) {
-                // Feed the result back to the AI: wrap the command in sentinel
-                // markers (shell echo can't match them — they go through
-                // printf templates), tap the session's output stream, and let
-                // a watcher thread collect the output. The command still runs
+                // Feed the result back to the AI: arm the command via the
+                // single arming point shared with the agent's run_command
+                // tool (sentinel wrap + output tap + typing), then let a
+                // watcher thread collect the output. The command still runs
                 // interactively exactly as before; on screen only the bare
                 // command shows — the wrapper echo and the executed markers
                 // are filtered out of the display (the capture itself still
@@ -1803,31 +1824,22 @@ impl PortalApp {
                 if let Some(cwd) = &session.cwd {
                     env.cwd = cwd.clone();
                 }
-                let wrapped = crate::terminal::ai_capture::wrap_command(&cmd, &env.shell);
-                let capture = std::sync::Arc::new(std::sync::Mutex::new(
-                    crate::terminal::ai_capture::AiCapture::for_wrapped(&cmd, &wrapped),
-                ));
-                let slot = session.kind.ai_capture_slot();
-                session
-                    .kind
-                    .set_ai_capture(Some(std::sync::Arc::clone(&capture)));
-                // Tell the shell to stop recording space-prefixed commands so
-                // the wrapper never lands in history (recorded at most once,
-                // before the option takes effect); the wrapper's write-back
-                // line records the bare command instead.
-                if let Some(setup) =
-                    crate::terminal::ai_capture::history_ignore_setup(&env.shell)
-                {
-                    session.write(&format!("{}\r", setup));
-                }
-                session.write(&wrapped);
-                session.write("\r");
+                let armed = session.run_ai_command(&cmd);
+                let capture = armed.capture;
+                let slot = armed.slot;
 
                 let ai = std::sync::Arc::clone(&tab.ai_chat);
                 let llm_config = self.llm_config.clone();
                 // The drawer shares the right rail with the tools drawer; the
                 // feedback will re-open the AI drawer when it lands.
                 tab.tools_drawer_open = false;
+                let local_root = panel_ctx.local_root.clone();
+                let remote_root = panel_ctx.remote_root.clone();
+                let remote_host = panel_ctx.remote_host.clone();
+                let remote_tx = panel_ctx.remote_tx.clone();
+                // Roster as of the send — the watcher thread can't touch GUI
+                // data, so the snapshot (like `env`) is gathered here.
+                let roster = panel_ctx.roster.clone();
                 let _ = std::thread::Builder::new()
                     .name("ai-run-feedback".to_string())
                     .spawn(move || {
@@ -1860,20 +1872,46 @@ impl PortalApp {
                         let feedback = crate::terminal::ai_capture::feedback_text(
                             &cmd, &output, exit_code, timed_out,
                         );
-                        let messages = {
-                            let mut st = ai.lock().unwrap();
-                            st.push_user(feedback);
-                            // Surface the reply even if the drawer was closed.
-                            st.open = true;
-                            st.messages.clone()
+                        // Wait (bounded) for any in-flight AI turn to finish so
+                        // the feedback becomes the NEXT user message instead of
+                        // racing one — the runner's idle guard would otherwise
+                        // reject it. An agent run may legitimately stream for a
+                        // while (up to 15 turns), so the bound (120s) is well
+                        // past the command-feedback window. The mode is read at
+                        // landing time so the user's current toggle governs the
+                        // reply.
+                        const FEEDBACK_IDLE_WAIT_SECS: u64 = 120;
+                        let agent_mode = {
+                            let idle_deadline = std::time::Instant::now()
+                                + std::time::Duration::from_secs(FEEDBACK_IDLE_WAIT_SECS);
+                            loop {
+                                let (running, mode) = match ai.lock() {
+                                    Ok(s) => (
+                                        s.agent.lock().map(|a| a.is_running()).unwrap_or(false),
+                                        s.agent_mode,
+                                    ),
+                                    Err(_) => (true, false),
+                                };
+                                if !running || std::time::Instant::now() >= idle_deadline {
+                                    break mode;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                            }
                         };
-                        crate::ui::state::ai_chat::spawn_chat(
-                            llm_config,
-                            String::new(),
-                            messages,
+                        {
+                            // Surface the reply even if the drawer was closed.
+                            let mut st = ai.lock().unwrap();
+                            st.open = true;
+                        }
+                        let ctx = AgentContext {
                             env,
-                            ai,
-                        );
+                            local_root,
+                            remote_root,
+                            remote_host,
+                            roster,
+                            window: panel_ctx.window,
+                        };
+                        begin_ai_turn(llm_config, agent_mode, ctx, remote_tx, ai.clone(), feedback);
                         crate::repaint::notify_repaint();
                     });
             }

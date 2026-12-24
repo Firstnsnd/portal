@@ -54,6 +54,19 @@ pub enum TabBarAction {
     None,
 }
 
+/// The tab bar's panel shell: `bg_secondary` fill, 8px margins, no stroke.
+/// Shared with surfaces that must visually match the tab bar (the AI diff
+/// viewer's action strip rides on this exact frame, so their heights agree by
+/// construction instead of by a measured constant).
+pub fn tab_bar_frame(theme: &ThemeColors) -> egui::Frame {
+    egui::Frame {
+        fill: theme.bg_secondary,
+        inner_margin: egui::Margin::symmetric(8.0, 8.0),
+        stroke: egui::Stroke::NONE,
+        ..Default::default()
+    }
+}
+
 /// Render tab bar (unified for all windows)
 ///
 /// # Arguments

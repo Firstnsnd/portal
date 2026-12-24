@@ -1,0 +1,1035 @@
+//! # Agent tools
+//!
+//! The file set (`list_dir`, `read_file`, `write_file`, `edit_file`) plus the
+//! session-control set (`list_sessions`, `switch_tab`, `close_tab`,
+//! `run_command`, `new_tab`, `connect_host`, `split_pane`). This module owns
+//! the tool JSON Schemas, strict argument parsing, and the pure
+//! planning/verification logic for write-class calls. Execution and approval
+//! orchestration live in [`super::runner`].
+
+use crate::llm::types::{ToolCall, ToolSpec};
+
+use super::session::SplitArg;
+use super::store::FileStore;
+use super::types::Scope;
+
+/// `read_file` tool results are capped before they go back into the model
+/// context (the full file still reaches `edit_file` planning via the store).
+pub const MAX_TOOL_RESULT_CHARS: usize = 40_000;
+/// Directory listings are capped the same way.
+pub const MAX_LIST_ENTRIES: usize = 500;
+
+pub const TOOL_LIST_DIR: &str = "list_dir";
+pub const TOOL_READ_FILE: &str = "read_file";
+pub const TOOL_WRITE_FILE: &str = "write_file";
+pub const TOOL_EDIT_FILE: &str = "edit_file";
+pub const TOOL_LIST_SESSIONS: &str = "list_sessions";
+pub const TOOL_SWITCH_TAB: &str = "switch_tab";
+pub const TOOL_CLOSE_TAB: &str = "close_tab";
+pub const TOOL_RUN_COMMAND: &str = "run_command";
+pub const TOOL_NEW_TAB: &str = "new_tab";
+pub const TOOL_CONNECT_HOST: &str = "connect_host";
+pub const TOOL_SPLIT_PANE: &str = "split_pane";
+
+/// What kind of user approval a tool call needs before it executes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalNeed {
+    /// Read-only, or a pure view change: run immediately.
+    None,
+    /// A file write gated by the session's `auto_apply` switch (default
+    /// OFF: every write asks).
+    FileAuto,
+    /// Always requires the user's explicit modal confirmation, regardless
+    /// of `auto_apply` — every session mutation and, above all,
+    /// `run_command` (hard safety rule: the AI must never execute a
+    /// terminal command without a human confirmation).
+    Always,
+}
+
+fn scope_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "string",
+        "enum": ["local", "remote"],
+        "description": "Which filesystem to act on: the local machine or the connected remote host."
+    })
+}
+
+fn path_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "string",
+        "description": "Absolute path of the target."
+    })
+}
+
+fn tab_id_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "integer",
+        "description": "Stable tab id from list_sessions. Never guess or invent ids."
+    })
+}
+
+fn session_id_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "integer",
+        "description": "Stable session id from list_sessions. Never guess or invent ids."
+    })
+}
+
+/// The advertised tool definitions for the agent.
+pub fn tool_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: TOOL_LIST_DIR.into(),
+            description: "List a directory's entries (name, type, size). Use it to discover \
+                          files before reading them."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "scope": scope_schema(),
+                    "path": path_schema(),
+                },
+                "required": ["scope", "path"],
+            }),
+        },
+        ToolSpec {
+            name: TOOL_READ_FILE.into(),
+            description: "Read a text file's content (UTF-8; up to a few MB). Read the current \
+                          content before proposing any edit."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "scope": scope_schema(),
+                    "path": path_schema(),
+                },
+                "required": ["scope", "path"],
+            }),
+        },
+        ToolSpec {
+            name: TOOL_WRITE_FILE.into(),
+            description: "Create a new file or fully overwrite an existing one with `content`. \
+                          The user must approve every write, so prefer edit_file for small \
+                          changes to existing files."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "scope": scope_schema(),
+                    "path": path_schema(),
+                    "content": {"type": "string", "description": "The complete new file content."},
+                },
+                "required": ["scope", "path", "content"],
+            }),
+        },
+        ToolSpec {
+            name: TOOL_EDIT_FILE.into(),
+            description: "Replace exactly one occurrence of `old_string` in a file with \
+                          `new_string`. `old_string` must match the file content exactly and \
+                          uniquely (include enough surrounding lines to be unambiguous). \
+                          Never leave it empty; use write_file to create files."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "scope": scope_schema(),
+                    "path": path_schema(),
+                    "old_string": {"type": "string", "description": "Exact text to replace."},
+                    "new_string": {"type": "string", "description": "Replacement text ('' deletes)."},
+                },
+                "required": ["scope", "path", "old_string", "new_string"],
+            }),
+        },
+        ToolSpec {
+            name: TOOL_LIST_SESSIONS.into(),
+            description: "List the terminal tabs and sessions of the current window with their \
+                          stable ids, titles, states, hosts and working directories. Call this \
+                          whenever you need fresh session ids or suspect your ids are stale."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {},
+                "required": [],
+            }),
+        },
+        ToolSpec {
+            name: TOOL_SWITCH_TAB.into(),
+            description: "Make another tab the active tab of the window (a pure view change; \
+                          the user sees it immediately)."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "tab_id": tab_id_schema(),
+                },
+                "required": ["tab_id"],
+            }),
+        },
+        ToolSpec {
+            name: TOOL_CLOSE_TAB.into(),
+            description: "Close a terminal tab (its sessions are shut down). The user must \
+                          approve this first; the last tab of a window cannot be closed."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "tab_id": tab_id_schema(),
+                },
+                "required": ["tab_id"],
+            }),
+        },
+        ToolSpec {
+            name: TOOL_RUN_COMMAND.into(),
+            description: "Type a shell command into a terminal session and capture its output. \
+                          The user ALWAYS gets a confirmation dialog showing the target \
+                          session and the exact command before it runs — never assume it \
+                          executed; act on the result you receive. Targets the focused \
+                          session of the active tab when session_id is omitted. Only one \
+                          session is targeted, even if the user has broadcast typing on."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string",
+                        "description": "The shell command line to run in the session's terminal."},
+                    "session_id": session_id_schema(),
+                },
+                "required": ["command"],
+            }),
+        },
+        ToolSpec {
+            name: TOOL_NEW_TAB.into(),
+            description: "Open a new local terminal tab, optionally in a given absolute \
+                          working directory. The user must approve this first; an \
+                          inaccessible directory is refused."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "cwd": {"type": "string",
+                        "description": "Optional absolute directory to open the tab in."},
+                },
+                "required": [],
+            }),
+        },
+        ToolSpec {
+            name: TOOL_CONNECT_HOST.into(),
+            description: "Open a tab connected to one of the user's configured saved hosts. \
+                          `name` must match a configured host entry name EXACTLY — raw \
+                          hostnames, IPs or credentials are not accepted. The user must \
+                          approve this first; protected hosts additionally ask the owner \
+                          to verify before the tab appears."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string",
+                        "description": "Exact name of a configured host entry."},
+                },
+                "required": ["name"],
+            }),
+        },
+        ToolSpec {
+            name: TOOL_SPLIT_PANE.into(),
+            description: "Split a tab's focused terminal pane in two. The user must approve \
+                          this first."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "tab_id": {
+                        "type": "integer",
+                        "description": "Optional tab id; omit to split the active tab's pane."
+                    },
+                    "direction": {
+                        "type": "string",
+                        "enum": ["horizontal", "vertical"],
+                        "description": "Split direction; defaults to horizontal."
+                    },
+                },
+                "required": [],
+            }),
+        },
+    ]
+}
+
+/// A parsed, validated tool invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolRequest {
+    ListDir {
+        scope: Scope,
+        path: String,
+    },
+    ReadFile {
+        scope: Scope,
+        path: String,
+    },
+    WriteFile {
+        scope: Scope,
+        path: String,
+        content: String,
+    },
+    EditFile {
+        scope: Scope,
+        path: String,
+        old_string: String,
+        new_string: String,
+    },
+    ListSessions,
+    SwitchTab {
+        tab_id: u64,
+    },
+    CloseTab {
+        tab_id: u64,
+    },
+    RunCommand {
+        session_id: Option<u64>,
+        command: String,
+    },
+    NewTab {
+        cwd: Option<String>,
+    },
+    ConnectHost {
+        name: String,
+    },
+    SplitPane {
+        tab_id: Option<u64>,
+        direction: Option<SplitArg>,
+    },
+}
+
+impl ToolRequest {
+    pub fn name(&self) -> &'static str {
+        match self {
+            ToolRequest::ListDir { .. } => TOOL_LIST_DIR,
+            ToolRequest::ReadFile { .. } => TOOL_READ_FILE,
+            ToolRequest::WriteFile { .. } => TOOL_WRITE_FILE,
+            ToolRequest::EditFile { .. } => TOOL_EDIT_FILE,
+            ToolRequest::ListSessions => TOOL_LIST_SESSIONS,
+            ToolRequest::SwitchTab { .. } => TOOL_SWITCH_TAB,
+            ToolRequest::CloseTab { .. } => TOOL_CLOSE_TAB,
+            ToolRequest::RunCommand { .. } => TOOL_RUN_COMMAND,
+            ToolRequest::NewTab { .. } => TOOL_NEW_TAB,
+            ToolRequest::ConnectHost { .. } => TOOL_CONNECT_HOST,
+            ToolRequest::SplitPane { .. } => TOOL_SPLIT_PANE,
+        }
+    }
+
+    /// Filesystem scope for transcript cards; `None` for the session tools,
+    /// which act on the window's session list, not a filesystem.
+    pub fn scope(&self) -> Option<Scope> {
+        match self {
+            ToolRequest::ListDir { scope, .. }
+            | ToolRequest::ReadFile { scope, .. }
+            | ToolRequest::WriteFile { scope, .. }
+            | ToolRequest::EditFile { scope, .. } => Some(*scope),
+            _ => None,
+        }
+    }
+
+    /// Primary target display for transcript cards: the path for file
+    /// tools, a compact human-readable target for the session tools.
+    pub fn target_label(&self) -> String {
+        match self {
+            ToolRequest::ListDir { path, .. }
+            | ToolRequest::ReadFile { path, .. }
+            | ToolRequest::WriteFile { path, .. }
+            | ToolRequest::EditFile { path, .. } => path.clone(),
+            ToolRequest::ListSessions => "this window's sessions".to_string(),
+            ToolRequest::SwitchTab { tab_id } | ToolRequest::CloseTab { tab_id } => {
+                format!("tab {tab_id}")
+            }
+            ToolRequest::RunCommand { session_id, .. } => match session_id {
+                Some(id) => format!("session {id}"),
+                None => "focused session".to_string(),
+            },
+            ToolRequest::NewTab { cwd: Some(c) } => c.clone(),
+            ToolRequest::NewTab { .. } => "new tab".to_string(),
+            ToolRequest::ConnectHost { name } => name.clone(),
+            ToolRequest::SplitPane { tab_id, direction } => format!(
+                "{} pane{}",
+                match tab_id {
+                    Some(t) => format!("tab {t}"),
+                    None => "active tab".to_string(),
+                },
+                match direction {
+                    Some(SplitArg::Vertical) => ", vertical",
+                    _ => ", horizontal",
+                },
+            ),
+        }
+    }
+
+    /// True when the call changes the filesystem and needs approval.
+    pub fn is_write(&self) -> bool {
+        matches!(
+            self,
+            ToolRequest::WriteFile { .. } | ToolRequest::EditFile { .. }
+        )
+    }
+
+    /// What kind of approval this call needs (see [`ApprovalNeed`]). The
+    /// runner routes on this; `auto_apply` only ever skips [`ApprovalNeed::
+    /// FileAuto`] gates, never [`ApprovalNeed::Always`] ones.
+    pub fn approval(&self) -> ApprovalNeed {
+        match self {
+            ToolRequest::ListDir { .. }
+            | ToolRequest::ReadFile { .. }
+            | ToolRequest::ListSessions
+            | ToolRequest::SwitchTab { .. } => ApprovalNeed::None,
+            ToolRequest::WriteFile { .. } | ToolRequest::EditFile { .. } => ApprovalNeed::FileAuto,
+            ToolRequest::CloseTab { .. }
+            | ToolRequest::RunCommand { .. }
+            | ToolRequest::NewTab { .. }
+            | ToolRequest::ConnectHost { .. }
+            | ToolRequest::SplitPane { .. } => ApprovalNeed::Always,
+        }
+    }
+}
+
+/// Strictly parse a model-issued tool call into a [`ToolRequest`].
+///
+/// Every deviation (bad JSON, missing/wrong-typed field, unknown scope,
+/// empty `old_string`/`command`) becomes an `Err` that the loop feeds back
+/// as the tool's error result so the model can correct itself.
+pub fn parse_tool_call(call: &ToolCall) -> Result<ToolRequest, String> {
+    let args: serde_json::Value = serde_json::from_str(&call.arguments_json)
+        .map_err(|e| format!("invalid arguments JSON: {e}"))?;
+    let obj = args
+        .as_object()
+        .ok_or_else(|| "arguments must be a JSON object".to_string())?;
+
+    // Session tools first: no filesystem scope, different argument shapes.
+    match call.name.as_str() {
+        TOOL_LIST_SESSIONS => return Ok(ToolRequest::ListSessions),
+        TOOL_SWITCH_TAB => {
+            return Ok(ToolRequest::SwitchTab {
+                tab_id: u64_arg(obj, "tab_id")?,
+            })
+        }
+        TOOL_CLOSE_TAB => {
+            return Ok(ToolRequest::CloseTab {
+                tab_id: u64_arg(obj, "tab_id")?,
+            })
+        }
+        TOOL_RUN_COMMAND => {
+            let command = string_arg(obj, "command")?;
+            if command.trim().is_empty() {
+                return Err("command must not be empty".to_string());
+            }
+            return Ok(ToolRequest::RunCommand {
+                session_id: opt_u64_arg(obj, "session_id")?,
+                command,
+            });
+        }
+        TOOL_NEW_TAB => {
+            return Ok(ToolRequest::NewTab {
+                cwd: opt_string_arg(obj, "cwd")?,
+            })
+        }
+        TOOL_CONNECT_HOST => {
+            let name = string_arg(obj, "name")?;
+            if name.trim().is_empty() {
+                return Err(
+                    "name must not be empty; it must match a configured host entry exactly"
+                        .to_string(),
+                );
+            }
+            return Ok(ToolRequest::ConnectHost { name });
+        }
+        TOOL_SPLIT_PANE => {
+            let direction = match opt_string_arg(obj, "direction")? {
+                None => None,
+                Some(d) => match d.trim().to_ascii_lowercase().as_str() {
+                    "h" | "hor" | "horizontal" => Some(SplitArg::Horizontal),
+                    "v" | "ver" | "vert" | "vertical" => Some(SplitArg::Vertical),
+                    other => {
+                        return Err(format!(
+                            "unknown direction {other:?} (expected \"horizontal\" or \"vertical\")"
+                        ))
+                    }
+                },
+            };
+            return Ok(ToolRequest::SplitPane {
+                tab_id: opt_u64_arg(obj, "tab_id")?,
+                direction,
+            });
+        }
+        // File tools fall through to the scope/path parsing below.
+        TOOL_LIST_DIR | TOOL_READ_FILE | TOOL_WRITE_FILE | TOOL_EDIT_FILE => {}
+        other => return Err(format!("unknown tool {other:?}")),
+    }
+
+    let scope_str = string_arg(obj, "scope")?;
+    let scope = Scope::parse(&scope_str).ok_or_else(|| {
+        format!(
+            "unknown scope {scope_str:?} (expected {:?} or {:?})",
+            Scope::Local.as_str(),
+            Scope::Remote.as_str()
+        )
+    })?;
+    let path = string_arg(obj, "path")?;
+
+    match call.name.as_str() {
+        TOOL_LIST_DIR => Ok(ToolRequest::ListDir { scope, path }),
+        TOOL_READ_FILE => Ok(ToolRequest::ReadFile { scope, path }),
+        TOOL_WRITE_FILE => Ok(ToolRequest::WriteFile {
+            scope,
+            path,
+            content: string_arg(obj, "content")?,
+        }),
+        TOOL_EDIT_FILE => {
+            let old_string = string_arg(obj, "old_string")?;
+            if old_string.is_empty() {
+                return Err(
+                    "old_string must not be empty; use write_file to create files".to_string(),
+                );
+            }
+            Ok(ToolRequest::EditFile {
+                scope,
+                path,
+                old_string,
+                new_string: string_arg(obj, "new_string")?,
+            })
+        }
+        _ => unreachable!("name matched above"),
+    }
+}
+
+fn string_arg(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<String, String> {
+    match obj.get(key) {
+        Some(serde_json::Value::String(s)) => Ok(s.clone()),
+        Some(other) => Err(format!("argument {key:?} must be a string, got {other}")),
+        None => Err(format!("missing required argument {key:?}")),
+    }
+}
+
+/// Optional string argument: absent or JSON null → `None`.
+fn opt_string_arg(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    match obj.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+        Some(other) => Err(format!("argument {key:?} must be a string, got {other}")),
+    }
+}
+
+/// Optional integer argument: absent or JSON null → `None`; JSON number or
+/// numeric string (models often quote ids) → `Some`.
+fn opt_u64_arg(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Option<u64>, String> {
+    match obj.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(n)) => n
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("argument {key:?} must be a non-negative integer, got {n}")),
+        Some(serde_json::Value::String(s)) => s
+            .trim()
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|_| format!("argument {key:?} must be an integer, got {s:?}")),
+        Some(other) => Err(format!("argument {key:?} must be an integer, got {other}")),
+    }
+}
+
+/// Required integer argument.
+fn u64_arg(obj: &serde_json::Map<String, serde_json::Value>, key: &str) -> Result<u64, String> {
+    match opt_u64_arg(obj, key)? {
+        Some(v) => Ok(v),
+        None => Err(format!("missing required argument {key:?}")),
+    }
+}
+
+/// A planned filesystem change: verified before → after content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedChange {
+    pub path: String,
+    pub before: String,
+    pub after: String,
+}
+
+/// Verify that `old` matches the current content exactly once and return the
+/// replaced result. The error messages are phrased so the model can recover
+/// from them (re-read, widen context, …).
+pub fn plan_edit(current: &str, old: &str, new: &str) -> Result<String, String> {
+    let count = current.matches(old).count();
+    match count {
+        0 => Err(
+            "old_string was not found in the file. Re-read the file and retry with its exact \
+             current content."
+                .to_string(),
+        ),
+        1 => Ok(current.replacen(old, new, 1)),
+        n => Err(format!(
+            "old_string matched {n} locations in the file; it must match exactly one. Add more \
+             surrounding lines to make it unique."
+        )),
+    }
+}
+
+/// Compute the before → after change a write-class call would make, against
+/// the file's CURRENT content (fresh read, not what the model last saw).
+pub fn prepare_change(store: &dyn FileStore, req: &ToolRequest) -> Result<PlannedChange, String> {
+    match req {
+        ToolRequest::WriteFile { path, content, .. } => {
+            let before = store.read(path).unwrap_or_default();
+            Ok(PlannedChange {
+                path: path.clone(),
+                before,
+                after: content.clone(),
+            })
+        }
+        ToolRequest::EditFile {
+            path,
+            old_string,
+            new_string,
+            ..
+        } => {
+            let before = store.read(path)?;
+            let after = plan_edit(&before, old_string, new_string)?;
+            Ok(PlannedChange {
+                path: path.clone(),
+                before,
+                after,
+            })
+        }
+        _ => Err("not a write-class tool call".to_string()),
+    }
+}
+
+/// Format a directory listing as compact, model-readable text.
+pub fn format_listing(entries: &[super::store::ListingEntry], path: &str) -> String {
+    if entries.is_empty() {
+        return format!("(empty directory: {path})");
+    }
+    let mut out = String::new();
+    let shown = entries.len().min(MAX_LIST_ENTRIES);
+    for e in &entries[..shown] {
+        if e.is_dir {
+            out.push_str(&format!("- {}/  (dir)\n", e.name));
+        } else {
+            let size = e.size.map(|s| format!(" ({s} bytes)")).unwrap_or_default();
+            out.push_str(&format!("- {}{}\n", e.name, size));
+        }
+    }
+    if entries.len() > shown {
+        out.push_str(&format!(
+            "[{} more entries not shown]\n",
+            entries.len() - shown
+        ));
+    }
+    out
+}
+
+/// Cap a tool result before it re-enters the model context.
+pub fn cap_tool_result(content: String) -> String {
+    if content.chars().count() <= MAX_TOOL_RESULT_CHARS {
+        return content;
+    }
+    let head: String = content.chars().take(MAX_TOOL_RESULT_CHARS).collect();
+    format!("{head}\n[... truncated: content exceeded {MAX_TOOL_RESULT_CHARS} characters ...]")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::store::LocalStore;
+
+    fn call(name: &str, args: serde_json::Value) -> ToolCall {
+        ToolCall {
+            id: "t1".into(),
+            name: name.into(),
+            arguments_json: args.to_string(),
+        }
+    }
+
+    #[test]
+    fn schemas_are_well_formed() {
+        let specs = tool_specs();
+        assert_eq!(specs.len(), 11);
+        for s in &specs {
+            assert_eq!(s.parameters["type"], "object");
+            assert!(s.parameters["required"].is_array());
+            assert!(!s.description.is_empty());
+        }
+        let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "list_dir",
+                "read_file",
+                "write_file",
+                "edit_file",
+                "list_sessions",
+                "switch_tab",
+                "close_tab",
+                "run_command",
+                "new_tab",
+                "connect_host",
+                "split_pane",
+            ]
+        );
+        // The session tools must tell the model that run_command always
+        // needs a user confirmation — the model should never be surprised
+        // by the modal.
+        let run = specs.iter().find(|s| s.name == TOOL_RUN_COMMAND).unwrap();
+        assert!(run.description.contains("confirmation"));
+    }
+
+    #[test]
+    fn parses_all_four_tools() {
+        let r = parse_tool_call(&call(
+            TOOL_LIST_DIR,
+            serde_json::json!({"scope":"remote","path":"/etc"}),
+        ))
+        .unwrap();
+        assert_eq!(
+            r,
+            ToolRequest::ListDir {
+                scope: Scope::Remote,
+                path: "/etc".into()
+            }
+        );
+        assert_eq!(r.name(), "list_dir");
+        assert!(!r.is_write());
+
+        let r = parse_tool_call(&call(
+            TOOL_READ_FILE,
+            serde_json::json!({"scope":"local","path":"/tmp/a"}),
+        ))
+        .unwrap();
+        assert_eq!(r.target_label(), "/tmp/a");
+
+        let r = parse_tool_call(&call(
+            TOOL_WRITE_FILE,
+            serde_json::json!({"scope":"local","path":"/tmp/a","content":"hi"}),
+        ))
+        .unwrap();
+        assert!(r.is_write());
+
+        let r = parse_tool_call(&call(
+            TOOL_EDIT_FILE,
+            serde_json::json!({"scope":"local","path":"/tmp/a","old_string":"hi","new_string":"ho"}),
+        ))
+        .unwrap();
+        assert!(matches!(r, ToolRequest::EditFile { .. }));
+    }
+
+    #[test]
+    fn parses_the_session_tools() {
+        let r = parse_tool_call(&call(TOOL_LIST_SESSIONS, serde_json::json!({}))).unwrap();
+        assert_eq!(r, ToolRequest::ListSessions);
+        assert_eq!(r.scope(), None, "session tools carry no filesystem scope");
+        assert_eq!(r.approval(), ApprovalNeed::None);
+
+        let r = parse_tool_call(&call(TOOL_SWITCH_TAB, serde_json::json!({"tab_id": 12}))).unwrap();
+        assert_eq!(r, ToolRequest::SwitchTab { tab_id: 12 });
+        // Models often emit ids as strings — accepted.
+        let r =
+            parse_tool_call(&call(TOOL_SWITCH_TAB, serde_json::json!({"tab_id": "34"}))).unwrap();
+        assert_eq!(r, ToolRequest::SwitchTab { tab_id: 34 });
+
+        let r = parse_tool_call(&call(TOOL_CLOSE_TAB, serde_json::json!({"tab_id": 5}))).unwrap();
+        assert_eq!(r, ToolRequest::CloseTab { tab_id: 5 });
+
+        let r = parse_tool_call(&call(
+            TOOL_RUN_COMMAND,
+            serde_json::json!({"command": "df -h", "session_id": 9}),
+        ))
+        .unwrap();
+        assert_eq!(
+            r,
+            ToolRequest::RunCommand {
+                session_id: Some(9),
+                command: "df -h".into()
+            }
+        );
+        let r = parse_tool_call(&call(
+            TOOL_RUN_COMMAND,
+            serde_json::json!({"command": "df -h"}),
+        ))
+        .unwrap();
+        assert_eq!(
+            r,
+            ToolRequest::RunCommand {
+                session_id: None,
+                command: "df -h".into()
+            },
+            "session_id omitted → focused session"
+        );
+
+        let r =
+            parse_tool_call(&call(TOOL_NEW_TAB, serde_json::json!({"cwd": "/tmp/work"}))).unwrap();
+        assert_eq!(
+            r,
+            ToolRequest::NewTab {
+                cwd: Some("/tmp/work".into())
+            }
+        );
+        let r = parse_tool_call(&call(TOOL_NEW_TAB, serde_json::json!({}))).unwrap();
+        assert_eq!(r, ToolRequest::NewTab { cwd: None });
+
+        let r = parse_tool_call(&call(
+            TOOL_CONNECT_HOST,
+            serde_json::json!({"name": "prod-01"}),
+        ))
+        .unwrap();
+        assert_eq!(
+            r,
+            ToolRequest::ConnectHost {
+                name: "prod-01".into()
+            }
+        );
+
+        let r = parse_tool_call(&call(
+            TOOL_SPLIT_PANE,
+            serde_json::json!({"tab_id": 3, "direction": "vertical"}),
+        ))
+        .unwrap();
+        assert_eq!(
+            r,
+            ToolRequest::SplitPane {
+                tab_id: Some(3),
+                direction: Some(SplitArg::Vertical)
+            }
+        );
+        let r = parse_tool_call(&call(TOOL_SPLIT_PANE, serde_json::json!({}))).unwrap();
+        assert_eq!(
+            r,
+            ToolRequest::SplitPane {
+                tab_id: None,
+                direction: None
+            },
+            "defaults: active tab, horizontal"
+        );
+    }
+
+    #[test]
+    fn session_tool_parse_errors_are_recoverable() {
+        // Required ids.
+        let e = parse_tool_call(&call(TOOL_SWITCH_TAB, serde_json::json!({}))).unwrap_err();
+        assert!(e.contains("tab_id"), "got: {e}");
+        // Wrong id type.
+        let e = parse_tool_call(&call(TOOL_SWITCH_TAB, serde_json::json!({"tab_id": "abc"})))
+            .unwrap_err();
+        assert!(e.contains("tab_id"), "got: {e}");
+        // Empty command.
+        let e = parse_tool_call(&call(
+            TOOL_RUN_COMMAND,
+            serde_json::json!({"command": "   "}),
+        ))
+        .unwrap_err();
+        assert!(e.contains("empty"), "got: {e}");
+        // Missing command.
+        let e = parse_tool_call(&call(TOOL_RUN_COMMAND, serde_json::json!({}))).unwrap_err();
+        assert!(e.contains("command"), "got: {e}");
+        // Missing host name / empty host name.
+        let e = parse_tool_call(&call(TOOL_CONNECT_HOST, serde_json::json!({}))).unwrap_err();
+        assert!(e.contains("name"), "got: {e}");
+        let e = parse_tool_call(&call(TOOL_CONNECT_HOST, serde_json::json!({"name": " "})))
+            .unwrap_err();
+        assert!(e.contains("configured host"), "got: {e}");
+        // Bad split direction.
+        let e = parse_tool_call(&call(
+            TOOL_SPLIT_PANE,
+            serde_json::json!({"direction": "diagonal"}),
+        ))
+        .unwrap_err();
+        assert!(e.contains("direction"), "got: {e}");
+    }
+
+    #[test]
+    fn approval_matrix_routes_correctly() {
+        // Immediate: reads and the pure view change.
+        assert_eq!(ToolRequest::ListSessions.approval(), ApprovalNeed::None);
+        assert_eq!(
+            ToolRequest::SwitchTab { tab_id: 1 }.approval(),
+            ApprovalNeed::None
+        );
+        assert_eq!(
+            ToolRequest::ListDir {
+                scope: Scope::Local,
+                path: "/".into()
+            }
+            .approval(),
+            ApprovalNeed::None
+        );
+        // File writes: gated by auto_apply.
+        assert_eq!(
+            ToolRequest::WriteFile {
+                scope: Scope::Local,
+                path: "/a".into(),
+                content: "x".into()
+            }
+            .approval(),
+            ApprovalNeed::FileAuto
+        );
+        // Structural session actions + command execution: ALWAYS ask, and
+        // auto_apply must never bypass them (the run_command arm is the
+        // hard safety rule; the runner enforces it in code and a dedicated
+        // test proves it end-to-end).
+        for r in [
+            ToolRequest::CloseTab { tab_id: 1 },
+            ToolRequest::RunCommand {
+                session_id: None,
+                command: "ls".into(),
+            },
+            ToolRequest::NewTab { cwd: None },
+            ToolRequest::ConnectHost { name: "h".into() },
+            ToolRequest::SplitPane {
+                tab_id: None,
+                direction: None,
+            },
+        ] {
+            assert_eq!(r.approval(), ApprovalNeed::Always, "{}", r.name());
+        }
+        // is_write stays file-write-only so auto_apply logic keeps a single
+        // file-only meaning.
+        assert!(!ToolRequest::RunCommand {
+            session_id: None,
+            command: "ls".into()
+        }
+        .is_write());
+    }
+
+    #[test]
+    fn target_labels_are_compact_and_human_readable() {
+        let r = parse_tool_call(&call(
+            TOOL_RUN_COMMAND,
+            serde_json::json!({"command": "ls", "session_id": 15}),
+        ))
+        .unwrap();
+        assert_eq!(r.target_label(), "session 15");
+        let r = parse_tool_call(&call(
+            TOOL_RUN_COMMAND,
+            serde_json::json!({"command": "ls"}),
+        ))
+        .unwrap();
+        assert_eq!(r.target_label(), "focused session");
+        let r = parse_tool_call(&call(
+            TOOL_SPLIT_PANE,
+            serde_json::json!({"direction": "vertical"}),
+        ))
+        .unwrap();
+        assert_eq!(r.target_label(), "active tab pane, vertical");
+        let r = parse_tool_call(&call(TOOL_CLOSE_TAB, serde_json::json!({"tab_id": 12}))).unwrap();
+        assert_eq!(r.target_label(), "tab 12");
+        // File tools keep the path as the label.
+        let r = parse_tool_call(&call(
+            TOOL_READ_FILE,
+            serde_json::json!({"scope": "local", "path": "/tmp/a"}),
+        ))
+        .unwrap();
+        assert_eq!(r.target_label(), "/tmp/a");
+    }
+
+    #[test]
+    fn parse_errors_are_recoverable_messages() {
+        // bad JSON
+        let bad = ToolCall {
+            id: "t".into(),
+            name: TOOL_READ_FILE.into(),
+            arguments_json: "{".into(),
+        };
+        assert!(parse_tool_call(&bad)
+            .unwrap_err()
+            .contains("invalid arguments"));
+        // unknown tool
+        let unknown = call("rm_rf", serde_json::json!({}));
+        assert!(parse_tool_call(&unknown)
+            .unwrap_err()
+            .contains("unknown tool"));
+        // missing field
+        let miss = call(TOOL_READ_FILE, serde_json::json!({"scope":"local"}));
+        assert!(parse_tool_call(&miss).unwrap_err().contains("path"));
+        // bad scope type
+        let wrong = call(TOOL_READ_FILE, serde_json::json!({"scope": 3, "path": "/"}));
+        assert!(parse_tool_call(&wrong).unwrap_err().contains("scope"));
+        // empty old_string
+        let empty = call(
+            TOOL_EDIT_FILE,
+            serde_json::json!({"scope":"local","path":"/a","old_string":"","new_string":"x"}),
+        );
+        assert!(parse_tool_call(&empty).unwrap_err().contains("write_file"));
+    }
+
+    #[test]
+    fn plan_edit_verifies_uniqueness() {
+        let current = "alpha\nbeta\nalpha\n";
+        // zero matches
+        assert!(plan_edit(current, "gamma", "x").is_err());
+        // ambiguous
+        let err = plan_edit(current, "alpha", "x").unwrap_err();
+        assert!(err.contains("2 locations"), "got: {err}");
+        // unique with more context — replaces the first (only) occurrence
+        let planned = plan_edit(current, "beta\nalpha", "beta\ndelta").unwrap();
+        assert_eq!(planned, "alpha\nbeta\ndelta\n");
+    }
+
+    #[test]
+    fn prepare_change_reads_current_not_stale_content() {
+        let dir = std::env::temp_dir().join(format!("portal_agent_tools_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = format!("{}/f.txt", dir.display());
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        let store = LocalStore;
+
+        let req = ToolRequest::EditFile {
+            scope: Scope::Local,
+            path: path.clone(),
+            old_string: "two".into(),
+            new_string: "TWO".into(),
+        };
+        let change = prepare_change(&store, &req).unwrap();
+        assert_eq!(change.before, "one\ntwo\n");
+        assert_eq!(change.after, "one\nTWO\n");
+
+        // WriteFile against a missing file plans a create.
+        let req = ToolRequest::WriteFile {
+            scope: Scope::Local,
+            path: format!("{}/new.txt", dir.display()),
+            content: "created".into(),
+        };
+        let change = prepare_change(&store, &req).unwrap();
+        assert_eq!(change.before, "");
+        assert_eq!(change.after, "created");
+    }
+
+    #[test]
+    fn listing_is_capped_and_formatted() {
+        let entries: Vec<crate::agent::store::ListingEntry> = (0..600)
+            .map(|i| crate::agent::store::ListingEntry {
+                name: format!("f{i}.txt"),
+                is_dir: false,
+                size: Some(i),
+            })
+            .collect();
+        let text = format_listing(&entries, "/data");
+        assert!(text.contains("[100 more entries not shown]"));
+        assert!(text.contains("- f0.txt (0 bytes)"));
+
+        let empty = format_listing(&[], "/empty");
+        assert!(empty.contains("empty directory"));
+    }
+
+    #[test]
+    fn tool_results_are_char_capped_not_byte_capped() {
+        let small = "短".repeat(10);
+        assert_eq!(cap_tool_result(small.clone()), small);
+        let big = "x".repeat(MAX_TOOL_RESULT_CHARS + 5);
+        let capped = cap_tool_result(big);
+        assert!(capped.contains("truncated"));
+        // CJK content truncates on a char boundary (no panics, no mojibake).
+        let cjk_big = "界".repeat(MAX_TOOL_RESULT_CHARS + 5);
+        assert!(cap_tool_result(cjk_big).starts_with("界"));
+    }
+}

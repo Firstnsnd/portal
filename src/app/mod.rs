@@ -4,6 +4,7 @@
 
 #![allow(unexpected_cfgs)]
 
+pub(crate) mod ai_session_bridge;
 mod owner_gate;
 mod session_restore;
 mod tab_management;
@@ -226,6 +227,7 @@ impl PortalApp {
                 None => {
                     let default_shell = crate::terminal::default_shell_path();
                     let first_tab = Tab {
+                        id: crate::ui::types::ids::next_id(),
                         title: "Terminal 1".to_owned(),
                         sessions: vec![TerminalSession::new_local(0, &default_shell)],
                         layout: crate::ui::pane::PaneNode::Terminal(0),

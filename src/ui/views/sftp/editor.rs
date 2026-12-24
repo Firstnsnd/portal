@@ -270,9 +270,9 @@ pub fn render_embedded_editor(
     let content_id = egui::Id::new("sftp_editor_content").with(id_side);
     if interactive
         && ui.ctx().memory(|m| m.has_focus(content_id))
-        && ui.ctx().input(|i| {
-            i.key_pressed(egui::Key::S) && (i.modifiers.command || i.modifiers.ctrl)
-        })
+        && ui
+            .ctx()
+            .input(|i| i.key_pressed(egui::Key::S) && (i.modifiers.command || i.modifiers.ctrl))
     {
         out.save = Some(editor.content.clone());
     }

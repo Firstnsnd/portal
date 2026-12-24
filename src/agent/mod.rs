@@ -1,0 +1,17 @@
+//! # AI agent (phase 1: direct file read/write)
+//!
+//! The agent loop lets the assistant act on files — list, read, create and
+//! edit — on both the local machine and the connected remote host, via
+//! native tool calling on both LLM backends. Every write requires a diff
+//! preview approval unless the session-scoped auto-apply switch is on.
+//!
+//! Layout: [`types`] (transcript/approval state), [`tools`] (schemas +
+//! parsing + planning), [`store`] (FileStore: local fs / remote SFTP),
+//! [`diff`] (zero-dep line diff), [`runner`] (the loop runner).
+
+pub mod diff;
+pub mod runner;
+pub mod session;
+pub mod store;
+pub mod tools;
+pub mod types;

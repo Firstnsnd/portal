@@ -185,6 +185,24 @@ pub enum SftpCommand {
         path: String,
         data: Vec<u8>,
     },
+    /// Like `ListDir`, but acked through `done`. Used by the AI agent runner,
+    /// which runs on its own thread and must not consume the GUI-polled
+    /// response queue (nor emit editor-bound `DirListing` side effects).
+    ListDirSync {
+        path: String,
+        done: tokio::sync::oneshot::Sender<Result<Vec<SftpEntry>, String>>,
+    },
+    /// Like `ReadFile`, acked through `done` (AI agent runner).
+    ReadFileSync {
+        path: String,
+        done: tokio::sync::oneshot::Sender<Result<Vec<u8>, String>>,
+    },
+    /// Like `WriteFile`, acked through `done` (AI agent runner).
+    WriteFileSync {
+        path: String,
+        data: Vec<u8>,
+        done: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
     Disconnect,
 }
 

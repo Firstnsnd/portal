@@ -1,0 +1,1778 @@
+//! # Agent loop runner
+//!
+//! Drives the multi-turn tool loop: stream a model turn, execute its tool
+//! calls (writes gated by user approval), feed the results back, repeat.
+//!
+//! Threading mirrors `ui::state::ai_chat::begin_ai_turn`: a plain OS thread
+//! mutates shared state behind `Arc<Mutex<..>>` and wakes the UI through
+//! `crate::repaint`. The core [`run_agent_loop`] is synchronous and takes a
+//! [`TurnProvider`] so tests can script turns without any network.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::Arc;
+
+use crate::llm::types::{
+    trim_history, ChatItem, ChatMessage, LlmConfig, ToolCall, ToolResult, ToolSpec, TurnOutcome,
+    MAX_HISTORY_ITEMS,
+};
+
+use super::diff::{diff_lines, DiffView};
+use super::session::{self, ArmedCommand, SessionRequest, SplitArg};
+use super::store::FileStore;
+use super::tools::{
+    cap_tool_result, format_listing, parse_tool_call, prepare_change, ApprovalNeed, PlannedChange,
+    ToolRequest,
+};
+use super::types::{
+    AgentRunHandle, ApprovalDecision, PendingApproval, RunStatus, Scope, ToolCard, ToolStatus,
+    TranscriptEntry, MAX_AGENT_TURNS,
+};
+
+/// How long a session-tool request may wait for the GUI's reply. The GUI
+/// services requests once per frame, so even a busy window answers far
+/// inside this; the bound only guards a closing/quitting app.
+const SESSION_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Bridge sender: queues one request for the GUI. `None` (production) uses
+/// the static channel (`session::send_session_request`); tests inject a
+/// fake to stay off the process-global channel.
+pub type SessionSender = Arc<dyn Fn(SessionRequest) -> Result<(), String> + Send + Sync>;
+
+/// Model backend for one agent run.
+pub trait TurnProvider: Send {
+    fn turn(
+        &mut self,
+        items: &[ChatItem],
+        tools: &[ToolSpec],
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<TurnOutcome, String>;
+}
+
+/// Real provider over [`crate::llm::stream::stream_chat_with_tools`]. The API
+/// key is resolved from the keychain lazily on first use (i.e. on the runner
+/// thread, never blocking the UI).
+pub struct LlmTurnProvider {
+    cfg: LlmConfig,
+    api_key: String,
+    /// The run's Stop flag, polled by the streaming read loop between
+    /// chunks, so Stop cancels an in-flight model request. `None` = never
+    /// abort (tests).
+    abort: Option<Arc<AtomicBool>>,
+}
+
+impl LlmTurnProvider {
+    pub fn new(cfg: LlmConfig, api_key: String) -> Self {
+        Self {
+            cfg,
+            api_key,
+            abort: None,
+        }
+    }
+
+    /// Attach the run's abort flag (see [`AgentRunState::abort`]).
+    pub fn with_abort(mut self, abort: Arc<AtomicBool>) -> Self {
+        self.abort = Some(abort);
+        self
+    }
+
+    fn ensure_key(&mut self) -> Result<(), String> {
+        if self.api_key.is_empty() {
+            let backend = match self.cfg.backend {
+                crate::llm::types::LlmBackend::OpenAiCompatible => "openai",
+                crate::llm::types::LlmBackend::Anthropic => "anthropic",
+            };
+            self.api_key =
+                crate::config::load_llm_api_key(backend).ok_or_else(|| "no_api_key".to_string())?;
+        }
+        Ok(())
+    }
+}
+
+impl TurnProvider for LlmTurnProvider {
+    fn turn(
+        &mut self,
+        items: &[ChatItem],
+        tools: &[ToolSpec],
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<TurnOutcome, String> {
+        self.ensure_key()?;
+        let never_abort = AtomicBool::new(false);
+        let abort = self.abort.as_deref().unwrap_or(&never_abort);
+        crate::llm::stream::stream_chat_with_tools(
+            &self.cfg,
+            &self.api_key,
+            items,
+            tools,
+            abort,
+            on_text,
+        )
+    }
+}
+
+/// Filesystem access + prompt the runner needs for one session context.
+pub struct AgentEnv {
+    /// Always present: the local machine.
+    pub local: Box<dyn FileStore>,
+    /// Present only when an SFTP session is connected for this context.
+    pub remote: Option<Box<dyn FileStore>>,
+    /// System prompt (tool contract + environment, built by the UI layer).
+    pub system_prompt: String,
+    /// Tools advertised to the model for this run. Chat-mode turns pass an
+    /// empty list: the request builders then degrade any tool-carrying
+    /// history to plain text echoes (see `llm::types::degrade_tool_history`).
+    pub tools: Vec<ToolSpec>,
+    /// The window hosting the drawer that spawned this run — the token
+    /// every session request is bound to (the bridge refuses requests for
+    /// other windows).
+    pub window: egui::ViewportId,
+    /// Session-request sender (see [`SessionSender`]); `None` = the static
+    /// channel.
+    pub session_tx: Option<SessionSender>,
+}
+
+/// Tool-result content fed back when no remote session is connected.
+pub const NO_REMOTE_SESSION: &str =
+    "Error: no remote session is connected. Ask the user to connect SFTP for this host first.";
+
+/// Spawn the loop on a background thread. The user message and every
+/// transcript update are written into `handle` by the runner itself — the
+/// caller must NOT pre-push the user message.
+pub fn spawn_agent_turn<P: TurnProvider + Send + 'static>(
+    provider: P,
+    env: AgentEnv,
+    handle: AgentRunHandle,
+    user_message: String,
+) {
+    let runner_handle = Arc::clone(&handle);
+    let spawned = std::thread::Builder::new()
+        .name("ai-agent".to_string())
+        .spawn(move || {
+            let mut provider = provider;
+            run_agent_loop(&mut provider, &env, &runner_handle, user_message);
+        });
+    if spawned.is_err() {
+        if let Ok(mut s) = handle.lock() {
+            s.status = RunStatus::Failed("could not spawn the agent thread".to_string());
+            s.error = Some("could not spawn the agent thread".to_string());
+        }
+        crate::repaint::notify_repaint();
+    }
+}
+
+/// Run the agent loop synchronously until the model stops calling tools, the
+/// turn budget is exhausted, the user aborts, or a transport error occurs.
+pub fn run_agent_loop(
+    provider: &mut dyn TurnProvider,
+    env: &AgentEnv,
+    handle: &AgentRunHandle,
+    user_message: String,
+) {
+    // Idle guard: refuse a second loop on this tab instead of interleaving two
+    // runners into one transcript. The composer disables Send while a run is
+    // in flight, so this is a belt-and-braces guard (feedback watcher racing a
+    // fresh user message, a slow thread spawn landing after a new turn…).
+    {
+        let mut s = lock(handle);
+        if s.is_running() {
+            s.error = Some("an AI turn is already running in this tab".to_string());
+            return;
+        }
+    }
+    let (decision_tx, decision_rx) = mpsc::channel::<ApprovalDecision>();
+    {
+        let mut s = lock(handle);
+        s.entries.push(TranscriptEntry::User {
+            text: user_message.clone(),
+        });
+        s.history
+            .push(ChatItem::Text(ChatMessage::user(user_message)));
+        s.status = RunStatus::Streaming;
+        s.error = None;
+        s.decisions = Some(decision_tx);
+    }
+    repaint();
+
+    let tools: &[ToolSpec] = &env.tools;
+    for turn_idx in 0..MAX_AGENT_TURNS {
+        if aborted(handle) {
+            finalize_stopped(handle);
+            return;
+        }
+
+        // ── Stream one model turn over (system + trimmed history) ────────
+        let mut items = Vec::with_capacity(handle.lock().map(|s| s.history.len()).unwrap_or(0) + 1);
+        items.push(ChatItem::Text(ChatMessage::system(
+            env.system_prompt.clone(),
+        )));
+        if let Ok(s) = handle.lock() {
+            items.extend(trim_history(&s.history, MAX_HISTORY_ITEMS));
+        }
+
+        {
+            let mut s = lock(handle);
+            s.streaming_text = Some(String::new());
+        }
+        repaint();
+        let outcome = provider.turn(&items, tools, &mut |t| {
+            if let Ok(mut s) = handle.lock() {
+                if let Some(buf) = s.streaming_text.as_mut() {
+                    buf.push_str(t);
+                }
+            }
+            repaint();
+        });
+        {
+            let mut s = lock(handle);
+            s.streaming_text = None;
+        }
+        // A Stop pressed while the request was in flight lands here (the
+        // stream layer returned early): honor it before treating whatever
+        // the transport produced as an error.
+        if aborted(handle) {
+            finalize_stopped(handle);
+            return;
+        }
+        let outcome = match outcome {
+            Ok(o) => o,
+            Err(e) => {
+                finalize_failed(handle, e);
+                return;
+            }
+        };
+
+        let turn_text = outcome.text;
+        if !turn_text.is_empty() {
+            let mut s = lock(handle);
+            s.entries.push(TranscriptEntry::Assistant {
+                text: turn_text.clone(),
+            });
+        }
+
+        if outcome.tool_calls.is_empty() {
+            // Final reply: keep it in the wire history so a follow-up user
+            // message sees the assistant's answer before it.
+            if !turn_text.is_empty() {
+                lock(handle)
+                    .history
+                    .push(ChatItem::Text(ChatMessage::assistant(turn_text)));
+            }
+            finalize_idle(handle);
+            return;
+        }
+        if turn_idx == MAX_AGENT_TURNS - 1 {
+            // The budget ran out with calls still pending: record them as
+            // unanswered so the transcript reflects reality, then fail.
+            lock(handle).history.push(ChatItem::AssistantToolUse {
+                text: turn_text,
+                tool_calls: outcome.tool_calls,
+            });
+            finalize_failed(handle, max_turns_msg());
+            return;
+        }
+
+        {
+            let mut s = lock(handle);
+            s.history.push(ChatItem::AssistantToolUse {
+                text: turn_text.clone(),
+                tool_calls: outcome.tool_calls.clone(),
+            });
+            s.status = RunStatus::ExecutingTools;
+        }
+        repaint();
+
+        // ── Execute the turn's tool calls ────────────────────────────────
+        let mut results: Vec<ToolResult> = Vec::new();
+        let mut stopped = false;
+        for call in outcome.tool_calls {
+            if aborted(handle) {
+                stopped = true;
+                break;
+            }
+            let (card, content) = execute_call(env, handle, &call, &decision_rx);
+            let mut s = lock(handle);
+            s.entries.push(TranscriptEntry::Tool(card));
+            drop(s);
+            results.push(ToolResult {
+                call_id: call.id,
+                content,
+            });
+            repaint();
+        }
+        {
+            let mut s = lock(handle);
+            s.history.push(ChatItem::ToolResults { results });
+        }
+        if stopped {
+            finalize_stopped(handle);
+            return;
+        }
+    }
+}
+
+/// Execute one tool call: read-only tools run at once; write-class tools
+/// produce a planned change and either auto-apply or park on the approval
+/// channel; session-control tools route through the GUI bridge. Returns the
+/// transcript card and the wire result content.
+fn execute_call(
+    env: &AgentEnv,
+    handle: &AgentRunHandle,
+    call: &ToolCall,
+    decision_rx: &Receiver<ApprovalDecision>,
+) -> (ToolCard, String) {
+    let request = match parse_tool_call(call) {
+        Ok(r) => r,
+        Err(e) => {
+            // Parsing itself failed → placeholder card still names the tool
+            // so the transcript shows what went wrong.
+            let card = ToolCard {
+                name: call.name.clone(),
+                scope: None,
+                path: String::new(),
+                status: ToolStatus::Error(e.clone()),
+                diff: None,
+            };
+            return (card, e);
+        }
+    };
+    let card_base = |status: ToolStatus, diff: Option<DiffView>| ToolCard {
+        name: request.name().to_string(),
+        scope: request.scope(),
+        path: request.target_label(),
+        status,
+        diff,
+    };
+
+    // ── Session-control tools route through the GUI bridge ──────────────
+    match &request {
+        ToolRequest::ListSessions
+        | ToolRequest::SwitchTab { .. }
+        | ToolRequest::CloseTab { .. }
+        | ToolRequest::RunCommand { .. }
+        | ToolRequest::NewTab { .. }
+        | ToolRequest::ConnectHost { .. }
+        | ToolRequest::SplitPane { .. } => {
+            return execute_session_call(env, handle, call, &request, card_base, decision_rx)
+        }
+        ToolRequest::ListDir { .. }
+        | ToolRequest::ReadFile { .. }
+        | ToolRequest::WriteFile { .. }
+        | ToolRequest::EditFile { .. } => {}
+    }
+
+    let scope = request.scope().unwrap_or(Scope::Local);
+    let store: &dyn FileStore = match scope {
+        Scope::Local => env.local.as_ref(),
+        Scope::Remote => match env.remote.as_ref() {
+            Some(r) => r.as_ref(),
+            None => {
+                return (
+                    card_base(ToolStatus::Error(NO_REMOTE_SESSION.to_string()), None),
+                    NO_REMOTE_SESSION.to_string(),
+                )
+            }
+        },
+    };
+
+    // ── Read-only tools run at once; write-class goes through the gate ──
+    if request.is_write() {
+        return execute_write(store, handle, call, &request, card_base, decision_rx);
+    }
+    let result = match &request {
+        ToolRequest::ListDir { path, .. } => match store.list(path) {
+            Ok(entries) => {
+                let content = format_listing(&entries, path);
+                return (card_base(ToolStatus::Ok, None), content);
+            }
+            Err(e) => e,
+        },
+        ToolRequest::ReadFile { path, .. } => match store.read(path) {
+            Ok(content) => return (card_base(ToolStatus::Ok, None), cap_tool_result(content)),
+            Err(e) => e,
+        },
+        ToolRequest::WriteFile { .. } | ToolRequest::EditFile { .. } => {
+            unreachable!("write-class handled above")
+        }
+        _ => unreachable!("session tools handled above"),
+    };
+    (card_base(ToolStatus::Error(result.clone()), None), result)
+}
+
+/// Write-class execution: plan (verify) → auto-apply or approval gate.
+#[allow(clippy::type_complexity)]
+fn execute_write(
+    store: &dyn FileStore,
+    handle: &AgentRunHandle,
+    call: &ToolCall,
+    request: &ToolRequest,
+    card_base: impl Fn(ToolStatus, Option<DiffView>) -> ToolCard,
+    decision_rx: &Receiver<ApprovalDecision>,
+) -> (ToolCard, String) {
+    let change = match prepare_change(store, request) {
+        Ok(c) => c,
+        Err(e) => return (card_base(ToolStatus::Error(e.clone()), None), e),
+    };
+    let diff = diff_lines(&change.before, &change.after);
+
+    let auto_apply = handle.lock().map(|s| s.auto_apply).unwrap_or(false);
+    if auto_apply {
+        return apply_change(store, &change, card_base, Some(&diff));
+    }
+
+    let decision = park_for_approval(
+        handle,
+        decision_rx,
+        PendingApproval::File {
+            call_id: call.id.clone(),
+            name: request.name().to_string(),
+            scope: request.scope().unwrap_or(Scope::Local),
+            path: change.path.clone(),
+            before: change.before.clone(),
+            after: change.after.clone(),
+            diff: diff.clone(),
+        },
+    );
+
+    match decision {
+        Some(ApprovalDecision::Apply) => apply_change(store, &change, card_base, Some(&diff)),
+        Some(ApprovalDecision::Reject) | None => {
+            let why = if decision.is_none() {
+                "Stopped by the user before approval."
+            } else {
+                "The user rejected this change."
+            };
+            let content = format!(
+                "{why} Do not re-attempt the same edit; adjust the proposal or ask how to proceed."
+            );
+            (card_base(ToolStatus::Rejected, Some(diff)), content)
+        }
+    }
+}
+
+/// Park a pending approval on the shared state, block until the user answers
+/// the modal (or hits Stop), then clear it and hand back the decision.
+/// Shared by the file-write and the session-tool paths.
+fn park_for_approval(
+    handle: &AgentRunHandle,
+    decision_rx: &Receiver<ApprovalDecision>,
+    pending: PendingApproval,
+) -> Option<ApprovalDecision> {
+    {
+        let mut s = lock(handle);
+        s.pending = Some(pending);
+        s.status = RunStatus::WaitingApproval;
+    }
+    repaint();
+
+    let decision = wait_decision(decision_rx, handle);
+    {
+        let mut s = lock(handle);
+        s.pending = None;
+    }
+    repaint();
+    decision
+}
+
+/// Queue one bridge request (test-injectable sender, else the static
+/// channel).
+fn dispatch_request(env: &AgentEnv, req: SessionRequest) -> Result<(), String> {
+    match &env.session_tx {
+        Some(f) => f(req),
+        None => session::send_session_request(req),
+    }
+}
+
+/// Send one bridge request and wait for the GUI's text reply, honoring
+/// abort and a generous per-frame timeout.
+fn send_and_await(
+    env: &AgentEnv,
+    req: SessionRequest,
+    rx: tokio::sync::oneshot::Receiver<Result<String, String>>,
+    abort: &AtomicBool,
+) -> Result<String, String> {
+    dispatch_request(env, req)?;
+    session::await_reply(rx, abort, SESSION_REQUEST_TIMEOUT)
+}
+
+/// Session-control tools. `list_sessions` and `switch_tab` run at once
+/// (a read and a pure view change); every other session tool parks on an
+/// approval modal first. `run_command` NEVER honors `auto_apply` — hard
+/// safety rule: the AI must not execute a terminal command without a human
+/// confirmation, even with auto-apply enabled.
+#[allow(clippy::type_complexity)]
+fn execute_session_call(
+    env: &AgentEnv,
+    handle: &AgentRunHandle,
+    call: &ToolCall,
+    request: &ToolRequest,
+    card_base: impl Fn(ToolStatus, Option<DiffView>) -> ToolCard,
+    decision_rx: &Receiver<ApprovalDecision>,
+) -> (ToolCard, String) {
+    let abort = lock(handle).abort.clone();
+
+    // ── Immediate tools: straight to the GUI ────────────────────────────
+    if request.approval() == ApprovalNeed::None {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let req = match request {
+            ToolRequest::ListSessions => SessionRequest::ListSessions {
+                window: env.window,
+                reply: tx,
+            },
+            ToolRequest::SwitchTab { tab_id } => SessionRequest::SwitchTab {
+                window: env.window,
+                tab: *tab_id,
+                reply: tx,
+            },
+            _ => unreachable!("only immediate session tools reach here"),
+        };
+        return match send_and_await(env, req, rx, &abort) {
+            Ok(text) => (card_base(ToolStatus::Ok, None), text),
+            Err(e) => (card_base(ToolStatus::Error(e.clone()), None), e),
+        };
+    }
+
+    // ── Approval-gated tools: describe the action, park for the modal ──
+    let pending = match request {
+        ToolRequest::CloseTab { tab_id } => PendingApproval::Action {
+            call_id: call.id.clone(),
+            name: request.name().to_string(),
+            description: format!("Close tab {tab_id} and its sessions."),
+        },
+        ToolRequest::NewTab { cwd } => PendingApproval::Action {
+            call_id: call.id.clone(),
+            name: request.name().to_string(),
+            description: match cwd {
+                Some(c) => format!("Open a new local terminal tab in {c}."),
+                None => "Open a new local terminal tab.".to_string(),
+            },
+        },
+        ToolRequest::ConnectHost { name } => PendingApproval::Action {
+            call_id: call.id.clone(),
+            name: request.name().to_string(),
+            description: format!("Open a tab connected to the configured host \"{name}\"."),
+        },
+        ToolRequest::SplitPane { tab_id, direction } => PendingApproval::Action {
+            call_id: call.id.clone(),
+            name: request.name().to_string(),
+            description: format!(
+                "Split {} {}.",
+                match tab_id {
+                    Some(t) => format!("tab {t}'s focused pane"),
+                    None => "the active tab's focused pane".to_string(),
+                },
+                match direction {
+                    Some(SplitArg::Vertical) => "vertically",
+                    _ => "horizontally",
+                },
+            ),
+        },
+        ToolRequest::RunCommand {
+            session_id: _,
+            command,
+        } => PendingApproval::Command {
+            call_id: call.id.clone(),
+            name: request.name().to_string(),
+            target_label: request.target_label(),
+            command: command.clone(),
+        },
+        _ => unreachable!("file tools never reach the session path"),
+    };
+
+    let decision = park_for_approval(handle, decision_rx, pending);
+    match decision {
+        Some(ApprovalDecision::Apply) => {}
+        Some(ApprovalDecision::Reject) => {
+            let content = "The user rejected this action. Do not re-attempt it; ask how to \
+                           proceed."
+                .to_string();
+            return (card_base(ToolStatus::Rejected, None), content);
+        }
+        None => {
+            let content = "Stopped by the user before approval.".to_string();
+            return (card_base(ToolStatus::Rejected, None), content);
+        }
+    }
+
+    // ── Approved: execute over the bridge ───────────────────────────────
+    match request {
+        ToolRequest::RunCommand {
+            session_id,
+            command,
+        } => execute_run_command(env, card_base, *session_id, command.clone(), &abort),
+        other => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let req = match other {
+                ToolRequest::CloseTab { tab_id } => SessionRequest::CloseTab {
+                    window: env.window,
+                    tab: *tab_id,
+                    reply: tx,
+                },
+                ToolRequest::NewTab { cwd } => SessionRequest::NewTab {
+                    window: env.window,
+                    cwd: cwd.clone(),
+                    reply: tx,
+                },
+                ToolRequest::ConnectHost { name } => SessionRequest::ConnectHost {
+                    window: env.window,
+                    name: name.clone(),
+                    reply: tx,
+                },
+                ToolRequest::SplitPane { tab_id, direction } => SessionRequest::SplitPane {
+                    window: env.window,
+                    tab: *tab_id,
+                    direction: *direction,
+                    reply: tx,
+                },
+                _ => unreachable!("handled above"),
+            };
+            match send_and_await(env, req, rx, &abort) {
+                Ok(text) => (card_base(ToolStatus::Applied, None), text),
+                Err(e) => (card_base(ToolStatus::Error(e.clone()), None), e),
+            }
+        }
+    }
+}
+
+/// The command was approved: ask the GUI to arm it in the target session,
+/// then poll the armed capture (100 ms) until it completes, the timeout
+/// hits, or the user stops. The runner builds the tool result itself —
+/// no separate watcher thread.
+#[allow(clippy::type_complexity)]
+fn execute_run_command(
+    env: &AgentEnv,
+    card_base: impl Fn(ToolStatus, Option<DiffView>) -> ToolCard,
+    session_id: Option<u64>,
+    command: String,
+    abort: &AtomicBool,
+) -> (ToolCard, String) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let req = SessionRequest::RunCommand {
+        window: env.window,
+        session: session_id,
+        command: command.clone(),
+        reply: tx,
+    };
+    if let Err(e) = dispatch_request(env, req) {
+        return (card_base(ToolStatus::Error(e.clone()), None), e);
+    }
+    // The bridge replies as soon as it has ARMED the command — i.e. after the
+    // command was already typed into the target terminal. Aborting this wait
+    // would leave the tap attached with nobody to detach it, so it is not
+    // honored here (the wait is a fraction of a frame in practice, bounded by
+    // the timeout); Stop takes effect in the output loop below, which always
+    // detaches before returning.
+    let never_abort = AtomicBool::new(false);
+    let armed: ArmedCommand = match session::await_reply(rx, &never_abort, SESSION_REQUEST_TIMEOUT)
+    {
+        Ok(a) => a,
+        Err(e) => return (card_base(ToolStatus::Error(e.clone()), None), e),
+    };
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(RUN_COMMAND_TIMEOUT);
+    let mut timed_out = false;
+    let mut stopped = false;
+    loop {
+        let done = armed.capture.lock().map(|c| c.done).unwrap_or(false);
+        if done {
+            break;
+        }
+        if abort.load(Ordering::Relaxed) {
+            stopped = true;
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            timed_out = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // Detach the tap — but only if no newer Run already replaced this
+    // capture (Arc::ptr_eq guard, same choreography as the Run-confirm
+    // watcher).
+    if let Ok(mut slot) = armed.slot.lock() {
+        if slot
+            .as_ref()
+            .is_some_and(|c| std::sync::Arc::ptr_eq(c, &armed.capture))
+        {
+            *slot = None;
+        }
+    }
+    let (output, exit_code) = match armed.capture.lock() {
+        Ok(mut c) => (c.take_output(), c.exit_code),
+        Err(_) => (String::new(), None),
+    };
+    let content = crate::terminal::ai_capture::run_command_result(
+        &command,
+        &output,
+        exit_code,
+        timed_out,
+        stopped,
+        &armed.session_label,
+    );
+    if stopped {
+        (card_base(ToolStatus::Rejected, None), content)
+    } else {
+        (card_base(ToolStatus::Ok, None), content)
+    }
+}
+
+/// Same window as the chat run-feedback: a completed marker must arrive
+/// within this bound or the (partial) output is fed back anyway.
+const RUN_COMMAND_TIMEOUT: u64 = crate::terminal::ai_capture::RUN_COMMAND_TIMEOUT_SECS;
+
+/// Apply a planned change with a drift guard: re-read the file and require
+/// the content to still be exactly what was planned against.
+fn apply_change(
+    store: &dyn FileStore,
+    change: &PlannedChange,
+    card_base: impl Fn(ToolStatus, Option<DiffView>) -> ToolCard,
+    diff: Option<&DiffView>,
+) -> (ToolCard, String) {
+    let drifted = match store.read(&change.path) {
+        Ok(current) => current != change.before,
+        Err(_) => !change.before.is_empty(),
+    };
+    if drifted {
+        let msg = format!(
+            "The file changed on disk since this change was planned; not applied. Re-read {} \
+             and retry.",
+            change.path
+        );
+        return (
+            card_base(ToolStatus::Error(msg.clone()), diff.cloned()),
+            msg,
+        );
+    }
+    match store.write(&change.path, &change.after) {
+        Ok(()) => {
+            let msg = format!("OK: wrote {} to {}", change.after.len(), change.path);
+            (card_base(ToolStatus::Applied, diff.cloned()), msg)
+        }
+        Err(e) => (card_base(ToolStatus::Error(e.clone()), diff.cloned()), e),
+    }
+}
+
+/// Block on the approval channel, aborting promptly (treated as Reject) when
+/// the user hits Stop while the modal is up.
+fn wait_decision(
+    decision_rx: &Receiver<ApprovalDecision>,
+    handle: &AgentRunHandle,
+) -> Option<ApprovalDecision> {
+    loop {
+        match decision_rx.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(d) => return Some(d),
+            Err(RecvTimeoutError::Timeout) => {
+                if aborted(handle) {
+                    return None;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+fn aborted(handle: &AgentRunHandle) -> bool {
+    handle
+        .lock()
+        .map(|s| s.abort.load(Ordering::Relaxed))
+        .unwrap_or(false)
+}
+
+fn lock(handle: &AgentRunHandle) -> std::sync::MutexGuard<'_, super::types::AgentRunState> {
+    handle
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn repaint() {
+    crate::repaint::notify_repaint();
+}
+
+fn max_turns_msg() -> String {
+    format!(
+        "Reached the {MAX_AGENT_TURNS}-turn limit for one request. Ask a follow-up to continue."
+    )
+}
+
+fn finalize_idle(handle: &AgentRunHandle) {
+    let mut s = lock(handle);
+    s.status = RunStatus::Idle;
+    s.decisions = None;
+    repaint();
+}
+
+fn finalize_stopped(handle: &AgentRunHandle) {
+    let mut s = lock(handle);
+    s.entries.push(TranscriptEntry::Assistant {
+        text: "Stopped by user.".to_string(),
+    });
+    s.status = RunStatus::Idle;
+    s.decisions = None;
+    repaint();
+}
+
+fn finalize_failed(handle: &AgentRunHandle, err: String) {
+    let mut s = lock(handle);
+    s.status = RunStatus::Failed(err.clone());
+    s.error = Some(err);
+    s.decisions = None;
+    repaint();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::store::LocalStore;
+    use crate::agent::tools::tool_specs;
+    use crate::agent::types::AgentRunState;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// Scripted provider for deterministic loop tests (no network).
+    struct Scripted {
+        turns: Vec<TurnOutcome>,
+    }
+
+    impl TurnProvider for Scripted {
+        fn turn(
+            &mut self,
+            _items: &[ChatItem],
+            _tools: &[ToolSpec],
+            on_text: &mut dyn FnMut(&str),
+        ) -> Result<TurnOutcome, String> {
+            match self.turns.is_empty() {
+                true => Ok(TurnOutcome::default()),
+                false => {
+                    let t = self.turns.remove(0);
+                    if !t.text.is_empty() {
+                        on_text(&t.text);
+                    }
+                    Ok(t)
+                }
+            }
+        }
+    }
+
+    fn outcome(text: &str, calls: Vec<ToolCall>) -> TurnOutcome {
+        TurnOutcome {
+            text: text.to_string(),
+            tool_calls: calls,
+        }
+    }
+
+    fn call(id: &str, name: &str, args: serde_json::Value) -> ToolCall {
+        ToolCall {
+            id: id.to_string(),
+            name: name.to_string(),
+            arguments_json: args.to_string(),
+        }
+    }
+
+    fn env() -> AgentEnv {
+        AgentEnv {
+            local: Box::new(LocalStore),
+            remote: None,
+            system_prompt: "sys".to_string(),
+            tools: tool_specs(),
+            window: egui::ViewportId(egui::Id::new("runner-test-window")),
+            session_tx: None,
+        }
+    }
+
+    fn temp_dir(tag: &str) -> String {
+        let dir =
+            std::env::temp_dir().join(format!("portal_agent_run_{}_{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.to_string_lossy().to_string()
+    }
+
+    /// Wait until a pending approval appears (or deadline), returning the state snapshot.
+    fn wait_for_pending(handle: &AgentRunHandle) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let has = handle.lock().unwrap().pending.is_some();
+            if has || Instant::now() > deadline {
+                return has;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn send_decision(handle: &AgentRunHandle, d: ApprovalDecision) {
+        let tx = handle
+            .lock()
+            .unwrap()
+            .decisions
+            .clone()
+            .expect("decisions sender");
+        tx.send(d).unwrap();
+    }
+
+    #[test]
+    fn pure_text_turn_ends_the_run() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let mut provider = Scripted {
+            turns: vec![outcome("Hello, I can edit files.", vec![])],
+        };
+        let env = env();
+        run_agent_loop(&mut provider, &env, &handle, "hi".to_string());
+
+        let s = handle.lock().unwrap();
+        assert_eq!(s.entries.len(), 2); // user + assistant
+        assert!(matches!(&s.entries[0], TranscriptEntry::User { .. }));
+        assert!(matches!(&s.entries[1], TranscriptEntry::Assistant { .. }));
+        assert_eq!(s.status, RunStatus::Idle);
+        // Wire history: user + assistant text item.
+        assert_eq!(s.history.len(), 2);
+        assert!(matches!(s.history[1], ChatItem::Text(_)));
+    }
+
+    #[test]
+    fn read_tool_feeds_content_back_and_finishes() {
+        let dir = temp_dir("read");
+        let path = format!("{dir}/note.txt");
+        std::fs::write(&path, "alpha\nbeta\n").unwrap();
+
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let mut provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Reading.",
+                    vec![call(
+                        "c1",
+                        "read_file",
+                        serde_json::json!({"scope":"local","path":path}),
+                    )],
+                ),
+                outcome("The file has two lines.", vec![]),
+            ],
+        };
+        let env = env();
+        run_agent_loop(&mut provider, &env, &handle, "what's in the file?".into());
+
+        let s = handle.lock().unwrap();
+        // entries: user, assistant("Reading."), tool card, assistant(final)
+        assert_eq!(s.entries.len(), 4);
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Ok);
+        assert_eq!(card.name, "read_file");
+        assert_eq!(card.path, path);
+        // History: user, assistant_tool_use, tool_results, assistant(final)
+        assert_eq!(s.history.len(), 4);
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                assert_eq!(results.len(), 1);
+                assert!(results[0].content.contains("alpha"));
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
+        assert_eq!(s.status, RunStatus::Idle);
+    }
+
+    #[test]
+    fn edit_requires_approval_then_applies_on_decision() {
+        let dir = temp_dir("apply");
+        let path = format!("{dir}/conf.txt");
+        std::fs::write(&path, "port=1\nhost=x\n").unwrap();
+
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Editing.",
+                    vec![call(
+                        "c1",
+                        "edit_file",
+                        serde_json::json!({"scope":"local","path":path,"old_string":"port=1","new_string":"port=2"}),
+                    )],
+                ),
+                outcome("Done, port updated.", vec![]),
+            ],
+        };
+        let env = Arc::new(env());
+        let runner_handle = Arc::clone(&handle);
+        let runner_env = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &runner_env, &runner_handle, "bump the port".into())
+        });
+
+        assert!(wait_for_pending(&handle), "approval modal must appear");
+        {
+            let s = handle.lock().unwrap();
+            let PendingApproval::File {
+                path: p,
+                before,
+                after,
+                diff,
+                ..
+            } = s.pending.as_ref().unwrap()
+            else {
+                panic!("expected a file approval, got {:?}", s.pending);
+            };
+            assert_eq!(p.as_str(), path);
+            assert_eq!(before, "port=1\nhost=x\n");
+            assert_eq!(after, "port=2\nhost=x\n");
+            assert_eq!(diff.added, 1);
+            assert_eq!(diff.removed, 1);
+            assert_eq!(s.status, RunStatus::WaitingApproval);
+        }
+        send_decision(&handle, ApprovalDecision::Apply);
+        runner.join().unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "port=2\nhost=x\n");
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Applied);
+        assert!(card.diff.is_some());
+        // Final history keeps the rejection-free chain: …, tool_results(OK), assistant.
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                assert!(results[0].content.starts_with("OK: wrote"));
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
+        assert_eq!(s.status, RunStatus::Idle);
+    }
+
+    #[test]
+    fn rejected_edit_reports_rejection_to_the_model() {
+        let dir = temp_dir("reject");
+        let path = format!("{dir}/conf.txt");
+        std::fs::write(&path, "a=1\n").unwrap();
+
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Editing.",
+                    vec![call(
+                        "c1",
+                        "edit_file",
+                        serde_json::json!({"scope":"local","path":path,"old_string":"a=1","new_string":"a=2"}),
+                    )],
+                ),
+                outcome("Understood, nothing changed.", vec![]),
+            ],
+        };
+        let env = Arc::new(env());
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "edit it".into())
+        });
+
+        assert!(wait_for_pending(&handle));
+        send_decision(&handle, ApprovalDecision::Reject);
+        runner.join().unwrap();
+
+        // File untouched.
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a=1\n");
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Rejected);
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                assert!(results[0].content.contains("rejected"));
+                assert!(results[0].content.contains("Do not re-attempt"));
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn drift_between_planning_and_apply_is_caught() {
+        let dir = temp_dir("drift");
+        let path = format!("{dir}/conf.txt");
+        std::fs::write(&path, "a=1\n").unwrap();
+
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let provider = Scripted {
+            turns: vec![outcome(
+                "Editing.",
+                vec![call(
+                    "c1",
+                    "edit_file",
+                    serde_json::json!({"scope":"local","path":path,"old_string":"a=1","new_string":"a=2"}),
+                )],
+            )],
+        };
+        let env = Arc::new(env());
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "edit".into())
+        });
+
+        assert!(wait_for_pending(&handle));
+        // The user edits the file themselves while the modal is open.
+        std::fs::write(&path, "a=1\nuser_touched=9\n").unwrap();
+        send_decision(&handle, ApprovalDecision::Apply);
+        runner.join().unwrap();
+
+        // The user's manual edit survives; the AI change was NOT applied.
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "a=1\nuser_touched=9\n"
+        );
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert!(matches!(card.status, ToolStatus::Error(_)));
+    }
+
+    #[test]
+    fn abort_while_awaiting_approval_stops_the_run() {
+        let dir = temp_dir("abort");
+        let path = format!("{dir}/conf.txt");
+        std::fs::write(&path, "a=1\n").unwrap();
+
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let provider = Scripted {
+            turns: vec![outcome(
+                "Editing.",
+                vec![call(
+                    "c1",
+                    "edit_file",
+                    serde_json::json!({"scope":"local","path":path,"old_string":"a=1","new_string":"a=2"}),
+                )],
+            )],
+        };
+        let env = Arc::new(env());
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "edit".into())
+        });
+
+        assert!(wait_for_pending(&handle));
+        handle.lock().unwrap().abort.store(true, Ordering::Relaxed);
+        runner.join().unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a=1\n");
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Rejected);
+        // Final "Stopped by user." note appended.
+        assert!(matches!(
+            &s.entries.last().unwrap(),
+            TranscriptEntry::Assistant { .. }
+        ));
+        assert_eq!(s.status, RunStatus::Idle);
+    }
+
+    /// A provider that raises the run's abort flag mid-request and then
+    /// fails like a closed connection — what the stream layer produces when
+    /// the user presses Stop during a model request.
+    struct AbortedMidRequest {
+        handle: AgentRunHandle,
+    }
+
+    impl TurnProvider for AbortedMidRequest {
+        fn turn(
+            &mut self,
+            _items: &[ChatItem],
+            _tools: &[ToolSpec],
+            on_text: &mut dyn FnMut(&str),
+        ) -> Result<TurnOutcome, String> {
+            on_text("partial reply");
+            self.handle
+                .lock()
+                .unwrap()
+                .abort
+                .store(true, Ordering::Relaxed);
+            Err("aborted by user".to_string())
+        }
+    }
+
+    #[test]
+    fn stop_pressed_mid_request_finalizes_stopped_not_failed() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = Arc::new(env());
+        let mut provider = AbortedMidRequest {
+            handle: Arc::clone(&handle),
+        };
+        run_agent_loop(&mut provider, &env, &handle, "hello".into());
+
+        let s = handle.lock().unwrap();
+        // The transport error must not surface: the stop wins.
+        assert_eq!(s.status, RunStatus::Idle);
+        assert!(s.error.is_none());
+        assert!(s.streaming_text.is_none());
+        assert!(matches!(
+            s.entries.last().unwrap(),
+            TranscriptEntry::Assistant { .. } // the "Stopped by user." note
+        ));
+    }
+
+    #[test]
+    fn auto_apply_skips_the_modal() {
+        let dir = temp_dir("auto");
+        let path = format!("{dir}/conf.txt");
+        std::fs::write(&path, "a=1\n").unwrap();
+
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        handle.lock().unwrap().auto_apply = true;
+        let mut provider = Scripted {
+            turns: vec![outcome(
+                "Editing.",
+                vec![call(
+                    "c1",
+                    "edit_file",
+                    serde_json::json!({"scope":"local","path":path,"old_string":"a=1","new_string":"a=2"}),
+                )],
+            )],
+        };
+        let env = env();
+        run_agent_loop(&mut provider, &env, &handle, "edit".into());
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a=2\n");
+        let s = handle.lock().unwrap();
+        assert!(s.pending.is_none(), "no modal in auto-apply mode");
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Applied);
+    }
+
+    #[test]
+    fn parse_failure_feeds_error_back_without_touching_disk() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let mut provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Hmm.",
+                    vec![call("c1", "rm_rf", serde_json::json!({"path":"/"}))],
+                ),
+                outcome("Sorry, I only have file tools.", vec![]),
+            ],
+        };
+        let env = env();
+        run_agent_loop(&mut provider, &env, &handle, "delete everything".into());
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert!(matches!(card.status, ToolStatus::Error(_)));
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                assert!(results[0].content.contains("unknown tool"));
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
+        assert_eq!(s.status, RunStatus::Idle);
+    }
+
+    #[test]
+    fn remote_scope_without_session_errors_cleanly() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let mut provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Checking remote.",
+                    vec![call(
+                        "c1",
+                        "read_file",
+                        serde_json::json!({"scope":"remote","path":"/etc/hosts"}),
+                    )],
+                ),
+                outcome("No remote connection.", vec![]),
+            ],
+        };
+        let env = env(); // remote: None
+        run_agent_loop(&mut provider, &env, &handle, "read remote".into());
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.scope, Some(Scope::Remote));
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                assert!(results[0].content.contains("no remote session"));
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn turn_budget_stops_runaway_loops() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        // A provider that always wants another read — must hit the limit.
+        let mut provider = Scripted { turns: Vec::new() };
+        // Fill with MAX_AGENT_TURNS tool-wanting turns (loop stops at the last).
+        provider.turns = (0..MAX_AGENT_TURNS)
+            .map(|i| {
+                outcome(
+                    "Again.",
+                    vec![call(
+                        &format!("c{i}"),
+                        "read_file",
+                        serde_json::json!({"scope":"local","path":"/etc/hosts"}),
+                    )],
+                )
+            })
+            .collect();
+        let env = env();
+        run_agent_loop(&mut provider, &env, &handle, "loop forever".into());
+
+        let s = handle.lock().unwrap();
+        assert!(matches!(s.status, RunStatus::Failed(_)));
+        assert!(s
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("turn limit"));
+    }
+
+    #[test]
+    fn transport_error_surfaces_in_state() {
+        struct Broken;
+        impl TurnProvider for Broken {
+            fn turn(
+                &mut self,
+                _: &[ChatItem],
+                _: &[ToolSpec],
+                _: &mut dyn FnMut(&str),
+            ) -> Result<TurnOutcome, String> {
+                Err("HTTP 404: model not found".to_string())
+            }
+        }
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = env();
+        let mut p = Broken;
+        run_agent_loop(&mut p, &env, &handle, "hi".into());
+        let s = handle.lock().unwrap();
+        assert!(matches!(&s.status, RunStatus::Failed(e) if e.contains("HTTP 404")));
+        assert_eq!(s.error.as_deref(), Some("HTTP 404: model not found"));
+    }
+
+    /// Chat-mode env: no tools advertised. The provider records what it was
+    /// handed so the test can assert the contract.
+    #[test]
+    fn chat_mode_advertises_no_tools() {
+        struct RecordTools(Vec<usize>);
+        impl TurnProvider for RecordTools {
+            fn turn(
+                &mut self,
+                _: &[ChatItem],
+                tools: &[ToolSpec],
+                _: &mut dyn FnMut(&str),
+            ) -> Result<TurnOutcome, String> {
+                self.0.push(tools.len());
+                Ok(TurnOutcome::default())
+            }
+        }
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = AgentEnv {
+            local: Box::new(LocalStore),
+            remote: None,
+            system_prompt: "sys".to_string(),
+            tools: Vec::new(), // chat mode
+            window: egui::ViewportId(egui::Id::new("chat-test-window")),
+            session_tx: None,
+        };
+        let mut p = RecordTools(Vec::new());
+        run_agent_loop(&mut p, &env, &handle, "hi".into());
+        assert_eq!(p.0, vec![0], "chat mode must advertise an empty tool list");
+        let s = handle.lock().unwrap();
+        assert_eq!(s.status, RunStatus::Idle);
+    }
+
+    #[test]
+    fn second_run_while_busy_is_rejected_by_idle_guard() {
+        struct NeverCalled;
+        impl TurnProvider for NeverCalled {
+            fn turn(
+                &mut self,
+                _: &[ChatItem],
+                _: &[ToolSpec],
+                _: &mut dyn FnMut(&str),
+            ) -> Result<TurnOutcome, String> {
+                panic!("the guarded run must not reach the provider");
+            }
+        }
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        // Pretend a run is already in flight.
+        handle.lock().unwrap().status = RunStatus::Streaming;
+        let env = env();
+        let mut p = NeverCalled;
+        run_agent_loop(&mut p, &env, &handle, "double fire".into());
+        let s = handle.lock().unwrap();
+        // Still the original run: no user entry appended, no decision channel.
+        assert_eq!(s.entries.len(), 0);
+        assert!(s.decisions.is_none());
+        assert!(s
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("already running"));
+    }
+
+    // ── Session-control tools ────────────────────────────────────────────
+
+    use crate::terminal::ai_capture::{AiCapture, AiCaptureSlot};
+
+    /// Build an env whose session bridge is an in-test fake: every request
+    /// is answered by `answer` synchronously on the runner thread. Keeps the
+    /// process-global channel untouched (no cross-test stealing).
+    fn env_with_answer<A>(answer: A) -> AgentEnv
+    where
+        A: Fn(SessionRequest) + Send + Sync + 'static,
+    {
+        let mut env = env();
+        env.session_tx = Some(Arc::new(move |req: SessionRequest| {
+            answer(req);
+            Ok(())
+        }));
+        env
+    }
+
+    /// A capture already carrying a completed run (`output`, exit `code`).
+    fn completed_capture(output: &[u8], code: i64) -> (Arc<Mutex<AiCapture>>, AiCaptureSlot) {
+        let mut cap = AiCapture::new();
+        let mut stream = b"__PORTAL_AI_BEGIN__\n".to_vec();
+        stream.extend_from_slice(output);
+        stream.extend_from_slice(format!("\n__PORTAL_AI_DONE__:{code}\n").as_bytes());
+        cap.feed(&stream);
+        assert!(cap.done, "test capture must be complete");
+        let cap = Arc::new(Mutex::new(cap));
+        (cap, Arc::new(Mutex::new(None)))
+    }
+
+    #[test]
+    fn switch_tab_runs_immediately_without_approval() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = env_with_answer(|req| match req {
+            SessionRequest::SwitchTab { tab, reply, .. } => {
+                let _ = reply.send(Ok(format!("switched to tab {tab} (T42)")));
+            }
+            other => panic!("unexpected request {other:?}"),
+        });
+        let mut provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Switching.",
+                    vec![call("c1", "switch_tab", serde_json::json!({"tab_id": 42}))],
+                ),
+                outcome("There you are.", vec![]),
+            ],
+        };
+        run_agent_loop(&mut provider, &env, &handle, "show me tab 42".into());
+
+        let s = handle.lock().unwrap();
+        assert!(s.pending.is_none(), "switch_tab must never park a modal");
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Ok);
+        assert_eq!(card.path, "tab 42");
+        assert_eq!(card.scope, None);
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                assert!(results[0].content.contains("switched to tab 42"));
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stale_tab_id_surfaces_a_recoverable_error() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = env_with_answer(|req| match req {
+            SessionRequest::SwitchTab { reply, .. } => {
+                let _ = reply.send(Err("unknown tab 99 in this window; open tabs are: 1, 2. \
+                     Request a fresh session list if this looks stale"
+                    .to_string()));
+            }
+            other => panic!("unexpected request {other:?}"),
+        });
+        let mut provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Hmm.",
+                    vec![call("c1", "switch_tab", serde_json::json!({"tab_id": 99}))],
+                ),
+                outcome("Let me re-list the sessions.", vec![]),
+            ],
+        };
+        run_agent_loop(&mut provider, &env, &handle, "go to tab 99".into());
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert!(matches!(card.status, ToolStatus::Error(_)));
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                assert!(results[0].content.contains("unknown tab 99"));
+                assert!(results[0].content.contains("fresh session list"));
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn close_tab_parks_an_action_approval_then_applies() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = env_with_answer(|req| match req {
+            SessionRequest::CloseTab { tab, reply, .. } => {
+                let _ = reply.send(Ok(format!("closed tab {tab}")));
+            }
+            other => panic!("unexpected request {other:?}"),
+        });
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Closing.",
+                    vec![call("c1", "close_tab", serde_json::json!({"tab_id": 7}))],
+                ),
+                outcome("Closed.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "close tab 7".into())
+        });
+
+        assert!(wait_for_pending(&handle), "close_tab must park a modal");
+        {
+            let s = handle.lock().unwrap();
+            match s.pending.as_ref().unwrap() {
+                PendingApproval::Action {
+                    name, description, ..
+                } => {
+                    assert_eq!(name, "close_tab");
+                    assert!(description.contains("tab 7"), "got: {description}");
+                }
+                other => panic!("expected an action approval, got {other:?}"),
+            }
+        }
+        send_decision(&handle, ApprovalDecision::Apply);
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Applied);
+    }
+
+    #[test]
+    fn rejected_split_pane_reports_rejection_to_the_model() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = env_with_answer(|_req| panic!("no request may fire after a rejection"));
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Splitting.",
+                    vec![call(
+                        "c1",
+                        "split_pane",
+                        serde_json::json!({"direction": "vertical"}),
+                    )],
+                ),
+                outcome("Understood, not splitting.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "split the pane".into())
+        });
+
+        assert!(wait_for_pending(&handle));
+        send_decision(&handle, ApprovalDecision::Reject);
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Rejected);
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                assert!(results[0].content.contains("rejected this action"));
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
+    }
+
+    /// HARD SAFETY RULE: `run_command` must park for the user's explicit
+    /// confirmation even when `auto_apply` is on. auto_apply only ever
+    /// covers file writes — never commands.
+    #[test]
+    fn run_command_parks_for_approval_even_with_auto_apply() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        handle.lock().unwrap().auto_apply = true;
+        let env = env_with_answer(move |req| match req {
+            SessionRequest::RunCommand { command, reply, .. } => {
+                assert_eq!(command, "df -h");
+                let (capture, slot) = completed_capture(b"hi", 0);
+                let _ = reply.send(Ok(ArmedCommand {
+                    capture,
+                    slot,
+                    session_label: "tab 1 · session 2 (local)".to_string(),
+                }));
+            }
+            other => panic!("unexpected request {other:?}"),
+        });
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Checking disk.",
+                    vec![call(
+                        "c1",
+                        "run_command",
+                        serde_json::json!({"command": "df -h", "session_id": 2}),
+                    )],
+                ),
+                outcome("Disk looks fine.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "check disk usage".into())
+        });
+
+        assert!(
+            wait_for_pending(&handle),
+            "auto_apply must NOT bypass the run_command modal"
+        );
+        {
+            let s = handle.lock().unwrap();
+            match s.pending.as_ref().unwrap() {
+                PendingApproval::Command {
+                    target_label,
+                    command,
+                    ..
+                } => {
+                    assert_eq!(target_label, "session 2");
+                    assert_eq!(command, "df -h");
+                }
+                other => panic!("expected a command approval, got {other:?}"),
+            }
+            assert!(s.auto_apply, "the switch itself must stay untouched");
+        }
+        send_decision(&handle, ApprovalDecision::Apply);
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Ok);
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                let content = &results[0].content;
+                assert!(content.contains("Ran in tab 1 · session 2 (local)"));
+                assert!(content.contains("Exit code: 0"));
+                assert!(content.contains("hi"));
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
+    }
+
+    /// Stopping mid-command must detach the capture from the session's tap
+    /// slot (guarded by `Arc::ptr_eq`) so the session's output stream is
+    /// left clean for the user.
+    #[test]
+    fn abort_mid_command_detaches_its_capture() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        // An unfinished capture whose slot still holds it — what a live
+        // armed session looks like.
+        let capture = Arc::new(Mutex::new(AiCapture::new()));
+        let slot: AiCaptureSlot = Arc::new(Mutex::new(Some(Arc::clone(&capture))));
+        let slot_for_test = Arc::clone(&slot);
+        let cap_for_test = Arc::clone(&capture);
+        let env = env_with_answer(move |req| match req {
+            SessionRequest::RunCommand { reply, .. } => {
+                let _ = reply.send(Ok(ArmedCommand {
+                    capture: Arc::clone(&capture),
+                    slot: Arc::clone(&slot),
+                    session_label: "tab 1 · session 2 (local)".to_string(),
+                }));
+            }
+            other => panic!("unexpected request {other:?}"),
+        });
+        let provider = Scripted {
+            turns: vec![outcome(
+                "Running.",
+                vec![call(
+                    "c1",
+                    "run_command",
+                    serde_json::json!({"command": "tail -f /var/log/syslog"}),
+                )],
+            )],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "follow the log".into())
+        });
+
+        assert!(wait_for_pending(&handle));
+        send_decision(&handle, ApprovalDecision::Apply);
+        // The user hits Stop while the command runs; the runner is polling
+        // the (incomplete) capture now.
+        handle.lock().unwrap().abort.store(true, Ordering::Relaxed);
+        runner.join().unwrap();
+
+        // The tap was detached — the slot is empty again and the capture
+        // itself is intact for inspection.
+        assert!(
+            slot_for_test.lock().unwrap().is_none(),
+            "the aborted run must detach its own capture"
+        );
+        assert!(!cap_for_test.lock().unwrap().done);
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Rejected);
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                assert!(results[0].content.contains("stopped by the user"));
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
+    }
+}

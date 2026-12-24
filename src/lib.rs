@@ -36,6 +36,7 @@
 // Suppress warnings from objc crate macros (same as src/main.rs).
 #![allow(unexpected_cfgs)]
 
+pub mod agent;
 pub mod config;
 pub mod file_security;
 pub mod llm;

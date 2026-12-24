@@ -551,6 +551,37 @@ async fn sftp_task_inner(
                     }
                 }
             }
+            // ── Sync (oneshot-acked) variants for the AI agent runner ────
+            // These bypass the GUI-polled response queue entirely; results
+            // go straight back to the waiting thread. Ack through `done`
+            // BEFORE any loop break, like DownloadSync.
+            Some(SftpCommand::ListDirSync { path, done }) => {
+                let result = list_dir_entries(&sftp, &path).await;
+                let fatal = matches!(&result, Err(e) if is_disconnect_error(e));
+                let _ = done.send(result);
+                if fatal {
+                    let _ = resp_tx.send(SftpResponse::Disconnected);
+                    break;
+                }
+            }
+            Some(SftpCommand::ReadFileSync { path, done }) => {
+                let result = read_file_content(&sftp, &path).await;
+                let fatal = matches!(&result, Err(e) if is_disconnect_error(e));
+                let _ = done.send(result);
+                if fatal {
+                    let _ = resp_tx.send(SftpResponse::Disconnected);
+                    break;
+                }
+            }
+            Some(SftpCommand::WriteFileSync { path, data, done }) => {
+                let result = write_file_content(&sftp, &path, &data).await.map(|_| ());
+                let fatal = matches!(&result, Err(e) if is_disconnect_error(e));
+                let _ = done.send(result);
+                if fatal {
+                    let _ = resp_tx.send(SftpResponse::Disconnected);
+                    break;
+                }
+            }
             Some(SftpCommand::Disconnect) => {
                 let _ = sftp.close().await;
                 let _ = resp_tx.send(SftpResponse::Disconnected);
@@ -560,12 +591,11 @@ async fn sftp_task_inner(
     }
 }
 
-/// List a remote directory and send the result.
-async fn list_dir(
+/// Read a remote directory's entries (no GUI side effects).
+async fn list_dir_entries(
     sftp: &russh_sftp::client::SftpSession,
     path: &str,
-    resp_tx: &mpsc::UnboundedSender<SftpResponse>,
-) -> Result<(), String> {
+) -> Result<Vec<SftpEntry>, String> {
     let read_dir = sftp
         .read_dir(path)
         .await
@@ -601,7 +631,16 @@ async fn list_dir(
             .cmp(&a_dir)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
+    Ok(entries)
+}
 
+/// List a remote directory and send the result.
+async fn list_dir(
+    sftp: &russh_sftp::client::SftpSession,
+    path: &str,
+    resp_tx: &mpsc::UnboundedSender<SftpResponse>,
+) -> Result<(), String> {
+    let entries = list_dir_entries(sftp, path).await?;
     let _ = resp_tx.send(SftpResponse::DirListing {
         path: path.to_string(),
         entries,

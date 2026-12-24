@@ -18,8 +18,471 @@
 //! the human-readable URL, not raw Markdown.
 
 use eframe::egui;
+use std::ops::Range;
+use std::sync::Arc;
 
 use crate::ui::theme::ThemeColors;
+
+// ─── Selection capture ──────────────────────────────────────────────────────
+//
+// egui's own label selection (`LabelSelectionState`) paints the highlight and
+// serves Cmd+C, but it keeps the selected *text* private — there is no public
+// API to read it, and it materializes the text only on an explicit copy event.
+// That makes a right-click "copy selection" action impossible to serve from
+// egui's state (by the time a context-menu button is clicked, egui has already
+// deselected: a pointer press over a menu is a press over no label).
+//
+// `SelectionCapture` mirrors the selection with public inputs only: every
+// selectable span registers a pre-measured galley (laid out exactly the way
+// `Label` lays it out), and mouse press/drag positions are mapped to
+// (span, character) pairs via `Galley::cursor_from_pos`. The extracted text is
+// kept in a sticky snapshot that survives the context-menu interaction, so the
+// menu can offer "copy selection" / "send to AI" on just the fragment.
+//
+// Known limitation: the drag endpoint is resolved against the spans visible in
+// the *current* frame. If the user scrolls the message list mid-drag, the
+// endpoint resolution degrades (egui's own highlight stays exact; Cmd+C remains
+// the precise copy path in that corner).
+
+/// Memory key for the per-viewport capture state.
+fn capture_id() -> egui::Id {
+    egui::Id::new("portal_ai_selection_capture")
+}
+
+/// One registered selectable span.
+#[derive(Clone)]
+struct SpanReg {
+    /// Union of the rendered row rects, in screen coordinates.
+    rect: egui::Rect,
+    /// Galley laid out identically to the rendered `Label`, for
+    /// `cursor_from_pos` character mapping.
+    galley: Arc<egui::Galley>,
+    /// Top-left of the galley in screen coordinates.
+    galley_pos: egui::Pos2,
+    text: String,
+    /// Starts a new rendered block (paragraph / list item / code card) — such
+    /// spans join the extracted text with a newline boundary.
+    block_start: bool,
+}
+
+/// Mirrors egui's label selection with public inputs only, so the chat's
+/// right-click menu can act on the selected fragment (see module docs).
+#[derive(Clone, Default)]
+pub struct SelectionCapture {
+    /// Spans registered this frame, in render order.
+    spans: Vec<SpanReg>,
+    /// Bubble hit areas covering the index ranges of their spans, so a drag
+    /// that starts on a bubble's *padding* (a short message has little else to
+    /// grab) still anchors to that bubble's nearest character instead of
+    /// falling through to the scroll area.
+    bubbles: Vec<(egui::Rect, Range<usize>)>,
+    /// Where the current selection started: `(span index, char index)`.
+    anchor: Option<(usize, usize)>,
+    /// Live drag endpoint while the primary button is down; frozen on release.
+    current: Option<egui::Pos2>,
+    /// Last non-empty extracted selection. Sticky by design: it must survive
+    /// the pointer press on a context-menu item (which deselects egui's own
+    /// state one frame before the click lands).
+    snapshot: Option<String>,
+    /// Span index where the currently open bubble's spans start.
+    open_bubble_from: Option<usize>,
+    /// A transcript context menu is open this frame. egui's context menus do
+    /// NOT register in `Memory::popup` (they live in the menu `BarState`),
+    /// so `any_popup_open()` cannot see them — the menus report themselves
+    /// via [`Self::note_menu_open`] so `end_frame` can guard the menu-item
+    /// press.
+    menu_open: bool,
+    /// Sticky "a menu gesture is in flight" latch, updated once per frame in
+    /// [`Self::end_frame`]: true from the moment the secondary button goes
+    /// down (the press that opens the transcript menu) until the gesture ends
+    /// (menu closed and button up). Unlike [`Self::menu_open`] it is NOT
+    /// cleared in `begin_frame` — spans render *before* the menu code runs in
+    /// a frame, so they need the previous frame's verdict to know the frozen
+    /// selection must be self-highlighted.
+    menu_window: bool,
+}
+
+impl SelectionCapture {
+    fn load(ctx: &egui::Context) -> Self {
+        ctx.data_mut(|d| d.get_temp(capture_id()).unwrap_or_default())
+    }
+
+    fn store(self, ctx: &egui::Context) {
+        ctx.data_mut(|d| d.insert_temp(capture_id(), self));
+    }
+
+    /// Clear the per-frame registries. Called once per drawer render, before
+    /// any span registers.
+    pub fn begin_frame(ctx: &egui::Context) {
+        let mut st = Self::load(ctx);
+        st.spans.clear();
+        st.bubbles.clear();
+        st.open_bubble_from = None;
+        st.menu_open = false;
+        st.store(ctx);
+    }
+
+    /// Report that a transcript context menu is open this frame. Called right
+    /// after `Response::context_menu` returns (its state is current then): on
+    /// a dismiss press the menu has already closed and must NOT be reported.
+    pub fn note_menu_open(ctx: &egui::Context) {
+        let mut st = Self::load(ctx);
+        st.menu_open = true;
+        st.store(ctx);
+    }
+
+    /// Mark the start of a bubble's span range. Pair with [`Self::close_bubble`].
+    pub fn open_bubble(ctx: &egui::Context) {
+        let mut st = Self::load(ctx);
+        st.open_bubble_from = Some(st.spans.len());
+        st.store(ctx);
+    }
+
+    /// Close the bubble opened by [`Self::open_bubble`], covering `rect`.
+    pub fn close_bubble(ctx: &egui::Context, rect: egui::Rect) {
+        let mut st = Self::load(ctx);
+        let from = st.open_bubble_from.take().unwrap_or(st.spans.len());
+        st.bubbles.push((rect, from..st.spans.len()));
+        st.store(ctx);
+    }
+
+    /// Register a selectable span whose galley was laid out exactly the way the
+    /// rendered `Label` lays it out (see `measured_galley_wrapped`). Returns
+    /// the rects covered by the frozen selection within this span (empty
+    /// unless the self-highlight window is active — see
+    /// [`Self::frozen_highlight_rects`]); the caller paints them so the
+    /// selected text stays visibly highlighted while egui's own highlight is
+    /// deselected by the menu interaction.
+    pub fn register_span(
+        ctx: &egui::Context,
+        galley: Arc<egui::Galley>,
+        galley_pos: egui::Pos2,
+        text: &str,
+        block_start: bool,
+    ) -> Vec<egui::Rect> {
+        let mut st = Self::load(ctx);
+        let rect = egui::Rect::from_min_size(galley_pos, galley.size());
+        st.spans.push(SpanReg {
+            rect,
+            galley: galley.clone(),
+            galley_pos,
+            text: text.to_owned(),
+            block_start,
+        });
+        let highlight = st.frozen_highlight_rects(ctx, st.spans.len() - 1);
+        st.store(ctx);
+        highlight
+    }
+
+    /// Extracted selection text, if any (sticky across frames until a new
+    /// selection begins, Escape, a press outside every bubble, or consumption).
+    pub fn snapshot(ctx: &egui::Context) -> Option<String> {
+        Self::load(ctx).snapshot
+    }
+
+    /// The menu acted on the snapshot — drop it so stale text can't resurface.
+    pub fn consume(ctx: &egui::Context) {
+        let mut st = Self::load(ctx);
+        st.anchor = None;
+        st.current = None;
+        st.snapshot = None;
+        st.store(ctx);
+    }
+
+    /// Sub-rects of span `idx` covered by the *frozen* selection, when the
+    /// frozen selection must be kept visibly highlighted.
+    ///
+    /// egui's own highlight cannot be relied on once the user right-clicks the
+    /// selection: `LabelSelectionState` deselects on "a pointer press with no
+    /// hovered selectable label", and while the menu floats over the
+    /// transcript every press (including the menu item itself) is exactly
+    /// that. The captured snapshot survives (sticky), but the blue highlight
+    /// would vanish, leaving nothing to aim at. While the menu gesture is in
+    /// flight ([`Self::menu_window`], or the secondary button is down on the
+    /// press frame before any menu exists) the selected geometry is therefore
+    /// recomputed from the frozen anchor/endpoints and returned for the
+    /// caller to paint.
+    fn frozen_highlight_rects(&self, ctx: &egui::Context, idx: usize) -> Vec<egui::Rect> {
+        let menu_gesture = self.menu_window
+            || self.menu_open
+            || ctx.input(|i| i.pointer.button_down(egui::PointerButton::Secondary));
+        let (Some(anchor), Some(end)) = (self.anchor, self.current) else {
+            return Vec::new();
+        };
+        if !menu_gesture {
+            return Vec::new();
+        }
+        let Some(b) = self.resolve_endpoint(end) else {
+            return Vec::new();
+        };
+        let (lo, hi) = if anchor <= b {
+            (anchor, b)
+        } else {
+            (b, anchor)
+        };
+        if lo == hi {
+            return Vec::new();
+        }
+        if idx < lo.0 || idx > hi.0 {
+            return Vec::new();
+        }
+        let Some(s) = self.spans.get(idx) else {
+            return Vec::new();
+        };
+        let chars: Vec<char> = s.text.chars().collect();
+        let start = if idx == lo.0 {
+            lo.1.min(chars.len())
+        } else {
+            0
+        };
+        let stop = if idx == hi.0 {
+            hi.1.min(chars.len())
+        } else {
+            chars.len()
+        };
+        if start >= stop {
+            return Vec::new();
+        }
+        span_selection_rects(&s.galley, s.galley_pos, start, stop)
+    }
+
+    /// End-of-frame pointer bookkeeping: restart capture on a *primary* press
+    /// over a span/bubble, extend while dragging, and mirror egui's deselect
+    /// rules (Escape, or a primary press over no bubble). While a popup or a
+    /// transcript context menu is open the captured state is frozen entirely —
+    /// presses are aimed at the menu, and the snapshot must survive until the
+    /// menu acts on it.
+    ///
+    /// Only the primary button participates: a secondary press is the user
+    /// opening the context menu, and the menu is not yet open on the very
+    /// frame of that press (`any_popup_open` is still false), so treating it
+    /// as a selection gesture used to re-anchor on the clicked span and wipe
+    /// the just-dragged snapshot before the menu could read it.
+    pub fn end_frame(ctx: &egui::Context) {
+        let mut st = Self::load(ctx);
+        let (pressed, press_origin, primary_down, interact_pos, escape) = ctx.input(|i| {
+            (
+                i.pointer.button_pressed(egui::PointerButton::Primary),
+                i.pointer.press_origin(),
+                i.pointer.primary_down(),
+                i.pointer.interact_pos(),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        // Two popup systems: `Memory::popup` (any_popup_open) covers the
+        // egui Popup API; the transcript's own right-click menus are reported
+        // through `note_menu_open` (they never set Memory::popup).
+        let popup_open = ctx.memory(|m| m.any_popup_open()) || st.menu_open;
+        // The self-highlight window tracks the menu *gesture*, not the menu
+        // itself: it opens when the secondary button goes down (the press
+        // frame, before any menu exists) and stays open while the menu is
+        // up, so the frozen selection stays visibly highlighted throughout.
+        let secondary_down = ctx.input(|i| i.pointer.button_down(egui::PointerButton::Secondary));
+        st.menu_window = st.menu_open || secondary_down;
+
+        if escape {
+            st.anchor = None;
+            st.current = None;
+            st.snapshot = None;
+            st.store(ctx);
+            return;
+        }
+
+        if popup_open {
+            // A context menu (or popup) is open: every press is aimed at the
+            // menu, not at the transcript. Freeze the captured state — a
+            // press on a menu item must not restart the capture, and even
+            // tracking the pointer as a drag endpoint would recompose the
+            // selection against the spans the floating menu happens to
+            // overlap, corrupting the snapshot the menu is about to read.
+            st.store(ctx);
+            return;
+        }
+
+        if pressed {
+            if let Some(p) = press_origin {
+                if let Some(anchor) = st.resolve_anchor(p) {
+                    // A press over a span or a bubble starts a fresh capture
+                    // (and invalidates any previous snapshot, like a click
+                    // clearing a selection); anywhere else it deselects.
+                    st.anchor = Some(anchor);
+                    st.current = Some(p);
+                    st.snapshot = None;
+                } else {
+                    st.anchor = None;
+                    st.current = None;
+                    st.snapshot = None;
+                }
+            }
+        }
+
+        if primary_down {
+            if let Some(p) = interact_pos {
+                st.current = Some(p);
+            }
+        }
+
+        if let (Some(anchor), Some(end)) = (st.anchor, st.current) {
+            match st.compose(anchor, end) {
+                Some(text) if !text.trim().is_empty() => st.snapshot = Some(text),
+                _ => st.snapshot = None,
+            }
+        }
+
+        st.store(ctx);
+    }
+
+    /// Resolve a *press* position to a `(span, char)` anchor. Direct span hits
+    /// win; a press on a bubble's padding anchors to that bubble's nearest
+    /// character; a press over nothing resolves to `None`.
+    fn resolve_anchor(&self, pos: egui::Pos2) -> Option<(usize, usize)> {
+        for (i, s) in self.spans.iter().enumerate() {
+            if s.rect.contains(pos) {
+                return Some((i, char_at(s, pos)));
+            }
+        }
+        for (rect, range) in &self.bubbles {
+            if rect.contains(pos) {
+                return nearest_in(self.spans.get(range.clone())?, pos)
+                    .map(|(off, ch)| (range.start + off, ch));
+            }
+        }
+        None
+    }
+
+    /// Resolve a live drag endpoint. Outside every bubble (dragging over the
+    /// gaps between messages) it clamps to the vertically nearest span, so the
+    /// selection keeps extending while the pointer travels.
+    fn resolve_endpoint(&self, pos: egui::Pos2) -> Option<(usize, usize)> {
+        for (i, s) in self.spans.iter().enumerate() {
+            if s.rect.contains(pos) {
+                return Some((i, char_at(s, pos)));
+            }
+        }
+        let (off, ch) = nearest_in(&self.spans, pos)?;
+        Some((off, ch))
+    }
+
+    /// Extract the text between the anchor and a live endpoint position.
+    fn compose(&self, anchor: (usize, usize), end: egui::Pos2) -> Option<String> {
+        let b = self.resolve_endpoint(end)?;
+        let (lo, hi) = if anchor <= b {
+            (anchor, b)
+        } else {
+            (b, anchor)
+        };
+        if lo == hi {
+            return None; // a click without a drag selects nothing
+        }
+        let mut out = String::new();
+        for i in lo.0..=hi.0 {
+            let s = self.spans.get(i)?;
+            let chars: Vec<char> = s.text.chars().collect();
+            let start = if i == lo.0 { lo.1 } else { 0 };
+            let end = if i == hi.0 { hi.1 } else { chars.len() };
+            if !out.is_empty() && s.block_start {
+                out.push('\n');
+            }
+            out.extend(&chars[start.min(chars.len())..end.min(chars.len())]);
+        }
+        Some(out)
+    }
+}
+
+/// Character index within `span`'s text for a screen position (galley clamps
+/// the position to the nearest row/character).
+fn char_at(span: &SpanReg, pos: egui::Pos2) -> usize {
+    span.galley
+        .cursor_from_pos(pos - span.galley_pos)
+        .ccursor
+        .index
+}
+
+/// Vertically nearest span: `(offset, char index)` — the galley maps the
+/// position onto its closest row, so points in the gaps between messages keep
+/// the selection moving.
+fn nearest_in(spans: &[SpanReg], pos: egui::Pos2) -> Option<(usize, usize)> {
+    let (i, s) = spans.iter().enumerate().min_by(|(_, a), (_, b)| {
+        let da = (a.rect.center().y - pos.y).abs();
+        let db = (b.rect.center().y - pos.y).abs();
+        da.total_cmp(&db)
+    })?;
+    Some((i, char_at(s, pos)))
+}
+
+/// Alpha for the self-painted frozen-selection wash (see
+/// [`SelectionCapture::frozen_highlight_rects`]).
+pub const FROZEN_SELECTION_ALPHA: u8 = 100;
+
+/// The color [`paint_frozen_selection`] draws with: the theme's native
+/// selection fill at [`FROZEN_SELECTION_ALPHA`]. Exposed so tests can match
+/// the painted shapes exactly.
+pub fn frozen_selection_color(ui: &egui::Ui) -> egui::Color32 {
+    let bg = ui.visuals().selection.bg_fill;
+    egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), FROZEN_SELECTION_ALPHA)
+}
+
+/// Paint the frozen-selection rects returned by [`SelectionCapture::register_span`].
+/// egui's own highlight is painted behind the glyphs inside the galley mesh;
+/// this overlay goes over the text, so it must stay translucent.
+pub fn paint_frozen_selection(ui: &egui::Ui, rects: &[egui::Rect]) {
+    if rects.is_empty() {
+        return;
+    }
+    let color = frozen_selection_color(ui);
+    for rect in rects {
+        ui.painter().rect_filled(*rect, 0.0, color);
+    }
+}
+
+/// Row-exact rects covering chars `start..end` of `galley`, offset into screen
+/// space by `galley_pos` — the same per-row geometry egui's own selection
+/// paints (caret-edge to caret-edge on the first/last row, full row between).
+fn span_selection_rects(
+    galley: &egui::Galley,
+    galley_pos: egui::Pos2,
+    start: usize,
+    end: usize,
+) -> Vec<egui::Rect> {
+    if start >= end || galley.rows.is_empty() {
+        return Vec::new();
+    }
+    let start_c = galley.from_ccursor(egui::text::CCursor::new(start));
+    let end_c = galley.from_ccursor(egui::text::CCursor::new(end));
+    let first_row = start_c.rcursor.row;
+    let last_row = end_c.rcursor.row;
+    let mut out = Vec::new();
+    for row_idx in first_row..=last_row.min(galley.rows.len() - 1) {
+        let Some(row) = galley.rows.get(row_idx) else {
+            continue;
+        };
+        if row.glyphs.is_empty() {
+            continue;
+        }
+        let x0 = if row_idx == first_row {
+            galley
+                .pos_from_ccursor(egui::text::CCursor::new(start))
+                .left()
+        } else {
+            row.rect.left()
+        };
+        let x1 = if row_idx == last_row {
+            galley
+                .pos_from_ccursor(egui::text::CCursor::new(end))
+                .left()
+        } else {
+            row.rect.right()
+        };
+        let rect = egui::Rect::from_min_max(
+            galley_pos + egui::vec2(x0, row.rect.top()),
+            galley_pos + egui::vec2(x1.max(x0), row.rect.bottom()),
+        );
+        if rect.is_positive() {
+            out.push(rect);
+        }
+    }
+    out
+}
 
 /// An inline span: a run of text with a uniform style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,13 +716,39 @@ fn render_display_math(
 ) {
     let converted = latex_to_unicode(latex.trim());
     ui.set_max_width(max_width);
-    ui.add(egui::Label::new(
-        egui::RichText::new(converted)
-            .monospace()
-            .size(base_size)
-            .color(theme.fg_primary),
-    ))
-    .context_menu(|ui| context_menu(ui));
+    let rt = egui::RichText::new(converted.clone())
+        .monospace()
+        .size(base_size)
+        .color(theme.fg_primary);
+    // Selection capture: measure the galley the way `Label` will on this
+    // (non-wrapping) layout, then register it. Rendered label stays unchanged.
+    let resp = ui.add(egui::Label::new(rt.clone()));
+    {
+        let mut job = egui::WidgetText::from(rt).into_layout_job(
+            ui.style(),
+            egui::FontSelection::Default,
+            ui.text_valign(),
+        );
+        job.wrap.max_width = max_width;
+        job.halign = ui.layout().horizontal_placement();
+        job.justify = ui.layout().horizontal_justify();
+        let galley = ui.fonts(|f| f.layout_job(job));
+        let frozen = SelectionCapture::register_span(
+            ui.ctx(),
+            galley,
+            resp.rect.left_top(),
+            &converted,
+            true,
+        );
+        paint_frozen_selection(ui, &frozen);
+    }
+    resp.context_menu(|ui| context_menu(ui));
+    // A press on a menu item must not wipe the selection snapshot: report
+    // the open menu (after the call — a dismiss press has already closed it
+    // at this point, and that press SHOULD clear).
+    if resp.context_menu_opened() {
+        SelectionCapture::note_menu_open(ui.ctx());
+    }
 }
 
 fn render_block(
@@ -439,8 +928,9 @@ fn render_inline(
 ) {
     let spans = parse_spans(text);
     ui.set_max_width(max_width);
+    let first_span = !spans.is_empty();
     ui.horizontal_wrapped(|ui| {
-        for span in spans {
+        for (n, span) in spans.iter().enumerate() {
             let mut rt = egui::RichText::new(&span.text)
                 .size(size)
                 .color(theme.fg_primary);
@@ -476,21 +966,66 @@ fn render_inline(
                 rt = rt.strong();
             }
 
+            // For selection capture: measure a galley laid out exactly the way
+            // `Label` will lay out this text on the wrapping-horizontal layout
+            // (leading space after the previous widget, wrap at the remaining
+            // row width), so pointer positions map back to characters. The
+            // widget itself still renders from the `RichText` unchanged.
+            {
+                let mut job = egui::WidgetText::from(rt.clone()).into_layout_job(
+                    ui.style(),
+                    egui::FontSelection::Default,
+                    ui.text_valign(),
+                );
+                let available_width = ui.available_width();
+                if ui.layout().main_dir() == egui::Direction::LeftToRight
+                    && ui.layout().main_wrap()
+                    && available_width.is_finite()
+                {
+                    job.wrap.max_width = available_width;
+                    job.first_row_min_height = ui.cursor().height();
+                    job.halign = egui::Align::Min;
+                    job.justify = false;
+                    if let Some(first_section) = job.sections.first_mut() {
+                        first_section.leading_space =
+                            available_width - ui.available_size_before_wrap().x;
+                    }
+                    let galley = ui.fonts(|f| f.layout_job(job));
+                    let galley_pos = egui::pos2(ui.max_rect().left(), ui.cursor().top());
+                    let frozen = SelectionCapture::register_span(
+                        ui.ctx(),
+                        galley,
+                        galley_pos,
+                        &span.text,
+                        first_span && n == 0,
+                    );
+                    // Painted before the `Label` below is added, so the wash
+                    // sits behind this span's glyphs.
+                    paint_frozen_selection(ui, &frozen);
+                }
+            }
+
             if let Some(href) = &span.href {
+                // Keep the selectable sense (click AND drag): overriding it with
+                // `Sense::click()` used to kill drag-selection across the link,
+                // so selecting text that includes a link silently failed.
+                // `selectable(true)` already senses clicks, so `clicked()` works.
                 let resp = ui
-                    .add(
-                        egui::Label::new(rt)
-                            .selectable(true)
-                            .sense(egui::Sense::click()),
-                    )
+                    .add(egui::Label::new(rt).selectable(true))
                     .on_hover_text(href);
                 if resp.clicked() {
                     ui.ctx().open_url(egui::OpenUrl::same_tab(href));
                 }
                 resp.context_menu(|ui| context_menu(ui));
+                if resp.context_menu_opened() {
+                    SelectionCapture::note_menu_open(ui.ctx());
+                }
             } else {
-                ui.add(egui::Label::new(rt).selectable(true))
-                    .context_menu(|ui| context_menu(ui));
+                let resp = ui.add(egui::Label::new(rt).selectable(true));
+                resp.context_menu(|ui| context_menu(ui));
+                if resp.context_menu_opened() {
+                    SelectionCapture::note_menu_open(ui.ctx());
+                }
             }
         }
     });

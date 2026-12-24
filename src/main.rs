@@ -3,6 +3,7 @@
 
 #![allow(unexpected_cfgs)] // Suppress warnings from objc crate's macros
 
+mod agent;
 mod app;
 mod config;
 mod file_security;
@@ -68,6 +69,9 @@ impl eframe::App for PortalApp {
         // Handle "open here" requests (from CLI at startup, or forwarded from
         // a second instance over the IPC channel).
         self.handle_open_here_requests(ctx);
+
+        // Service AI session-control requests (agent runner → GUI bridge).
+        self.drain_ai_session_requests(ctx);
 
         // ── Window close handling ─────────────────────────────────────────────────────────────
         // IMPORTANT: eframe/egui architecture limitation

@@ -419,6 +419,10 @@ pub struct SearchState {
 
 /// Terminal session
 pub struct TerminalSession {
+    /// Stable process-unique id for AI addressing (see `ui::types::ids`).
+    /// Assigned by the constructors; not persisted (restore assigns fresh
+    /// ids). Distinct from the PTY-spawn id passed to the constructors.
+    pub id: u64,
     pub kind: SessionKind,
     pub grid: Arc<Mutex<TerminalGrid>>,
     pub last_cols: usize,
@@ -508,6 +512,7 @@ impl TerminalSession {
         });
 
         Self {
+            id: crate::ui::types::ids::next_id(),
             kind: SessionKind::Local(pty, shell.to_string()),
             grid,
             last_cols: 80,
@@ -535,6 +540,51 @@ impl TerminalSession {
             })
         } else {
             username.to_string()
+        }
+    }
+
+    /// Live working directory: the shell's own report (OSC 7 → `grid.cwd`)
+    /// when it has emitted one, falling back to the spawn-time value. Reading
+    /// through keeps the AI context's `cwd` current as the user `cd`s, instead
+    /// of frozen at session start.
+    pub fn live_cwd(&self) -> Option<String> {
+        self.grid
+            .lock()
+            .ok()
+            .and_then(|g| g.cwd.clone())
+            .or_else(|| self.cwd.clone())
+    }
+
+    /// State label for the AI session roster: local shells report
+    /// `running`/`exited`; SSH sessions report their connection state machine
+    /// (`connecting`/`authenticating`/`connected`/`disconnected`/`error`).
+    pub fn state_label(&self) -> String {
+        match &self.kind {
+            SessionKind::Local(pty, _) => {
+                if pty.has_exited() {
+                    "exited".to_string()
+                } else {
+                    "running".to_string()
+                }
+            }
+            SessionKind::Ssh(ssh, _, _) => match ssh.connection_state() {
+                SshConnectionState::Connecting => "connecting".to_string(),
+                SshConnectionState::Authenticating => "authenticating".to_string(),
+                SshConnectionState::Connected => "connected".to_string(),
+                SshConnectionState::Disconnected(_) => "disconnected".to_string(),
+                SshConnectionState::Error(_) => "error".to_string(),
+            },
+        }
+    }
+
+    /// `user@host` label for SSH sessions (no credentials), `None` for local
+    /// shells. Used by the AI session roster, which must never carry secrets.
+    pub fn host_label(&self) -> Option<String> {
+        match &self.kind {
+            SessionKind::Local(_, _) => None,
+            SessionKind::Ssh(_, host_entry, _) => {
+                Some(format!("{}@{}", host_entry.username, host_entry.host))
+            }
         }
     }
 
@@ -598,6 +648,7 @@ impl TerminalSession {
         );
         let grid = ssh.get_grid();
         Self {
+            id: crate::ui::types::ids::next_id(),
             kind: SessionKind::Ssh(ssh, host.clone(), auth),
             grid,
             last_cols: 80,
@@ -691,6 +742,48 @@ impl TerminalSession {
 
     pub fn write_bytes(&mut self, data: &[u8]) {
         let _ = self.kind.write(data);
+    }
+
+    /// Arm an AI-run command in this session: wrap it in sentinel markers,
+    /// tap the session's output stream, and type it. The command runs
+    /// interactively exactly as a native keystroke would; on screen only the
+    /// bare command shows (the wrapper echo and the executed markers are
+    /// filtered out of the display — the capture itself still sees raw
+    /// bytes).
+    ///
+    /// This is the SINGLE arming point: the chat Run-confirm path and the
+    /// agent's `run_command` tool both go through it. The manual path (the
+    /// Copy button, execution by hand) never taps anything.
+    ///
+    /// The caller polls `ArmedCommand::capture` for completion and detaches
+    /// it from `slot` when finished; `session_label` is left empty and
+    /// filled by the bridge (which knows the tab context).
+    pub fn run_ai_command(&mut self, cmd: &str) -> crate::agent::session::ArmedCommand {
+        let mut env = self.kind.environment_summary();
+        if let Some(cwd) = &self.cwd {
+            env.cwd = cwd.clone();
+        }
+        let wrapped = crate::terminal::ai_capture::wrap_command(cmd, &env.shell);
+        let capture = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::terminal::ai_capture::AiCapture::for_wrapped(cmd, &wrapped),
+        ));
+        let slot = self.kind.ai_capture_slot();
+        self.kind
+            .set_ai_capture(Some(std::sync::Arc::clone(&capture)));
+        // Tell the shell to stop recording space-prefixed commands so the
+        // wrapper never lands in history (recorded at most once, before the
+        // option takes effect); the wrapper's write-back line records the
+        // bare command instead.
+        if let Some(setup) = crate::terminal::ai_capture::history_ignore_setup(&env.shell) {
+            self.write(&format!("{}\r", setup));
+        }
+        self.write(&wrapped);
+        self.write("\r");
+        crate::agent::session::ArmedCommand {
+            capture,
+            slot,
+            session_label: String::new(),
+        }
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {

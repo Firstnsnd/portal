@@ -206,6 +206,7 @@ fn build_tab(
     }
 
     Some(Tab {
+        id: crate::ui::types::ids::next_id(),
         title: state.title.clone(),
         sessions,
         layout,
@@ -327,6 +328,7 @@ mod tests {
         let make_tab = |title: &str, cwd: Option<String>, id: usize| {
             let session = TerminalSession::new_local_in(id, &shell, cwd.as_deref());
             Tab {
+                id: crate::ui::types::ids::next_id(),
                 title: title.to_string(),
                 sessions: vec![session],
                 layout: PaneNode::Terminal(0),

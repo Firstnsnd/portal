@@ -66,6 +66,7 @@ impl PortalApp {
         window.next_id += 1;
         let default_shell = crate::terminal::default_shell_path();
         let tab = Tab {
+            id: crate::ui::types::ids::next_id(),
             title: format!("Terminal {}", id),
             sessions: vec![TerminalSession::new_local_in(id, &default_shell, cwd)],
             layout: PaneNode::Terminal(0),
@@ -108,6 +109,7 @@ impl PortalApp {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("Terminal {}", id));
         let tab = Tab {
+            id: crate::ui::types::ids::next_id(),
             title: title.clone(),
             sessions: vec![TerminalSession::new_local_in(
                 id,
@@ -168,6 +170,7 @@ impl PortalApp {
         let jump = self.resolve_jump_host(host);
         let session = TerminalSession::new_ssh(host, auth, &self.runtime, jump);
         let tab = Tab {
+            id: crate::ui::types::ids::next_id(),
             title: TerminalSession::ssh_tab_title(&host.username, &host.name),
             sessions: vec![session],
             layout: PaneNode::Terminal(0),

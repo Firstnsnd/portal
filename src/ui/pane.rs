@@ -241,6 +241,9 @@ pub enum PaneAction {
 
 /// A workspace tab: one or more split panes sharing a single tab entry.
 pub struct Tab {
+    /// Stable process-unique id for AI addressing (see `ui::types::ids`).
+    /// Not persisted; session restore assigns fresh ids.
+    pub id: u64,
     pub title: String,
     pub sessions: Vec<TerminalSession>,
     pub layout: PaneNode,
@@ -551,6 +554,7 @@ impl AppWindow {
 #[cfg(test)]
 pub(crate) fn test_tab(title: &str) -> Tab {
     Tab {
+        id: crate::ui::types::ids::next_id(),
         title: title.to_string(),
         sessions: vec![],
         layout: PaneNode::Terminal(0),

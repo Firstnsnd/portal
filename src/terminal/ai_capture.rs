@@ -261,18 +261,7 @@ impl AiCapture {
     pub fn take_output(&mut self) -> String {
         let raw = String::from_utf8_lossy(&self.out).into_owned();
         self.out.clear();
-        let text = strip_ansi(&raw);
-        let trimmed = text.trim();
-        let total = trimmed.chars().count();
-        if total > FEEDBACK_MAX_CHARS {
-            let skip = total - FEEDBACK_MAX_CHARS;
-            format!(
-                "…(truncated, showing the last {FEEDBACK_MAX_CHARS} characters)\n{}",
-                trimmed.chars().skip(skip).collect::<String>()
-            )
-        } else {
-            trimmed.to_string()
-        }
+        cap_tail(&strip_ansi(&raw))
     }
 }
 
@@ -681,6 +670,68 @@ pub fn feedback_text(cmd: &str, output: &str, exit_code: Option<i64>, timed_out:
     s
 }
 
+/// How long a tool-path `run_command` waits for the DONE marker before
+/// feeding back partial output. Longer than the chat feedback window
+/// ([`FEEDBACK_TIMEOUT_SECS`]): agent-driven commands may legitimately run
+/// longer than a user's quick check.
+pub const RUN_COMMAND_TIMEOUT_SECS: u64 = 120;
+
+/// Compose the tool-result text for the agent's `run_command`: what ran
+/// where, how it ended, and what it printed. Pure so tests pin the shape;
+/// the output is tail-capped to [`FEEDBACK_MAX_CHARS`] (the end of an output
+/// usually carries the error). `aborted` (user hit Stop mid-run) and
+/// `timed_out` both note that the output may be partial.
+pub fn run_command_result(
+    cmd: &str,
+    output: &str,
+    exit_code: Option<i64>,
+    timed_out: bool,
+    aborted: bool,
+    session_label: &str,
+) -> String {
+    let mut s = format!("Ran in {session_label}.\n\nCommand:\n```sh\n{cmd}\n```\n");
+    s.push_str(&format!(
+        "Exit code: {}\n",
+        exit_code
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "unknown".to_string())
+    ));
+    if aborted {
+        s.push_str(
+            "(stopped by the user while the command was running; output below is partial)\n",
+        );
+    } else if timed_out {
+        s.push_str(&format!(
+            "(no completion marker within {RUN_COMMAND_TIMEOUT_SECS}s — output below may be partial)\n"
+        ));
+    }
+    let out = cap_tail(output);
+    s.push_str("\nOutput:\n```\n");
+    if out.is_empty() {
+        s.push_str("(no output)");
+    } else {
+        s.push_str(&out);
+    }
+    s.push_str("\n```");
+    s
+}
+
+/// Trim `text` and tail-cap it to [`FEEDBACK_MAX_CHARS`] characters with a
+/// truncation notice.
+fn cap_tail(text: &str) -> String {
+    let trimmed = text.trim();
+    let total = trimmed.chars().count();
+    if total > FEEDBACK_MAX_CHARS {
+        let skip = total - FEEDBACK_MAX_CHARS;
+        format!(
+            "…(truncated, showing the last {FEEDBACK_MAX_CHARS} characters)\n{}",
+            trimmed.chars().skip(skip).collect::<String>()
+        )
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Remove ANSI escape sequences (CSI, OSC, two-byte ESC) so program colors,
 /// cursor moves and OSC 7 titles don't pollute the AI feedback.
 pub fn strip_ansi(s: &str) -> String {
@@ -950,6 +1001,44 @@ mod tests {
         assert!(t.contains("Exit code: unknown"));
         assert!(t.contains("may be partial"));
         assert!(t.contains("(no output)"));
+    }
+
+    #[test]
+    fn run_command_result_names_session_command_and_exit() {
+        let t = run_command_result(
+            "df -h",
+            "Filesystem…",
+            Some(1),
+            false,
+            false,
+            "tab 3 · session 7 (alice@prod-01)",
+        );
+        assert!(t.contains("Ran in tab 3 · session 7 (alice@prod-01)"));
+        assert!(t.contains("```sh\ndf -h\n```"));
+        assert!(t.contains("Exit code: 1"));
+        assert!(t.contains("Filesystem…"));
+        assert!(!t.contains("partial"), "clean run must not warn: {t}");
+    }
+
+    #[test]
+    fn run_command_result_flags_timeout_and_abort() {
+        let t = run_command_result("tail -f x", "line", None, true, false, "session 2");
+        assert!(t.contains(&format!("within {RUN_COMMAND_TIMEOUT_SECS}s")));
+        assert!(t.contains("Exit code: unknown"));
+        let t = run_command_result("sleep 999", "", Some(9), false, true, "session 2");
+        assert!(t.contains("stopped by the user"));
+        assert!(t.contains("(no output)"));
+    }
+
+    #[test]
+    fn run_command_result_tail_caps_long_output() {
+        let long = "y".repeat(FEEDBACK_MAX_CHARS + 500);
+        let t = run_command_result("big", &long, Some(0), false, false, "s");
+        assert!(t.contains("truncated"));
+        // The kept tail is the END of the output (strip fence + newline).
+        let body = t.trim_end_matches(['`', '\n']);
+        assert!(body.ends_with("yyy"));
+        assert!(t.chars().count() < FEEDBACK_MAX_CHARS + 200);
     }
 
     /// The echo bytes a line discipline sends back for `wrap_command("echo
