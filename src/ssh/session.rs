@@ -368,6 +368,16 @@ pub struct SshSession {
     /// SFTP subsystem support for the remote host
     /// ([`HostCapability::to_u8`]) — drives the hosts-list badge.
     pub sftp_support: Arc<std::sync::atomic::AtomicU8>,
+    /// Handle to the background ssh_task. `Some` while the task may still be
+    /// mid-connection; `cancel_connect` aborts it — a task parked inside
+    /// `connect_and_authenticate` never reads the Disconnect command, so
+    /// without the handle an in-flight TCP dial couldn't be cancelled at all.
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Gate for the task's state writes: flipped false by cancel_connect /
+    /// Drop so a task caught mid-poll (abort only takes effect at its next
+    /// yield) cannot resurrect Connecting/Authenticating after the session
+    /// was already marked Disconnected.
+    alive: Arc<AtomicBool>,
 }
 
 impl SshSession {
@@ -494,7 +504,7 @@ impl SshSession {
         let zmodem_support_probe = Arc::clone(&zmodem_support);
         let sftp_support_probe = Arc::clone(&sftp_support);
 
-        runtime.spawn(async move {
+        let task = runtime.spawn(async move {
             Self::ssh_task(
                 host,
                 port,
@@ -549,6 +559,8 @@ impl SshSession {
             zmodem_transfer,
             zmodem_support,
             sftp_support,
+            task: Mutex::new(Some(task)),
+            alive,
         }
     }
 
@@ -586,6 +598,13 @@ impl SshSession {
         proxy: Option<ResolvedProxy>,
     ) {
         let set_state = |s: SshConnectionState| {
+            // `alive=false` (cancel_connect / Drop) is the authoritative
+            // "this task is being torn down" gate: abort() only takes effect
+            // at the task's next yield, so a mid-poll task could otherwise
+            // still overwrite the Disconnected("cancelled") we just wrote.
+            if !alive.load(Ordering::Relaxed) {
+                return;
+            }
             if let Ok(mut st) = state.lock() {
                 *st = s;
             }
@@ -668,7 +687,9 @@ impl SshSession {
                         let mut output = Vec::new();
                         loop {
                             match exec_ch.wait().await {
-                                Some(russh::ChannelMsg::Data { data }) => output.extend_from_slice(&data),
+                                Some(russh::ChannelMsg::Data { data }) => {
+                                    output.extend_from_slice(&data)
+                                }
                                 Some(russh::ChannelMsg::Eof)
                                 | Some(russh::ChannelMsg::Close)
                                 | None => break,
@@ -1189,6 +1210,55 @@ impl SshSession {
         let _ = self.cmd_tx.send(SshCommand::Disconnect);
     }
 
+    /// Abort an in-flight connection attempt (Cancel on the connecting
+    /// overlay). The session stays alive in the `Disconnected` state, so the
+    /// pane switches to the reconnect banner and the tab is kept — unlike
+    /// closing the pane, this can never take other tabs down with it.
+    ///
+    /// While Connecting/Authenticating the ssh_task is parked inside
+    /// `connect_and_authenticate` (TCP dial / key exchange / auth) and does
+    /// NOT read the command channel — a Disconnect command would only be
+    /// seen after the dial eventually succeeded or timed out. Aborting the
+    /// task is the only prompt way out; the socket simply drops with the
+    /// future. Once connected, falls back to the ordinary Disconnect path.
+    pub fn cancel_connect(&self) {
+        if matches!(
+            self.connection_state(),
+            SshConnectionState::Connecting | SshConnectionState::Authenticating
+        ) {
+            // Gate the task's state writes FIRST: abort() takes effect at the
+            // task's next yield, so a task mid-poll could otherwise overwrite
+            // the Disconnected below after we've already cancelled it.
+            self.alive.store(false, Ordering::Relaxed);
+            if let Ok(mut slot) = self.task.lock() {
+                if let Some(task) = slot.take() {
+                    task.abort();
+                }
+            }
+            // Also drop any pending 2FA round: with the task gone nothing
+            // will consume it, and the prompt window must not linger.
+            self.auth_prompt.cancel();
+            if let Ok(mut st) = self.state.lock() {
+                *st = SshConnectionState::Disconnected("cancelled".to_string());
+            }
+            crate::repaint::notify_repaint();
+        } else {
+            self.disconnect();
+        }
+    }
+
+    /// Abort the background ssh_task when the session is still mid-connection
+    /// (called from Drop). Otherwise a closed pane leaves the dial running to
+    /// completion in the background.
+    fn abort_task_if_parked(&self) {
+        self.alive.store(false, Ordering::Relaxed);
+        if let Ok(mut slot) = self.task.lock() {
+            if let Some(task) = slot.take() {
+                task.abort();
+            }
+        }
+    }
+
     /// Start a port forward on this session (sent as a command to the async task)
     pub fn start_port_forward(&self, config: PortForwardConfig) {
         let _ = self.cmd_tx.send(SshCommand::StartPortForward(config));
@@ -1352,6 +1422,16 @@ impl Drop for SshSession {
         // Wake a task parked on a 2FA prompt before tearing down the
         // transport — auth-stage tasks don't read the Disconnect command.
         self.auth_prompt.cancel();
+        // Same reason: a task still dialing can't consume the Disconnect
+        // command either — abort it outright so closing the pane (or the
+        // app) doesn't leave the dial running in the background. Connected
+        // sessions keep the graceful Disconnect-command teardown.
+        if matches!(
+            self.connection_state(),
+            SshConnectionState::Connecting | SshConnectionState::Authenticating
+        ) {
+            self.abort_task_if_parked();
+        }
         self.disconnect();
     }
 }
@@ -1512,7 +1592,10 @@ mod tests {
             resolve_remote_shell("   ", "/bin/bash"),
             Some("/bin/bash".to_string())
         );
-        assert_eq!(resolve_remote_shell(" \t ", "\n zsh "), Some("zsh".to_string()));
+        assert_eq!(
+            resolve_remote_shell(" \t ", "\n zsh "),
+            Some("zsh".to_string())
+        );
     }
 
     #[test]

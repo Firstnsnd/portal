@@ -1810,7 +1810,14 @@ pub fn render_terminal_session(
                             egui::Color32::TRANSPARENT,
                         );
                         if btn_resp.clicked() {
-                            action = Some(PaneAction::ClosePane);
+                            // Abort the in-flight dial, keep the pane: the
+                            // session flips to Disconnected and the ordinary
+                            // reconnect banner takes over. (Closing the pane
+                            // here used to both destroy the tab mid-frame —
+                            // an out-of-bounds panic when it was the active
+                            // tab — and leave a single-tab session with no
+                            // way to stop a hanging connect.)
+                            ssh.cancel_connect();
                         }
                     }
                 }
@@ -1920,7 +1927,10 @@ pub fn render_terminal_session(
                     language,
                 );
                 if ui_action == crate::ui::terminal::auth_prompt_ui::AuthPromptUiAction::Cancelled {
-                    action = Some(PaneAction::ClosePane);
+                    // Cancel aborts the auth attempt (the bridge is already
+                    // cancelled by the prompt UI) — keep the pane, same as
+                    // the connecting overlay's Cancel.
+                    ssh.cancel_connect();
                 }
             }
         }
