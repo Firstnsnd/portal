@@ -11,6 +11,55 @@ use crate::sftp::types::{
 };
 use crate::ssh::AuthPromptBridge;
 
+/// Open an SFTP subsystem channel on an EXISTING, already-authenticated SSH
+/// connection (a terminal pane's own session) — no second connection, no
+/// re-auth, and a 2FA session stays untouched. The AI agent's remote file
+/// store rides this so it targets exactly the host the focused pane is on.
+pub(crate) async fn open_agent_sftp(
+    handle: &std::sync::Arc<russh::client::Handle<crate::ssh::SshClient>>,
+) -> Result<russh_sftp::client::SftpSession, String> {
+    let channel = handle
+        .channel_open_session()
+        .await
+        .map_err(|e| format!("Channel open failed: {e}"))?;
+    channel
+        .request_subsystem(true, "sftp")
+        .await
+        .map_err(|e| format!("SFTP subsystem request failed: {e}"))?;
+    russh_sftp::client::SftpSession::new(channel.into_stream())
+        .await
+        .map_err(|e| format!("SFTP session failed: {e}"))
+}
+
+/// Serve the AI agent runner's three sync file commands over the channel
+/// opened by [`open_agent_sftp`]. Runs until every sender is dropped (the
+/// session's slot is cleared when the connection ends), at which point the
+/// SFTP channel closes with the connection; a dying connection surfaces as
+/// per-command errors, which the runner reports to the model.
+pub(crate) async fn agent_sftp_dispatcher(
+    sftp: russh_sftp::client::SftpSession,
+    mut rx: mpsc::UnboundedReceiver<SftpCommand>,
+) {
+    while let Some(cmd) = rx.recv().await {
+        match cmd {
+            SftpCommand::ListDirSync { path, done } => {
+                let _ = done.send(list_dir_entries(&sftp, &path).await);
+            }
+            SftpCommand::ReadFileSync { path, done } => {
+                let _ = done.send(read_file_content(&sftp, &path).await);
+            }
+            SftpCommand::WriteFileSync { path, data, done } => {
+                let _ = done.send(write_file_content(&sftp, &path, &data).await.map(|_| ()));
+            }
+            SftpCommand::Disconnect => {
+                let _ = sftp.close().await;
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Variant of sftp_task that navigates to a specific path after connecting (used for auto-reconnect).
 #[allow(clippy::too_many_arguments)]
 pub async fn sftp_task_with_initial_path(

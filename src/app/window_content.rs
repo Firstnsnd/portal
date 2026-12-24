@@ -1910,6 +1910,7 @@ impl PortalApp {
                             remote_host,
                             roster,
                             window: panel_ctx.window,
+                            default_scope: panel_ctx.default_scope,
                         };
                         begin_ai_turn(llm_config, agent_mode, ctx, remote_tx, ai.clone(), feedback);
                         crate::repaint::notify_repaint();

@@ -75,7 +75,7 @@ const DIFF_PANEL_TWO_COL_MIN_W: f32 = 640.0;
 /// shown" note. The box scrolls, but a 20k-line diff would stall the UI.
 const APPROVAL_DIFF_MAX: usize = 400;
 
-/// Window-local SFTP panel context the AI spawn needs. Gathered on the GUI
+/// Window-local AI file context the agent spawn needs. Gathered on the GUI
 /// thread before the tab borrow, since the stores outlive this frame.
 pub(crate) struct AgentPanelContext {
     pub local_root: String,
@@ -86,9 +86,14 @@ pub(crate) struct AgentPanelContext {
     /// This window's viewport id — the token session-control requests are
     /// bound to.
     pub window: egui::ViewportId,
-    /// Live SFTP connection's command channel, when a remote panel is
-    /// connected — backs the agent's remote file store.
+    /// The focused pane's host SFTP channel, when it is a connected SSH
+    /// pane — backs the agent's remote file store.
     pub remote_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::sftp::SftpCommand>>,
+    /// What an omitted `scope` on a file-tool call means: the focused
+    /// pane's host. Remote for an SSH pane even while its channel is still
+    /// opening (calls then fail cleanly rather than writing locally),
+    /// local otherwise.
+    pub default_scope: crate::agent::types::Scope,
 }
 
 /// Collect the AI's filesystem context from the SFTP view panels: the first
@@ -96,43 +101,49 @@ pub(crate) struct AgentPanelContext {
 /// directory + command channel. Shared by the drawer's send path and the
 /// run-feedback watcher in `app::window_content`.
 pub(crate) fn agent_panel_context(window: &AppWindow) -> AgentPanelContext {
-    let mut local_root = String::new();
-    if window.left_panel_is_local && !window.local_browser_left.current_path.is_empty() {
-        local_root = window.local_browser_left.current_path.clone();
-    } else if window.right_panel_is_local && !window.local_browser_right.current_path.is_empty() {
-        local_root = window.local_browser_right.current_path.clone();
-    }
-    if local_root.is_empty() {
-        local_root = dirs::home_dir()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
-    }
-
-    let connected = |b: &Option<crate::sftp::SftpBrowser>| {
-        matches!(
-            b.as_ref().map(|b| &b.state),
-            Some(crate::sftp::SftpConnectionState::Connected)
-        )
-    };
+    let home = dirs::home_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    // The agent's file tools act on the ACTIVE TAB's focused pane's host —
+    // the pane the user is looking at. An SSH pane gets an SFTP store over
+    // its OWN connection (no re-auth); a local pane acts on this machine.
+    // The SFTP dual-panel is deliberately NOT consulted: browsing a remote
+    // there does not redirect the agent, and a local panel's path does not
+    // relocate its writes.
+    let focused = window.tabs.get(window.active_tab).and_then(|t| {
+        t.sessions
+            .get(t.focused_session.min(t.sessions.len().saturating_sub(1)))
+    });
     let mut ctx = AgentPanelContext {
-        local_root,
+        local_root: home.clone(),
         remote_root: None,
         remote_host: None,
         roster: crate::app::ai_session_bridge::session_roster(window),
         window: window.viewport_id,
         remote_tx: None,
+        default_scope: crate::agent::types::Scope::Local,
     };
-    let remote = if !window.right_panel_is_local && connected(&window.sftp_browser) {
-        window.sftp_browser.as_ref()
-    } else if !window.left_panel_is_local && connected(&window.sftp_browser_left) {
-        window.sftp_browser_left.as_ref()
-    } else {
-        None
-    };
-    if let Some(b) = remote {
-        ctx.remote_root = Some(b.current_path.clone());
-        ctx.remote_host = Some(b.host_name.clone());
-        ctx.remote_tx = Some(b.command_sender());
+    match focused {
+        Some(sess) if sess.kind.is_ssh() => {
+            ctx.default_scope = crate::agent::types::Scope::Remote;
+            if let crate::ui::types::session::SessionKind::Ssh(_, host, _) = &sess.kind {
+                ctx.remote_host = Some(format!("{}@{}", host.username, host.host));
+            }
+            ctx.remote_root = sess.cwd.clone();
+            if let Some((_, tx)) = sess.kind.agent_remote_endpoint() {
+                ctx.remote_tx = Some(tx);
+            }
+        }
+        Some(sess) => {
+            // A local pane: agent writes land in that pane's cwd (OSC 7),
+            // falling back to the home directory.
+            if let Some(cwd) = &sess.cwd {
+                if !cwd.is_empty() {
+                    ctx.local_root = cwd.clone();
+                }
+            }
+        }
+        None => {}
     }
     ctx
 }
@@ -312,6 +323,7 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             remote_host: panel_ctx.remote_host.clone(),
             roster: panel_ctx.roster.clone(),
             window: panel_ctx.window,
+            default_scope: panel_ctx.default_scope,
         };
         begin_ai_turn(
             llm_config,
@@ -6060,5 +6072,171 @@ mod layout_tests {
             image::Rgba([c.r(), c.g(), c.b(), 255])
         });
         img.save("/tmp/diff_panel.png").expect("save png");
+    }
+
+    // ── Agent file scope follows the focused pane ────────────────────────
+
+    use crate::config::{AuthMethod, HostEntry};
+    use crate::terminal::RealPtySession;
+    use crate::ui::types::session::SessionKind;
+    use std::time::Instant;
+
+    /// Hand-build a local session over a dead placeholder PTY (see the
+    /// bridge's fixture for the field-by-field rationale).
+    fn local_session(id: u64, cwd: &str) -> crate::ui::types::session::TerminalSession {
+        let pty = RealPtySession::dead_placeholder(80, 24);
+        let grid = pty.get_grid();
+        use crate::ui::types::session::TerminalSession;
+        TerminalSession {
+            id,
+            kind: SessionKind::Local(pty, "/bin/zsh".to_string()),
+            grid,
+            last_cols: 80,
+            last_rows: 24,
+            scroll_offset: 0,
+            selection: Default::default(),
+            created_at: Instant::now(),
+            pending_pty_size: None,
+            pty_resize_deadline: Instant::now(),
+            last_non_ascii_input: false,
+            cwd: Some(cwd.to_string()),
+            search_state: None,
+        }
+    }
+
+    /// A connected SSH pane whose agent SFTP channel is pre-installed (no
+    /// dialing — `SshSession::detached_for_test` + the test installer).
+    fn ssh_session(id: u64, cwd: &str) -> crate::ui::types::session::TerminalSession {
+        use crate::ssh::SshSession;
+        use crate::ui::types::session::TerminalSession;
+        let ssh = SshSession::detached_for_test();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        ssh.install_agent_sftp_for_test(tx);
+        let host = HostEntry {
+            name: "prod".into(),
+            host: "prod-01".into(),
+            username: "deploy".into(),
+            auth: AuthMethod::None,
+            ..minimal_host()
+        };
+        TerminalSession {
+            id,
+            kind: SessionKind::Ssh(ssh, host, crate::config::ResolvedAuth::None),
+            // The cwd lives on the session (OSC 7 slot); the grid stays bare.
+            grid: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::terminal::TerminalGrid::with_scrollback_limit(80, 24, 64 * 1024),
+            )),
+            last_cols: 80,
+            last_rows: 24,
+            scroll_offset: 0,
+            selection: Default::default(),
+            created_at: Instant::now(),
+            pending_pty_size: None,
+            pty_resize_deadline: Instant::now(),
+            last_non_ascii_input: false,
+            cwd: Some(cwd.to_string()),
+            search_state: None,
+        }
+    }
+
+    /// Fill the serde-defaulted remainder of a HostEntry.
+    fn minimal_host() -> HostEntry {
+        HostEntry {
+            name: String::new(),
+            host: String::new(),
+            port: 22,
+            username: String::new(),
+            group: String::new(),
+            tags: Vec::new(),
+            is_local: false,
+            credential_id: None,
+            auth: AuthMethod::None,
+            startup_commands: Vec::new(),
+            agent_forwarding: false,
+            auto_record: false,
+            jump_host: None,
+            port_forwards: Vec::new(),
+            proxy: None,
+            protected: false,
+        }
+    }
+
+    fn tab_with(
+        id: u64,
+        sessions: Vec<crate::ui::types::session::TerminalSession>,
+    ) -> crate::ui::pane::Tab {
+        crate::ui::pane::Tab {
+            id,
+            title: format!("T{id}"),
+            sessions,
+            layout: crate::ui::pane::PaneNode::Terminal(0),
+            focused_session: 0,
+            broadcast_enabled: false,
+            tools_drawer_open: false,
+            tools_tab: 0,
+            pending_snippet: None,
+            ai_chat: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::ui::state::ai_chat::AiChatState::default(),
+            )),
+            pending_ai_command: None,
+        }
+    }
+
+    #[test]
+    fn agent_file_scope_follows_the_focused_pane() {
+        // SSH pane focused → remote default, the pane's own host + cwd, and
+        // the SFTP sender opened on that very session.
+        let win = AppWindow::new_window(
+            egui::ViewportId(egui::Id::new("agent-scope-win")),
+            tab_with(1, vec![ssh_session(10, "/srv/app")]),
+            1,
+        );
+        let ctx = agent_panel_context(&win);
+        assert_eq!(ctx.default_scope, crate::agent::types::Scope::Remote);
+        assert_eq!(ctx.remote_host.as_deref(), Some("deploy@prod-01"));
+        assert_eq!(ctx.remote_root.as_deref(), Some("/srv/app"));
+        assert!(
+            ctx.remote_tx.is_some(),
+            "the pane's SFTP sender must back the remote store"
+        );
+
+        // Local pane focused → local default, cwd as the local root, and no
+        // remote at all (the SFTP dual-panel must NOT leak in).
+        let win = AppWindow::new_window(
+            egui::ViewportId(egui::Id::new("agent-scope-win-local")),
+            tab_with(1, vec![local_session(10, "/home/user/work")]),
+            1,
+        );
+        let ctx = agent_panel_context(&win);
+        assert_eq!(ctx.default_scope, crate::agent::types::Scope::Local);
+        assert_eq!(ctx.remote_host, None);
+        assert!(ctx.remote_tx.is_none());
+        assert_eq!(ctx.local_root, "/home/user/work");
+    }
+
+    #[test]
+    fn agent_file_scope_tracks_the_selected_pane_in_a_split() {
+        // Two panes in the active tab — a local first and an SSH second —
+        // with the SSH one focused: the SSH host wins.
+        let win = AppWindow::new_window(
+            egui::ViewportId(egui::Id::new("agent-scope-split")),
+            tab_with(
+                1,
+                vec![local_session(10, "/tmp/local"), ssh_session(11, "/srv")],
+            ),
+            1,
+        );
+        let mut win = win;
+        win.tabs[0].focused_session = 1;
+        let ctx = agent_panel_context(&win);
+        assert_eq!(ctx.default_scope, crate::agent::types::Scope::Remote);
+        assert_eq!(ctx.remote_host.as_deref(), Some("deploy@prod-01"));
+
+        // Focus back on the local pane: local again, no remote.
+        win.tabs[0].focused_session = 0;
+        let ctx = agent_panel_context(&win);
+        assert_eq!(ctx.default_scope, crate::agent::types::Scope::Local);
+        assert!(ctx.remote_tx.is_none());
+        assert_eq!(ctx.local_root, "/tmp/local");
     }
 }

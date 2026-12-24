@@ -368,6 +368,12 @@ pub struct SshSession {
     /// SFTP subsystem support for the remote host
     /// ([`HostCapability::to_u8`]) — drives the hosts-list badge.
     pub sftp_support: Arc<std::sync::atomic::AtomicU8>,
+    /// Agent file channel: command sender for an SFTP session opened ON THIS
+    /// connection by `ssh_task` once connected (cleared when the task exits).
+    /// The AI agent's remote file store targets exactly this pane's host —
+    /// no second connection, no re-auth. `None` while it has not opened (or
+    /// the server lacks the subsystem).
+    agent_sftp: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::sftp::SftpCommand>>>>,
     /// Handle to the background ssh_task. `Some` while the task may still be
     /// mid-connection; `cancel_connect` aborts it — a task parked inside
     /// `connect_and_authenticate` never reads the Disconnect command, so
@@ -451,6 +457,9 @@ impl SshSession {
         let metrics_enabled = Arc::new(AtomicBool::new(false));
         let zmodem_support = Arc::new(std::sync::atomic::AtomicU8::new(0));
         let sftp_support = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let agent_sftp = Arc::new(Mutex::new(
+            None::<tokio::sync::mpsc::UnboundedSender<crate::sftp::SftpCommand>>,
+        ));
 
         let grid_clone = Arc::clone(&grid);
         let state_clone = Arc::clone(&state);
@@ -503,6 +512,7 @@ impl SshSession {
         let zmodem_bridge_task = Arc::clone(&zmodem_bridge);
         let zmodem_support_probe = Arc::clone(&zmodem_support);
         let sftp_support_probe = Arc::clone(&sftp_support);
+        let agent_sftp_task = Arc::clone(&agent_sftp);
 
         let task = runtime.spawn(async move {
             Self::ssh_task(
@@ -534,6 +544,7 @@ impl SshSession {
                 zmodem_bridge_task,
                 zmodem_support_probe,
                 sftp_support_probe,
+                agent_sftp_task,
                 jump_host,
                 proxy,
             )
@@ -559,8 +570,51 @@ impl SshSession {
             zmodem_transfer,
             zmodem_support,
             sftp_support,
+            agent_sftp,
             task: Mutex::new(Some(task)),
             alive,
+        }
+    }
+
+    /// An inert, never-connected session for pane-routing tests — no task is
+    /// spawned and the state stays at whatever the test sets it to.
+    ///
+    /// `#[allow(dead_code)]`: `main.rs` re-declares the crate's modules, so
+    /// this file compiles twice — the lib's test build has no UI code to call
+    /// these helpers (the pane-routing tests live in the bin's `ui` tree),
+    /// which is a dead-code false positive by construction.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn detached_for_test() -> Self {
+        Self {
+            grid: Arc::new(Mutex::new(TerminalGrid::with_scrollback_limit(
+                80,
+                24,
+                64 * 1024,
+            ))),
+            cmd_tx: {
+                let (tx, _rx) = mpsc::unbounded_channel();
+                tx
+            },
+            state: Arc::new(Mutex::new(SshConnectionState::Connected)),
+            shell_hint: Arc::new(Mutex::new(None)),
+            os_hint: Arc::new(Mutex::new(None)),
+            arch_hint: Arc::new(Mutex::new(None)),
+            port_forwards: Arc::new(Mutex::new(Vec::new())),
+            notifications: Arc::new(Mutex::new(Vec::new())),
+            metrics: Arc::new(Mutex::new(MetricsSnapshot::new())),
+            metrics_enabled: Arc::new(AtomicBool::new(false)),
+            auth_prompt: Arc::new(super::auth_prompt::AuthPromptBridge::new()),
+            recorder: Arc::new(Mutex::new(None)),
+            ai_capture: Arc::new(Mutex::new(None)),
+            zmodem_tap: Arc::new(Mutex::new(None)),
+            zmodem_bridge: Arc::new(Mutex::new(None)),
+            zmodem_transfer: Arc::new(Mutex::new(None)),
+            zmodem_support: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            sftp_support: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            agent_sftp: Arc::new(Mutex::new(None)),
+            task: Mutex::new(None),
+            alive: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -594,6 +648,9 @@ impl SshSession {
         zmodem_bridge: Arc<Mutex<Option<crate::terminal::zmodem::ZmodemBridge>>>,
         zmodem_support: Arc<std::sync::atomic::AtomicU8>,
         sftp_support: Arc<std::sync::atomic::AtomicU8>,
+        agent_sftp: Arc<
+            Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::sftp::SftpCommand>>>,
+        >,
         jump_host: Option<JumpHostInfo>,
         proxy: Option<ResolvedProxy>,
     ) {
@@ -915,6 +972,32 @@ impl SshSession {
         let metrics_handle = Arc::clone(&handle);
         let metrics_arc = Arc::clone(&metrics);
         let metrics_gate = Arc::clone(&metrics_enabled);
+
+        // 5b-bis. Agent file channel: open the SFTP subsystem on THIS
+        // connection (no re-auth) so the AI agent's file tools target the
+        // pane's own host. Best-effort — a server without the subsystem
+        // (or a slow one) simply leaves the slot empty and the agent's
+        // remote calls report "no remote session connected" instead of
+        // silently falling back to the local machine.
+        let agent_slot = Arc::clone(&agent_sftp);
+        let agent_handle = Arc::clone(&handle);
+        tokio::spawn(async move {
+            let opened = tokio::time::timeout(EXEC_TIMEOUT, async {
+                crate::sftp::open_agent_sftp(&agent_handle).await
+            })
+            .await;
+            match opened {
+                Ok(Ok(sftp)) => {
+                    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                    tokio::spawn(crate::sftp::agent_sftp_dispatcher(sftp, rx));
+                    if let Ok(mut slot) = agent_slot.lock() {
+                        *slot = Some(tx);
+                    }
+                }
+                Ok(Err(e)) => log::info!("Agent SFTP channel unavailable: {e}"),
+                Err(_) => log::info!("Agent SFTP channel open timed out"),
+            }
+        });
         tokio::spawn(async move {
             let mut last_poll: Option<std::time::Instant> = None;
             loop {
@@ -1127,6 +1210,12 @@ impl SshSession {
             }
             fwds.clear();
         }
+
+        // The agent file channel dies with the connection: drop the sender
+        // so the dispatcher task drains out and the UI stops offering it.
+        if let Ok(mut slot) = agent_sftp.lock() {
+            *slot = None;
+        }
     }
 
     /// Spawn a local port forward task and track it in port_forwards.
@@ -1204,6 +1293,30 @@ impl SshSession {
             .lock()
             .map(|s| s.clone())
             .unwrap_or(SshConnectionState::Error("Lock poisoned".into()))
+    }
+
+    /// The agent file channel's command sender while one is open on this
+    /// connection — `None` before it opens, after the session ends, or when
+    /// the server lacks the SFTP subsystem.
+    pub fn agent_sftp_sender(
+        &self,
+    ) -> Option<tokio::sync::mpsc::UnboundedSender<crate::sftp::SftpCommand>> {
+        self.agent_sftp.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    /// Pre-install an agent file channel without a live connection — tests
+    /// only, so pane-routing tests can exercise the context builder. (Same
+    /// dual-compilation `#[allow(dead_code)]` rationale as
+    /// [`Self::detached_for_test`].)
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn install_agent_sftp_for_test(
+        &self,
+        tx: tokio::sync::mpsc::UnboundedSender<crate::sftp::SftpCommand>,
+    ) {
+        if let Ok(mut slot) = self.agent_sftp.lock() {
+            *slot = Some(tx);
+        }
     }
 
     pub fn disconnect(&self) {

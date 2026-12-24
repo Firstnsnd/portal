@@ -50,7 +50,9 @@ fn scope_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "string",
         "enum": ["local", "remote"],
-        "description": "Which filesystem to act on: the local machine or the connected remote host."
+        "description": "Which filesystem to act on: the local machine or the focused session's \
+                        remote host. OPTIONAL — omitted (the default) acts on the focused \
+                        session's host; pass a value only to explicitly cross over."
     })
 }
 
@@ -89,7 +91,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     "scope": scope_schema(),
                     "path": path_schema(),
                 },
-                "required": ["scope", "path"],
+                "required": ["path"],
             }),
         },
         ToolSpec {
@@ -103,7 +105,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     "scope": scope_schema(),
                     "path": path_schema(),
                 },
-                "required": ["scope", "path"],
+                "required": ["path"],
             }),
         },
         ToolSpec {
@@ -119,7 +121,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     "path": path_schema(),
                     "content": {"type": "string", "description": "The complete new file content."},
                 },
-                "required": ["scope", "path", "content"],
+                "required": ["path", "content"],
             }),
         },
         ToolSpec {
@@ -137,7 +139,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     "old_string": {"type": "string", "description": "Exact text to replace."},
                     "new_string": {"type": "string", "description": "Replacement text ('' deletes)."},
                 },
-                "required": ["scope", "path", "old_string", "new_string"],
+                "required": ["path", "old_string", "new_string"],
             }),
         },
         ToolSpec {
@@ -257,20 +259,20 @@ pub fn tool_specs() -> Vec<ToolSpec> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolRequest {
     ListDir {
-        scope: Scope,
+        scope: Option<Scope>,
         path: String,
     },
     ReadFile {
-        scope: Scope,
+        scope: Option<Scope>,
         path: String,
     },
     WriteFile {
-        scope: Scope,
+        scope: Option<Scope>,
         path: String,
         content: String,
     },
     EditFile {
-        scope: Scope,
+        scope: Option<Scope>,
         path: String,
         old_string: String,
         new_string: String,
@@ -315,14 +317,16 @@ impl ToolRequest {
         }
     }
 
-    /// Filesystem scope for transcript cards; `None` for the session tools,
-    /// which act on the window's session list, not a filesystem.
+    /// Filesystem scope for transcript cards — `None` when the model
+    /// omitted it (the run's default scope resolves it for execution and
+    /// cards show the RESOLVED scope, see the runner) or for the session
+    /// tools, which act on the window's session list, not a filesystem.
     pub fn scope(&self) -> Option<Scope> {
         match self {
             ToolRequest::ListDir { scope, .. }
             | ToolRequest::ReadFile { scope, .. }
             | ToolRequest::WriteFile { scope, .. }
-            | ToolRequest::EditFile { scope, .. } => Some(*scope),
+            | ToolRequest::EditFile { scope, .. } => *scope,
             _ => None,
         }
     }
@@ -460,14 +464,20 @@ pub fn parse_tool_call(call: &ToolCall) -> Result<ToolRequest, String> {
         other => return Err(format!("unknown tool {other:?}")),
     }
 
-    let scope_str = string_arg(obj, "scope")?;
-    let scope = Scope::parse(&scope_str).ok_or_else(|| {
-        format!(
-            "unknown scope {scope_str:?} (expected {:?} or {:?})",
-            Scope::Local.as_str(),
-            Scope::Remote.as_str()
-        )
-    })?;
+    // scope is OPTIONAL: omitted means "the focused session's host" and the
+    // runner resolves it against the run's default scope. A present-but-
+    // invalid value still fails loudly.
+    let scope = match obj.get("scope") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => Some(Scope::parse(s).ok_or_else(|| {
+            format!(
+                "unknown scope {s:?} (expected {:?} or {:?})",
+                Scope::Local.as_str(),
+                Scope::Remote.as_str()
+            )
+        })?),
+        Some(other) => return Err(format!("argument \"scope\" must be a string, got {other}")),
+    };
     let path = string_arg(obj, "path")?;
 
     match call.name.as_str() {
@@ -694,7 +704,7 @@ mod tests {
         assert_eq!(
             r,
             ToolRequest::ListDir {
-                scope: Scope::Remote,
+                scope: Some(Scope::Remote),
                 path: "/etc".into()
             }
         );
@@ -721,6 +731,41 @@ mod tests {
         ))
         .unwrap();
         assert!(matches!(r, ToolRequest::EditFile { .. }));
+    }
+
+    #[test]
+    fn scope_is_optional_and_defaults_to_none() {
+        // Omitted scope means "the focused session's host" — the runner
+        // resolves it against the run's default scope. Parsing must accept
+        // the absence and a null alike, and still reject garbage.
+        let r = parse_tool_call(&call(
+            TOOL_WRITE_FILE,
+            serde_json::json!({"path":"/tmp/a","content":"hi"}),
+        ))
+        .unwrap();
+        assert_eq!(
+            r,
+            ToolRequest::WriteFile {
+                scope: None,
+                path: "/tmp/a".into(),
+                content: "hi".into()
+            }
+        );
+        assert_eq!(r.scope(), None);
+
+        let r = parse_tool_call(&call(
+            TOOL_LIST_DIR,
+            serde_json::json!({"scope": serde_json::Value::Null, "path": "/etc"}),
+        ))
+        .unwrap();
+        assert_eq!(r.scope(), None);
+
+        let err = parse_tool_call(&call(
+            TOOL_LIST_DIR,
+            serde_json::json!({"scope":"cloud","path":"/etc"}),
+        ))
+        .unwrap_err();
+        assert!(err.contains("unknown scope"), "got: {err}");
     }
 
     #[test]
@@ -856,7 +901,7 @@ mod tests {
         );
         assert_eq!(
             ToolRequest::ListDir {
-                scope: Scope::Local,
+                scope: Some(Scope::Local),
                 path: "/".into()
             }
             .approval(),
@@ -865,7 +910,7 @@ mod tests {
         // File writes: gated by auto_apply.
         assert_eq!(
             ToolRequest::WriteFile {
-                scope: Scope::Local,
+                scope: Some(Scope::Local),
                 path: "/a".into(),
                 content: "x".into()
             }
@@ -984,7 +1029,7 @@ mod tests {
         let store = LocalStore;
 
         let req = ToolRequest::EditFile {
-            scope: Scope::Local,
+            scope: Some(Scope::Local),
             path: path.clone(),
             old_string: "two".into(),
             new_string: "TWO".into(),
@@ -995,7 +1040,7 @@ mod tests {
 
         // WriteFile against a missing file plans a create.
         let req = ToolRequest::WriteFile {
-            scope: Scope::Local,
+            scope: Some(Scope::Local),
             path: format!("{}/new.txt", dir.display()),
             content: "created".into(),
         };

@@ -36,10 +36,19 @@ conversation must not change capabilities mid-turn.
 | `connect_host` | `name` | action modal | Open a tab connected to a **configured host entry matched by exact saved name** |
 | `split_pane` | `tab_id?`, `direction?` | action modal | Split a pane (horizontal default) |
 
-- **Scope** is per file-tool call: `local` (the machine Portal runs on) or
-  `remote` (the connected remote host over SFTP). With no SFTP session
-  connected, remote calls fail with "no remote session connected" — Portal
-  never connects implicitly.
+- **File tools act on the focused pane's host.** The active tab's selected
+  pane decides where file operations land: an SSH pane targets its own
+  remote host through an SFTP channel opened **on that very connection**
+  (no second connection, no re-auth — a 2FA session is untouched; the
+  channel opens when the session connects and closes with it), a local pane
+  targets the machine Portal runs on. The `scope` argument is **optional**:
+  omitted (the normal case) means the focused pane's host; pass `local` or
+  `remote` only to explicitly cross over. A remote-targeted call with no
+  channel available fails with "no remote session connected" — it never
+  falls back to writing locally, and Portal never connects implicitly. The
+  SFTP dual-panel (file browser) is not consulted: browsing a remote there
+  does not redirect the agent. Diffs for remote writes ride the same
+  channel (the before/after is read over SFTP).
 - Reads are capped before re-entering model context (40k characters for
   `read_file` results, 500 entries per listing).
 - `edit_file` verifies `old_string` matches the file's **current** content

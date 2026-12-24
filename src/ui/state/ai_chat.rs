@@ -192,6 +192,9 @@ pub struct AgentContext {
     /// The hosting window's viewport id — every session-control request the
     /// runner makes is bound to this token (the bridge refuses others).
     pub window: egui::ViewportId,
+    /// What an omitted file-tool `scope` means for this turn: the focused
+    /// pane's host (remote for an SSH pane, local otherwise).
+    pub default_scope: crate::agent::types::Scope,
 }
 
 /// Build the agent system prompt: tool contract + execution context + the
@@ -218,13 +221,40 @@ pub fn build_agent_system_prompt(ctx: &AgentContext) -> String {
         shell = shell,
         local_root = local_root,
     );
-    if let (Some(host), Some(root)) = (&ctx.remote_host, &ctx.remote_root) {
-        s.push_str(&format!(
-            "- Remote host {host} is connected over SFTP; its starting directory is {root}. \
-             Use scope \"remote\" for files there, \"local\" otherwise.\n"
-        ));
-    } else {
-        s.push_str("- No remote host is connected; every tool call must use scope \"local\".\n");
+    // The focused pane's host governs the default: an SSH pane's file tools
+    // act remotely (over the SFTP channel opened on that very connection),
+    // a local pane's act locally. Say so, and how to cross over.
+    match (ctx.default_scope, &ctx.remote_host, &ctx.remote_root) {
+        (crate::agent::types::Scope::Remote, Some(host), Some(root)) => {
+            s.push_str(&format!(
+                "- The focused session runs on remote host {host}; an SFTP channel is open \
+                 on that very connection (starting directory {root}). File tools act there \
+                 by DEFAULT — omit scope or pass \"remote\"; pass \"local\" only to touch \
+                 the machine Portal runs on.\n"
+            ));
+        }
+        (crate::agent::types::Scope::Remote, Some(host), None) => {
+            s.push_str(&format!(
+                "- The focused session runs on remote host {host}, but no SFTP channel is \
+                 available on it yet (the server may lack the subsystem). File tools \
+                 default to that remote; \"remote\" calls fail until the channel opens — \
+                 report that instead of writing to the local machine.\n"
+            ));
+        }
+        (crate::agent::types::Scope::Remote, None, _) => {
+            s.push_str(
+                "- File tools default to the focused session's remote host; no SFTP channel \
+                 is connected, so \"remote\" calls fail until one is available — report \
+                 that instead of writing to the local machine.\n",
+            );
+        }
+        (crate::agent::types::Scope::Local, _, _) => {
+            s.push_str(
+                "- File tools act on the local machine by DEFAULT (the focused session is \
+                 local). Omit scope; pass \"remote\" only if the user asks for a host \
+                 served over SFTP, which none currently is.\n",
+            );
+        }
     }
     s.push_str(&crate::agent::session::roster_prompt_block(&ctx.roster));
     s.push_str(
@@ -343,6 +373,7 @@ pub fn begin_ai_turn(
         system_prompt,
         tools,
         window: ctx.window,
+        default_scope: ctx.default_scope,
         session_tx: None,
     };
     // The stream layer polls this flag between chunks, so Stop cancels an
@@ -370,6 +401,7 @@ mod tests {
             remote_host: None,
             roster: Vec::new(),
             window: egui::ViewportId(egui::Id::new("ai-chat-test-window")),
+            default_scope: crate::agent::types::Scope::Local,
         }
     }
 
@@ -518,8 +550,8 @@ mod tests {
         assert!(p.contains("edit_file"));
         assert!(p.contains("write_file"));
         assert!(p.contains("reject"));
-        // No remote connected → the model must stay on the local scope.
-        assert!(p.contains("scope \"local\""));
+        // Local-focused pane → local is the DEFAULT; no remote is offered.
+        assert!(p.contains("local machine by DEFAULT"));
         assert!(!p.contains("scope \"remote\""));
         // The markdown contract is shared with the chat prompt.
         assert!(p.contains("Never use ATX headings"));
@@ -528,12 +560,30 @@ mod tests {
     #[test]
     fn agent_prompt_announces_connected_remote() {
         let mut ctx = agent_ctx();
+        ctx.default_scope = crate::agent::types::Scope::Remote;
         ctx.remote_root = Some("/srv/app".to_string());
         ctx.remote_host = Some("prod-01".to_string());
         let p = build_agent_system_prompt(&ctx);
         assert!(p.contains("prod-01"));
         assert!(p.contains("/srv/app"));
-        assert!(p.contains("scope \"remote\""));
+        // The remote host is the DEFAULT target, not an opt-in scope.
+        assert!(p.contains("by DEFAULT"));
+        assert!(p.contains("pass \"local\""));
+    }
+
+    #[test]
+    fn agent_prompt_warns_when_ssh_pane_has_no_channel_yet() {
+        // SSH-focused pane whose SFTP channel has not opened (or the server
+        // lacks the subsystem): the default stays remote and the model must
+        // report, never write locally.
+        let mut ctx = agent_ctx();
+        ctx.default_scope = crate::agent::types::Scope::Remote;
+        ctx.remote_host = Some("prod-01".to_string());
+        ctx.remote_root = None;
+        let p = build_agent_system_prompt(&ctx);
+        assert!(p.contains("prod-01"));
+        assert!(p.contains("no SFTP channel"));
+        assert!(p.contains("report that instead of writing to the local machine"));
     }
 
     #[test]

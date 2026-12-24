@@ -37,3 +37,6 @@ pub use types::{
 // AcceptAll host-key policy against mock servers).
 #[allow(unused_imports)]
 pub use task::{sftp_task, sftp_task_with_initial_path};
+// The AI agent's SFTP channel over an EXISTING SSH session — crate-internal
+// plumbing used by `ssh::session`, never by the GUI directly.
+pub(crate) use task::{agent_sftp_dispatcher, open_agent_sftp};

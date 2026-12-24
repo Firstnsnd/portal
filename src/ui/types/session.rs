@@ -296,6 +296,37 @@ impl SessionKind {
         }
     }
 
+    /// The AI agent's remote file endpoint for this session: only an SSH
+    /// pane in the Connected state serving its own SFTP channel —
+    /// `(user@host, command sender)`. Local panes and sessions whose channel
+    /// has not opened (or the server lacks the subsystem) return `None`.
+    pub fn agent_remote_endpoint(
+        &self,
+    ) -> Option<(
+        String,
+        tokio::sync::mpsc::UnboundedSender<crate::sftp::SftpCommand>,
+    )> {
+        if let SessionKind::Ssh(ssh, host, _) = self {
+            if matches!(
+                ssh.connection_state(),
+                crate::ssh::SshConnectionState::Connected
+            ) {
+                return ssh
+                    .agent_sftp_sender()
+                    .map(|tx| (format!("{}@{}", host.username, host.host), tx));
+            }
+        }
+        None
+    }
+
+    /// Whether this pane is an SSH session. The agent's file tools default
+    /// to the remote scope for an SSH pane's host even while its SFTP
+    /// channel is still opening — an omitted-scope call then fails cleanly
+    /// ("no remote session connected") instead of silently writing locally.
+    pub fn is_ssh(&self) -> bool {
+        matches!(self, SessionKind::Ssh(..))
+    }
+
     /// Describe the execution environment a command will run in, for the AI
     /// system prompt. Local sessions report the host platform; SSH sessions
     /// report the remote host plus probed OS/arch/shell. `cwd` is filled by the

@@ -116,6 +116,11 @@ pub struct AgentEnv {
     pub local: Box<dyn FileStore>,
     /// Present only when an SFTP session is connected for this context.
     pub remote: Option<Box<dyn FileStore>>,
+    /// What an omitted `scope` on a file-tool call means: the focused
+    /// pane's host (remote for an SSH pane, local otherwise). Also the
+    /// guard a failing remote call must not fall back past — the runner
+    /// reports "no SFTP channel" rather than writing locally.
+    pub default_scope: Scope,
     /// System prompt (tool contract + environment, built by the UI layer).
     pub system_prompt: String,
     /// Tools advertised to the model for this run. Chat-mode turns pass an
@@ -132,8 +137,10 @@ pub struct AgentEnv {
 }
 
 /// Tool-result content fed back when no remote session is connected.
-pub const NO_REMOTE_SESSION: &str =
-    "Error: no remote session is connected. Ask the user to connect SFTP for this host first.";
+pub const NO_REMOTE_SESSION: &str = "Error: no SFTP channel is available for this host yet. \
+The focused pane may not be an SSH session, its connection may still be opening the SFTP \
+channel, or the server may not support the SFTP subsystem — report this to the user \
+instead of writing to the local machine.";
 
 /// Spawn the loop on a background thread. The user message and every
 /// transcript update are written into `handle` by the runner itself — the
@@ -360,7 +367,16 @@ fn execute_call(
         | ToolRequest::EditFile { .. } => {}
     }
 
-    let scope = request.scope().unwrap_or(Scope::Local);
+    let scope = request.scope().unwrap_or(env.default_scope);
+    // From here on, cards carry the RESOLVED scope: an omitted scope acted
+    // on the run's default host, and the transcript must say which one.
+    let card_base = |status: ToolStatus, diff: Option<DiffView>| ToolCard {
+        name: request.name().to_string(),
+        scope: Some(scope),
+        path: request.target_label(),
+        status,
+        diff,
+    };
     let store: &dyn FileStore = match scope {
         Scope::Local => env.local.as_ref(),
         Scope::Remote => match env.remote.as_ref() {
@@ -376,7 +392,7 @@ fn execute_call(
 
     // ── Read-only tools run at once; write-class goes through the gate ──
     if request.is_write() {
-        return execute_write(store, handle, call, &request, card_base, decision_rx);
+        return execute_write(store, scope, handle, call, &request, card_base, decision_rx);
     }
     let result = match &request {
         ToolRequest::ListDir { path, .. } => match store.list(path) {
@@ -399,9 +415,12 @@ fn execute_call(
 }
 
 /// Write-class execution: plan (verify) → auto-apply or approval gate.
+/// `scope` is the RESOLVED scope of the call (explicit, or the run's
+/// default) — cards and approvals must show what will actually happen.
 #[allow(clippy::type_complexity)]
 fn execute_write(
     store: &dyn FileStore,
+    scope: Scope,
     handle: &AgentRunHandle,
     call: &ToolCall,
     request: &ToolRequest,
@@ -425,7 +444,7 @@ fn execute_write(
         PendingApproval::File {
             call_id: call.id.clone(),
             name: request.name().to_string(),
-            scope: request.scope().unwrap_or(Scope::Local),
+            scope,
             path: change.path.clone(),
             before: change.before.clone(),
             after: change.after.clone(),
@@ -872,6 +891,7 @@ mod tests {
         AgentEnv {
             local: Box::new(LocalStore),
             remote: None,
+            default_scope: Scope::Local,
             system_prompt: "sys".to_string(),
             tools: tool_specs(),
             window: egui::ViewportId(egui::Id::new("runner-test-window")),
@@ -1311,10 +1331,119 @@ mod tests {
         assert_eq!(card.scope, Some(Scope::Remote));
         match &s.history[2] {
             ChatItem::ToolResults { results } => {
-                assert!(results[0].content.contains("no remote session"));
+                assert!(results[0].content.contains("no SFTP channel"));
             }
             other => panic!("expected tool results, got {other:?}"),
         }
+    }
+
+    /// A write whose scope was OMITTED resolves against the run's default
+    /// scope — an SSH-focused pane's default is Remote, so the write must
+    /// land on the remote store (and the card must show the RESOLVED scope).
+    #[test]
+    fn omitted_scope_resolves_to_the_env_default() {
+        use crate::sftp::SftpCommand;
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<SftpCommand>();
+        let served = Arc::new(Mutex::new(Vec::<String>::new()));
+        let served_clone = Arc::clone(&served);
+        std::thread::spawn(move || {
+            // Minimal sync-command responder standing in for the pane's
+            // SFTP dispatcher.
+            while let Some(cmd) = cmd_rx.blocking_recv() {
+                match cmd {
+                    SftpCommand::WriteFileSync { path, done, .. } => {
+                        served_clone.lock().unwrap().push(path);
+                        let _ = done.send(Ok(()));
+                    }
+                    SftpCommand::ReadFileSync { done, .. } => {
+                        let _ = done.send(Ok(Vec::new()));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let remote = crate::agent::store::RemoteStore::new(cmd_tx);
+
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let mut provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Writing remotely.",
+                    vec![call(
+                        "c1",
+                        "write_file",
+                        serde_json::json!({"path":"/srv/app/x.txt","content":"hi"}),
+                    )],
+                ),
+                outcome("Done.", vec![]),
+            ],
+        };
+        // auto_apply ON so the write executes without a parked approval.
+        handle.lock().unwrap().auto_apply = true;
+        let mut env = env();
+        env.default_scope = Scope::Remote;
+        env.remote = Some(Box::new(remote));
+        run_agent_loop(&mut provider, &env, &handle, "write it".into());
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        // The card shows the RESOLVED scope, not "omitted".
+        assert_eq!(card.scope, Some(Scope::Remote));
+        assert_eq!(card.status, ToolStatus::Applied);
+        assert_eq!(
+            served.lock().unwrap().as_slice(),
+            ["/srv/app/x.txt"],
+            "the write must land on the REMOTE store"
+        );
+    }
+
+    /// The safety property behind the pane-host default: when the default
+    /// scope is Remote but no SFTP channel is connected, an omitted-scope
+    /// write FAILS — it must never fall back to writing the local machine.
+    #[test]
+    fn omitted_remote_default_never_writes_locally() {
+        let dir = temp_dir("omitted_remote_default");
+        let path = format!("{dir}/must_not_exist.txt");
+
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let mut provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Trying.",
+                    vec![call(
+                        "c1",
+                        "write_file",
+                        serde_json::json!({"path": path, "content":"hi"}),
+                    )],
+                ),
+                outcome("Done.", vec![]),
+            ],
+        };
+        let mut env = env(); // remote: None
+        env.default_scope = Scope::Remote;
+        // auto_apply ON so a regression that flips the default to Local
+        // fails on the file's existence (the point of the test) instead of
+        // parking on the approval modal forever.
+        handle.lock().unwrap().auto_apply = true;
+        run_agent_loop(&mut provider, &env, &handle, "write it".into());
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert!(
+            matches!(&card.status, ToolStatus::Error(e) if e.contains("no SFTP channel")),
+            "card status: {:?}",
+            card.status
+        );
+        assert!(
+            !std::path::Path::new(&path).exists(),
+            "a remote-default write with no channel must NOT land locally"
+        );
     }
 
     #[test]
@@ -1389,6 +1518,7 @@ mod tests {
         let env = AgentEnv {
             local: Box::new(LocalStore),
             remote: None,
+            default_scope: Scope::Local,
             system_prompt: "sys".to_string(),
             tools: Vec::new(), // chat mode
             window: egui::ViewportId(egui::Id::new("chat-test-window")),
