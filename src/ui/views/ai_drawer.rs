@@ -1450,9 +1450,10 @@ fn draw_transcript(
         draw_drawer_empty_state(ui, theme, lang);
     }
     let waiting = matches!(st.status, RunStatus::WaitingApproval);
-    // A run of CONSECUTIVE file-write cards (cards carrying a diff) shares
-    // one bubble with a file list; any other entry breaks the run and every
-    // non-write tool keeps its own card.
+    // A run of CONSECUTIVE file operations (reads, listings and writes
+    // alike — [`crate::agent::tools::is_file_tool`]) shares one bubble with
+    // a file list; any other entry breaks the run and every non-file tool
+    // keeps its own card.
     let mut i = 0;
     while i < st.entries.len() {
         match &st.entries[i] {
@@ -1481,11 +1482,12 @@ fn draw_transcript(
                 i += 1;
             }
             TranscriptEntry::Tool(card) => {
-                if card.diff.is_some() {
+                if crate::agent::tools::is_file_tool(&card.name) {
                     let start = i;
                     while matches!(
                         st.entries.get(i),
-                        Some(TranscriptEntry::Tool(c)) if c.diff.is_some()
+                        Some(TranscriptEntry::Tool(c))
+                            if crate::agent::tools::is_file_tool(&c.name)
                     ) {
                         i += 1;
                     }
@@ -1557,10 +1559,9 @@ fn draw_drawer_empty_state(
 }
 
 /// One tool invocation card: tool name + scope badge + target path + status
-/// chip. Only non-write tools route here (reads, session tools, failed
-/// calls); write cards carrying a diff are grouped by
-/// [`draw_file_change_group`]. Returns the card's rect (tests compare
-/// layouts through it).
+/// chip. Only non-file tools route here (session tools, `run_command`);
+/// file operations are grouped by [`draw_file_change_group`]. Returns the
+/// card's rect (tests compare layouts through it).
 fn draw_tool_card(
     ui: &mut egui::Ui,
     theme: &crate::ui::ThemeColors,
@@ -1654,13 +1655,13 @@ fn draw_tool_card(
     card_resp.response.rect
 }
 
-/// One bubble for a RUN of consecutive file-write cards: a header (the tool
-/// names + combined change stats), one clickable row per changed file (path,
-/// per-file stats, status chip), and an entry button into the floating
-/// full-diff viewer. One assistant turn touching several files used to
-/// flood the transcript with near-identical cards. Clicking a row opens the
-/// viewer with the whole run's files and that row selected. Returns the
-/// bubble rect for layout tests.
+/// One bubble for a RUN of consecutive file operations (reads, listings and
+/// writes alike): a header (the tool names + combined change stats, omitted
+/// when nothing changed), one row per file op (path, per-file stats for
+/// writes, status chip), and — when the run changed anything — an entry
+/// button into the full-diff viewer. Rows with a diff open the viewer
+/// preselected; read rows are inert. Returns the bubble rect for layout
+/// tests.
 fn draw_file_change_group(
     ui: &mut egui::Ui,
     theme: &crate::ui::ThemeColors,
@@ -1668,13 +1669,15 @@ fn draw_file_change_group(
     cards: &[&ToolCard],
     diff_open: &mut Option<DiffViewerState>,
 ) -> egui::Rect {
-    // Every card in the run carries a diff (the run's membership rule);
-    // combined stats summarize the whole change set.
+    // Reads and listings carry no diff and contribute neither stats nor a
+    // viewer entry; the combined stats summarize the change set only.
     let mut total_added = 0u64;
     let mut total_removed = 0u64;
+    let mut any_diff = false;
     let mut names: Vec<&str> = Vec::new();
     for c in cards {
         if let Some(d) = &c.diff {
+            any_diff = true;
             total_added += d.added as u64;
             total_removed += d.removed as u64;
         }
@@ -1698,7 +1701,8 @@ fn draw_file_change_group(
                         ui.set_min_width(ui.available_width());
                         bubble_frame(theme.bg_secondary).show(ui, |ui| {
                             ui.set_max_width(ui.available_width());
-                            // Header: the tools involved + the change-set size.
+                            // Header: the tools involved + the change-set size
+                            // (no size line when the run only read).
                             ui.horizontal(|ui| {
                                 ui.label(
                                     egui::RichText::new(header.as_str())
@@ -1707,22 +1711,25 @@ fn draw_file_change_group(
                                         .monospace()
                                         .strong(),
                                 );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "+{} −{}",
-                                                total_added, total_removed
-                                            ))
-                                            .color(theme.fg_dim)
-                                            .size(tk::FONT_XS)
-                                            .monospace(),
-                                        );
-                                    },
-                                );
+                                if any_diff {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "+{} −{}",
+                                                    total_added, total_removed
+                                                ))
+                                                .color(theme.fg_dim)
+                                                .size(tk::FONT_XS)
+                                                .monospace(),
+                                            );
+                                        },
+                                    );
+                                }
                             });
-                            // One clickable row per changed file.
+                            // One row per file op; rows with a diff are
+                            // clickable into the viewer, read rows are inert.
                             for (idx, card) in cards.iter().enumerate() {
                                 let (status_text, status_color) = match &card.status {
                                     ToolStatus::Ok => (lang.t("ai_status_ok"), theme.green),
@@ -1784,33 +1791,47 @@ fn draw_file_change_group(
                                     })
                                     .response
                                     .rect;
-                                let row = ui.interact(
-                                    row_rect,
-                                    ui.id().with(("file_change_row", idx)),
-                                    egui::Sense::click(),
-                                );
-                                if row.clicked() {
-                                    *diff_open = Some(file_change_group_state(cards, idx));
+                                // Rows without a diff (reads, listings) have
+                                // nothing to open — no click sense at all.
+                                if card.diff.is_some() {
+                                    let row = ui.interact(
+                                        row_rect,
+                                        ui.id().with(("file_change_row", idx)),
+                                        egui::Sense::click(),
+                                    );
+                                    if row.clicked() {
+                                        if let Some(state) = file_change_group_state(cards, idx) {
+                                            *diff_open = Some(state);
+                                        }
+                                    }
                                 }
                             }
                             // Footer: entry into the floating viewer for the
                             // whole change set (stats already shown per row).
-                            ui.horizontal(|ui| {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .add(crate::ui::widgets::text_button(
-                                                lang.t("ai_diff_open"),
-                                                theme.fg_dim,
-                                            ))
-                                            .clicked()
-                                        {
-                                            *diff_open = Some(file_change_group_state(cards, 0));
-                                        }
-                                    },
-                                );
-                            });
+                            // A run that only read has no change set — no
+                            // entry point at all.
+                            if any_diff {
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(crate::ui::widgets::text_button(
+                                                    lang.t("ai_diff_open"),
+                                                    theme.fg_dim,
+                                                ))
+                                                .clicked()
+                                            {
+                                                if let Some(state) =
+                                                    file_change_group_state(cards, 0)
+                                                {
+                                                    *diff_open = Some(state);
+                                                }
+                                            }
+                                        },
+                                    );
+                                });
+                            }
                         })
                     },
                 )
@@ -1822,23 +1843,30 @@ fn draw_file_change_group(
     group_resp.response.rect
 }
 
-/// The viewer state for a file-change run: every card's diff, with `selected`
-/// picking the file the viewer shows first. Historical (already decided)
-/// changes never link to an approval.
-fn file_change_group_state(cards: &[&ToolCard], selected: usize) -> DiffViewerState {
-    DiffViewerState {
-        files: cards
-            .iter()
-            .map(|c| DiffViewerFile {
+/// The viewer state for a file-operation run: every diff-carrying card's
+/// diff (reads and listings contribute nothing), with `selected` — an index
+/// into the RUN's cards — picking the file the viewer shows first. `None`
+/// when `selected` (or the whole run) has no diff, i.e. there is nothing to
+/// open. Historical (already decided) changes never link to an approval.
+fn file_change_group_state(cards: &[&ToolCard], selected: usize) -> Option<DiffViewerState> {
+    let mut files = Vec::new();
+    let mut selected_in_viewer = None;
+    for (i, c) in cards.iter().enumerate() {
+        if let Some(d) = &c.diff {
+            if i == selected {
+                selected_in_viewer = Some(files.len());
+            }
+            files.push(DiffViewerFile {
                 path: c.path.clone(),
-                diff: std::sync::Arc::new(
-                    c.diff.clone().expect("group membership requires a diff"),
-                ),
-            })
-            .collect(),
+                diff: std::sync::Arc::new(d.clone()),
+            });
+        }
+    }
+    selected_in_viewer.map(|selected| DiffViewerState {
+        files,
         selected,
         pending_call_id: None,
-    }
+    })
 }
 
 /// Render diff lines with +/− coloring; beyond `max_lines` a "… N more"
@@ -4600,10 +4628,10 @@ mod layout_tests {
         assert!(v.pending_call_id.is_none());
     }
 
-    /// Consecutive write cards share ONE bubble; a non-write tool between
-    /// writes splits the run into two bubbles.
+    /// Consecutive file operations — reads, listings and writes alike —
+    /// share ONE bubble; a non-file tool between them splits the run.
     #[test]
-    fn consecutive_writes_share_one_bubble_and_split_on_other_tools() {
+    fn file_ops_share_one_bubble_and_split_on_other_tools() {
         let diff = crate::agent::diff::diff_lines("a\n", "b\n");
         let write = |path: &str| {
             TranscriptEntry::Tool(ToolCard {
@@ -4618,6 +4646,20 @@ mod layout_tests {
             name: "read_file".into(),
             scope: Some(crate::agent::types::Scope::Local),
             path: "/tmp/x.txt".into(),
+            status: crate::agent::types::ToolStatus::Ok,
+            diff: None,
+        });
+        let listing = TranscriptEntry::Tool(ToolCard {
+            name: crate::agent::tools::TOOL_LIST_DIR.into(),
+            scope: Some(crate::agent::types::Scope::Local),
+            path: "/tmp".into(),
+            status: crate::agent::types::ToolStatus::Ok,
+            diff: None,
+        });
+        let session_tool = TranscriptEntry::Tool(ToolCard {
+            name: crate::agent::tools::TOOL_SWITCH_TAB.into(),
+            scope: None,
+            path: String::new(),
             status: crate::agent::types::ToolStatus::Ok,
             diff: None,
         });
@@ -4662,9 +4704,215 @@ mod layout_tests {
             "three consecutive writes must render as ONE bubble"
         );
         assert_eq!(
-            bubbles_of(vec![write("/a"), read, write("/c")]),
+            bubbles_of(vec![write("/a"), read, listing, write("/c")]),
+            1,
+            "reads and listings join the run — all file ops of the turn share ONE bubble"
+        );
+        assert_eq!(
+            bubbles_of(vec![write("/a"), session_tool, write("/c")]),
             3,
-            "a read card between writes must split the run"
+            "a non-file tool between file ops must split the run (group + card + group)"
+        );
+    }
+
+    /// In a mixed run only diff-carrying rows open the viewer: clicking a
+    /// read row does nothing, clicking a write row feeds the viewer with
+    /// ONLY the diff files (reads contribute no entry), preselecting the
+    /// clicked file among them.
+    #[test]
+    fn mixed_group_clicks_open_the_viewer_only_for_diff_rows() {
+        let mk_write = |path: &str| ToolCard {
+            name: "write_file".into(),
+            scope: Some(crate::agent::types::Scope::Local),
+            path: path.into(),
+            status: crate::agent::types::ToolStatus::Applied,
+            diff: Some(crate::agent::diff::diff_lines("a\n", "b\n")),
+        };
+        let mk_read = |path: &str| ToolCard {
+            name: "read_file".into(),
+            scope: Some(crate::agent::types::Scope::Local),
+            path: path.into(),
+            status: crate::agent::types::ToolStatus::Ok,
+            diff: None,
+        };
+        let cards = [
+            mk_read("/r/one.txt"),
+            mk_write("/w/two.rs"),
+            mk_read("/r/three.txt"),
+        ];
+
+        // Frame 1 sizes the panel content; rows are located from frame 2 via
+        // their green status chips (Ok/Applied both render green).
+        let theme = theme();
+        let ctx = egui::Context::default();
+        let _ = ctx.run(raw_input(), |ctx| {
+            egui::SidePanel::right("drawer")
+                .exact_width(460.0)
+                .show(ctx, |ui| {
+                    let mut none = None;
+                    let refs: Vec<&ToolCard> = cards.iter().collect();
+                    draw_file_change_group(
+                        ui,
+                        &theme,
+                        crate::ui::Language::English,
+                        &refs,
+                        &mut none,
+                    );
+                });
+        });
+        let out = ctx.run(raw_input(), |ctx| {
+            egui::SidePanel::right("drawer")
+                .exact_width(460.0)
+                .show(ctx, |ui| {
+                    let mut none = None;
+                    let refs: Vec<&ToolCard> = cards.iter().collect();
+                    draw_file_change_group(
+                        ui,
+                        &theme,
+                        crate::ui::Language::English,
+                        &refs,
+                        &mut none,
+                    );
+                });
+        });
+        let rows = colored_row_centers(&ctx, out.shapes, theme.green);
+        assert_eq!(
+            rows.len(),
+            3,
+            "read rows and write rows alike must paint one status chip"
+        );
+
+        // Click the FIRST row (a read) — no viewer may open.
+        let click_read = rows[0];
+        let mut out = None;
+        let mut pressed_input = raw_input();
+        pressed_input.events.push(egui::Event::PointerButton {
+            pos: click_read,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        });
+        let _ = ctx.run(pressed_input, |ctx| {
+            egui::SidePanel::right("drawer")
+                .exact_width(460.0)
+                .show(ctx, |ui| {
+                    let refs: Vec<&ToolCard> = cards.iter().collect();
+                    draw_file_change_group(
+                        ui,
+                        &theme,
+                        crate::ui::Language::English,
+                        &refs,
+                        &mut out,
+                    );
+                });
+        });
+        let mut released_input = raw_input();
+        released_input.events.push(egui::Event::PointerButton {
+            pos: click_read,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        });
+        let _ = ctx.run(released_input, |ctx| {
+            egui::SidePanel::right("drawer")
+                .exact_width(460.0)
+                .show(ctx, |ui| {
+                    let refs: Vec<&ToolCard> = cards.iter().collect();
+                    draw_file_change_group(
+                        ui,
+                        &theme,
+                        crate::ui::Language::English,
+                        &refs,
+                        &mut out,
+                    );
+                });
+        });
+        assert!(
+            out.is_none(),
+            "clicking a read row must not open the diff viewer"
+        );
+
+        // Click the SECOND row (the write) — the viewer opens with only the
+        // diff files, the clicked one preselected.
+        let click_write = rows[1];
+        let mut out = None;
+        let mut pressed_input = raw_input();
+        pressed_input.events.push(egui::Event::PointerButton {
+            pos: click_write,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        });
+        let _ = ctx.run(pressed_input, |ctx| {
+            egui::SidePanel::right("drawer")
+                .exact_width(460.0)
+                .show(ctx, |ui| {
+                    let refs: Vec<&ToolCard> = cards.iter().collect();
+                    draw_file_change_group(
+                        ui,
+                        &theme,
+                        crate::ui::Language::English,
+                        &refs,
+                        &mut out,
+                    );
+                });
+        });
+        let mut released_input = raw_input();
+        released_input.events.push(egui::Event::PointerButton {
+            pos: click_write,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        });
+        let _ = ctx.run(released_input, |ctx| {
+            egui::SidePanel::right("drawer")
+                .exact_width(460.0)
+                .show(ctx, |ui| {
+                    let refs: Vec<&ToolCard> = cards.iter().collect();
+                    draw_file_change_group(
+                        ui,
+                        &theme,
+                        crate::ui::Language::English,
+                        &refs,
+                        &mut out,
+                    );
+                });
+        });
+        let v = out.expect("clicking the write row must open the viewer");
+        assert_eq!(
+            v.files.len(),
+            1,
+            "reads contribute no entry — the viewer carries only the diff files"
+        );
+        assert_eq!(v.files[0].path, "/w/two.rs");
+        assert_eq!(v.selected, 0);
+    }
+
+    /// A reads-only run (no diff anywhere) has no viewer entry points: where
+    /// a write run's "Open full diff" footer sits, a click must be inert,
+    /// because reads contribute neither the footer nor clickable rows.
+    #[test]
+    fn reads_only_group_has_no_full_diff_entry() {
+        let mk_read = |path: &str| ToolCard {
+            name: "read_file".into(),
+            scope: Some(crate::agent::types::Scope::Local),
+            path: path.into(),
+            status: crate::agent::types::ToolStatus::Ok,
+            diff: None,
+        };
+        let mk_listing = |path: &str| ToolCard {
+            name: crate::agent::tools::TOOL_LIST_DIR.into(),
+            scope: Some(crate::agent::types::Scope::Local),
+            path: path.into(),
+            status: crate::agent::types::ToolStatus::Ok,
+            diff: None,
+        };
+        let out = click_group_at(vec![mk_read("/r/one.txt"), mk_listing("/tmp")], |r| {
+            egui::pos2(r.right() - 25.0, r.bottom() - 18.0)
+        });
+        assert!(
+            out.is_none(),
+            "no diff in the run → the footer position must not open the viewer"
         );
     }
 

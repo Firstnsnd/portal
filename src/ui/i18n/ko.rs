@@ -279,6 +279,7 @@ pub fn t(key: &str) -> &'static str {
         "zmodem_needs_lrzsz" => "원격에 lrzsz(sz/rz)가 필요합니다",
         "host_no_sftp" => "SFTP 없음",
         "check_for_updates" => "업데이트 확인",
+"open_release_page" => "GitHub에서 이 버전 보기",
         "check_for_updates_desc" => "시작 시 및 매일 Portal 새 버전을 확인합니다.",
         "update_download" => "다운로드",
         "update_dismiss" => "무시",

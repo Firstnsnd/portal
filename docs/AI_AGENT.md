@@ -74,13 +74,17 @@ structurally, per tool class:
   can be reviewed and decided in one place. **Auto-apply** (session-scoped,
   default OFF) skips *file-write* modals only; applied writes still leave a
   card in the transcript.
-- **Multi-file turns stay readable.** Consecutive file-write cards in one
-  turn share a single transcript bubble listing every changed file (scope,
-  path, per-file status and `+N −M`, combined totals in the header). The
+- **Multi-file turns stay readable.** Consecutive file operations in one
+  turn — reads, listings and writes alike — share a single transcript bubble
+  listing every file touched (scope, path, per-file status and `+N −M` for
+  writes, combined totals in the header; a read-only run carries no stats
+  and no diff-viewer entry points, and any non-file tool or text reply
+  splits the run). The
   full-diff viewer is a two-column takeover surface: the file list on the left
   (path + stats, current row highlighted, in the sidebar's slot and tone), the
   selected file's complete diff on the terminal-toned body — clicking a row
-  switches it. Diff text is selectable: dragging selects lines and the
+  switches it (write rows only; reads have no diff to show). Diff text is
+  selectable: dragging selects lines and the
   right-click menu offers send-to-AI (into the composer), copy selected, and
   copy whole diff (the complete diff, not just the rendered tail). From a
   pending approval,

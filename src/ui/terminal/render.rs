@@ -1748,8 +1748,11 @@ pub fn render_terminal_session(
             pending_2fa = ssh.auth_prompt.pending();
             match ssh.connection_state() {
                 SshConnectionState::Connecting | SshConnectionState::Authenticating => {
+                    // Cover the WHOLE pane (not just the grid rect — that is
+                    // inset by pad_x/pad_y_top and left visible strips along
+                    // every edge).
                     painter.rect_filled(
-                        rect,
+                        pane_rect,
                         0.0,
                         egui::Color32::from_rgba_premultiplied(
                             theme.bg_primary.r(),
@@ -1776,16 +1779,18 @@ pub fn render_terminal_session(
                         });
                         painter.galley(
                             egui::pos2(
-                                rect.center().x - galley.rect.width() / 2.0,
-                                rect.center().y - galley.rect.height() / 2.0 - 14.0,
+                                pane_rect.center().x - galley.rect.width() / 2.0,
+                                pane_rect.center().y - galley.rect.height() / 2.0 - 14.0,
                             ),
                             galley,
                             egui::Color32::TRANSPARENT,
                         );
 
                         let btn_size = egui::vec2(70.0, 28.0);
-                        let btn_pos =
-                            egui::pos2(rect.center().x - btn_size.x / 2.0, rect.center().y + 10.0);
+                        let btn_pos = egui::pos2(
+                            pane_rect.center().x - btn_size.x / 2.0,
+                            pane_rect.center().y + 10.0,
+                        );
                         let btn_rect = egui::Rect::from_min_size(btn_pos, btn_size);
                         let btn_resp = ui.allocate_rect(btn_rect, egui::Sense::click());
                         let btn_bg = if btn_resp.hovered() {
@@ -1822,8 +1827,10 @@ pub fn render_terminal_session(
                     }
                 }
                 SshConnectionState::Error(ref err) => {
+                    // Whole-pane backdrop, same as the connecting overlay —
+                    // the grid rect is inset and would leave edge strips.
                     painter.rect_filled(
-                        rect,
+                        pane_rect,
                         0.0,
                         egui::Color32::from_rgba_premultiplied(
                             theme.bg_primary.r(),

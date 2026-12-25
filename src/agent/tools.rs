@@ -31,6 +31,16 @@ pub const TOOL_NEW_TAB: &str = "new_tab";
 pub const TOOL_CONNECT_HOST: &str = "connect_host";
 pub const TOOL_SPLIT_PANE: &str = "split_pane";
 
+/// True for the four filesystem tools. The transcript groups a run of
+/// consecutive file operations into one bubble regardless of direction —
+/// reads and listings render alongside the writes they fed.
+pub fn is_file_tool(name: &str) -> bool {
+    matches!(
+        name,
+        TOOL_LIST_DIR | TOOL_READ_FILE | TOOL_WRITE_FILE | TOOL_EDIT_FILE
+    )
+}
+
 /// What kind of user approval a tool call needs before it executes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalNeed {

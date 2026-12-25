@@ -279,6 +279,7 @@ pub fn t(key: &str) -> &'static str {
         "zmodem_needs_lrzsz" => "Nécessite lrzsz (sz/rz) sur l'hôte distant",
         "host_no_sftp" => "Sans SFTP",
         "check_for_updates" => "Vérifier les mises à jour",
+"open_release_page" => "Voir cette version sur GitHub",
         "check_for_updates_desc" => "Vérifier les nouvelles versions de Portal au lancement et chaque jour.",
         "update_download" => "Télécharger",
         "update_dismiss" => "Ignorer",

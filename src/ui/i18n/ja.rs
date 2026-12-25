@@ -279,6 +279,7 @@ pub fn t(key: &str) -> &'static str {
         "zmodem_needs_lrzsz" => "リモートに lrzsz（sz/rz）が必要です",
         "host_no_sftp" => "SFTPなし",
         "check_for_updates" => "更新を確認",
+"open_release_page" => "GitHubでこのバージョンを見る",
         "check_for_updates_desc" => "起動時および毎日、Portal の新バージョンを確認します。",
         "update_download" => "ダウンロード",
         "update_dismiss" => "無視",

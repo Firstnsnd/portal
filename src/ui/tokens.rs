@@ -11,7 +11,10 @@ pub const SPACE_2XL: f32 = 32.0;
 // Component sizes
 pub const LIST_ROW_HEIGHT: f32 = 52.0;
 pub const DIALOG_WIDTH_SM: f32 = 300.0;
-pub const STATUS_BAR_HEIGHT: f32 = 24.0;
+/// Height of every bottom bar — the window status bar, the SFTP panels'
+/// footers, and the nav sidebar's settings row (they share one token so the
+/// window's bottom edge stays one continuous line).
+pub const STATUS_BAR_HEIGHT: f32 = 28.0;
 
 // Border radius
 pub const RADIUS_SM: f32 = 4.0;

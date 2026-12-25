@@ -299,6 +299,7 @@ pub fn t(key: &str) -> &'static str {
         "zmodem_needs_lrzsz" => "Requires lrzsz (sz/rz) on the remote host",
         "host_no_sftp" => "No SFTP",
         "check_for_updates" => "Check for updates",
+"open_release_page" => "View this version on GitHub",
         "check_for_updates_desc" => "Check for new Portal versions at launch and daily.",
         "update_download" => "Download",
         "update_dismiss" => "Dismiss",

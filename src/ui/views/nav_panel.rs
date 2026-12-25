@@ -113,16 +113,21 @@ pub fn show_nav_panel(
                     available_size,
                     egui::Layout::bottom_up(egui::Align::LEFT),
                     |ui| {
-                        // Settings row: icon+label on left, version on right
+                        // Settings row: icon+label on left, version on right.
+                        // Row height matches the content area's status bar
+                        // ([crate::ui::tokens::STATUS_BAR_HEIGHT]) so the
+                        // window's bottom edge reads as one continuous line
+                        // across sidebar and content.
+                        let footer_h = crate::ui::tokens::STATUS_BAR_HEIGHT;
                         let (rect, response) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), 36.0),
+                            egui::vec2(ui.available_width(), footer_h),
                             egui::Sense::click(),
                         );
                         let is_active = current_view == AppView::Settings;
 
                         if is_active {
                             ui.painter().rect_filled(
-                                egui::Rect::from_min_size(rect.min, egui::vec2(4.0, 36.0)),
+                                egui::Rect::from_min_size(rect.min, egui::vec2(4.0, footer_h)),
                                 0.0,
                                 theme.accent,
                             );
@@ -131,7 +136,7 @@ pub fn show_nav_panel(
                             ui.painter().rect_filled(
                                 egui::Rect::from_min_size(
                                     rect.min,
-                                    egui::vec2(ui.available_width(), 36.0),
+                                    egui::vec2(ui.available_width(), footer_h),
                                 ),
                                 0.0,
                                 theme.hover_bg,
@@ -164,17 +169,67 @@ pub fn show_nav_panel(
                             label_color,
                         );
 
-                        // Version on the right
-                        ui.painter().text(
-                            egui::pos2(rect.max.x - 10.0, rect.center().y),
-                            egui::Align2::RIGHT_CENTER,
-                            format!("v{}", env!("CARGO_PKG_VERSION")),
-                            egui::FontId::proportional(10.0),
-                            theme.fg_dim,
+                        // Version on the right — its own click target: opens
+                        // the GitHub release page for the running version.
+                        // The row is ONE widget, so the click is routed by
+                        // hit-testing the pointer position against the
+                        // version sub-rect (the same pattern as the tab
+                        // bar's close button) rather than overlapping
+                        // widgets.
+                        let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+                        let version_w = ui
+                            .fonts(|f| {
+                                f.layout_no_wrap(
+                                    version.clone(),
+                                    egui::FontId::proportional(10.0),
+                                    theme.fg_dim,
+                                )
+                            })
+                            .rect
+                            .width();
+                        let version_text_x = rect.max.x - 10.0;
+                        let version_rect = egui::Rect::from_min_max(
+                            egui::pos2(version_text_x - version_w - 4.0, rect.min.y),
+                            egui::pos2(version_text_x + 4.0, rect.max.y),
                         );
+                        let over_version = ui
+                            .input(|i| i.pointer.hover_pos())
+                            .is_some_and(|p| version_rect.contains(p));
+                        if over_version {
+                            ui.painter().rect_filled(version_rect, 0.0, theme.hover_bg);
+                        }
+                        ui.painter().text(
+                            egui::pos2(version_text_x, rect.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            version,
+                            egui::FontId::proportional(10.0),
+                            if over_version {
+                                theme.fg_primary
+                            } else {
+                                theme.fg_dim
+                            },
+                        );
+                        if over_version {
+                            ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                            egui::containers::popup::show_tooltip_at_pointer(
+                                ui.ctx(),
+                                ui.layer_id(),
+                                egui::Id::new("nav_release_tooltip"),
+                                |ui| {
+                                    ui.label(language.t("open_release_page"));
+                                },
+                            );
+                        }
 
                         if response.clicked() {
-                            clicked_view = Some(AppView::Settings);
+                            let on_version = ui
+                                .input(|i| i.pointer.interact_pos())
+                                .is_some_and(|p| version_rect.contains(p));
+                            if on_version {
+                                let _ = crate::opener::open_url(&release_download_url());
+                            } else {
+                                clicked_view = Some(AppView::Settings);
+                            }
                         }
                     },
                 );
@@ -182,6 +237,15 @@ pub fn show_nav_panel(
         });
 
     clicked_view
+}
+
+/// URL of the GitHub release page (with the download assets) for the
+/// running version — the target of the sidebar footer's version click.
+pub fn release_download_url() -> String {
+    format!(
+        "https://github.com/Firstnsnd/portal/releases/tag/v{}",
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 /// Navigation button for the left panel.
@@ -242,4 +306,23 @@ fn nav_button(
     );
 
     response.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_download_url_points_at_the_running_version_tag() {
+        let url = release_download_url();
+        assert_eq!(
+            url,
+            format!(
+                "https://github.com/Firstnsnd/portal/releases/tag/v{}",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        assert!(url.contains(env!("CARGO_PKG_VERSION")));
+        assert!(url.starts_with("https://github.com/Firstnsnd/portal/releases/"));
+    }
 }

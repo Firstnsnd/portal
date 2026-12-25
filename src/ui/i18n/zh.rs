@@ -299,6 +299,7 @@ pub fn t(key: &str) -> &'static str {
         "zmodem_needs_lrzsz" => "需要远端安装 lrzsz（sz/rz）",
         "host_no_sftp" => "无 SFTP",
         "check_for_updates" => "检查更新",
+"open_release_page" => "在 GitHub 查看此版本",
         "check_for_updates_desc" => "在启动时及每天检查 Portal 是否有新版本。",
         "update_download" => "下载",
         "update_dismiss" => "忽略",
