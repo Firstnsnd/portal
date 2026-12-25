@@ -63,8 +63,21 @@ impl super::OwnerAuth for LocalAuthentication {
             // Blocks must be Fn, so the FnOnce reply rides in a RefCell<Option>
             // and is taken on the (single) invocation.
             let reply_cell = std::cell::RefCell::new(Some(reply));
+
+            // The context must stay alive for the whole evaluation — Apple's
+            // contract for evaluatePolicy is "keep a strong reference to the
+            // context until the reply block executes" (releasing it early
+            // makes the sheet occasionally fail to appear, with the reply
+            // firing an availability error). Hand the block its own retained
+            // reference; it releases the context when the reply fires.
+            let ctx_for_reply = ctx;
+            let (): () = msg_send![ctx, retain];
             let blk =
                 block::ConcreteBlock::new(move |success: libc::c_schar, _error: *mut Object| {
+                    // msg_send! carries its own unsafe semantics; the block
+                    // body compiles outside the outer unsafe block, so no
+                    // extra `unsafe` wrapper is needed here.
+                    let (): () = msg_send![ctx_for_reply, release];
                     if let Some(reply) = reply_cell.borrow_mut().take() {
                         reply(success != 0);
                     }
@@ -84,7 +97,6 @@ impl super::OwnerAuth for LocalAuthentication {
                 reply: &*blk
             ];
 
-            let _: () = msg_send![ctx, release];
             let _: () = msg_send![ns_reason, release];
             Ok(())
         }
@@ -92,13 +104,18 @@ impl super::OwnerAuth for LocalAuthentication {
 }
 
 /// `NSString` from UTF-8, caller-owned (released by the constructor above).
+/// Built through a `CString` so the bytes are properly NUL-terminated: a
+/// Rust `&str` is not, and `initWithUTF8String:` reads until NUL — reading
+/// past the string into heap garbage sometimes yields invalid UTF-8, which
+/// makes it return nil. That surfaced as the occasional "system
+/// verification is unavailable" with no sheet at all (allocator-state
+/// dependent, which is why connect could work while edit failed).
 unsafe fn nsstring(s: &str) -> Result<*mut Object, String> {
+    let c = std::ffi::CString::new(s)
+        .map_err(|_| "verification reason contains an interior NUL".to_string())?;
     let cls = Class::get("NSString").ok_or("NSString class not found")?;
     let alloc: *mut Object = msg_send![cls, alloc];
-    let obj: *mut Object = msg_send![
-        alloc,
-        initWithUTF8String: s.as_ptr() as *const libc::c_char
-    ];
+    let obj: *mut Object = msg_send![alloc, initWithUTF8String: c.as_ptr()];
     if obj.is_null() {
         Err("initWithUTF8String returned nil".to_string())
     } else {
