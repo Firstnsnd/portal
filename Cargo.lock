@@ -4128,7 +4128,7 @@ dependencies = [
 
 [[package]]
 name = "portal"
-version = "0.19.11"
+version = "0.19.12"
 dependencies = [
  "arboard",
  "block",
