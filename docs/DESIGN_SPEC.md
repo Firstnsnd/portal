@@ -147,29 +147,61 @@ RADIUS_SURFACE = 8.0; // rounded-lg：一切表面——对话框、菜单、toa
 
 ### 3.8 图标规范（Lucide + epaint 矢量）
 
-图标库为 [Lucide](https://lucide.dev)（**lucide-static 0.544.0 pinned**，ISC License 生成物头部有署名）。SVG 在生成期扁平化为折线（`make icons` → `scripts/gen_lucide_icons.py` → `src/ui/icons/lucide_data.rs`，**禁止手改**），运行时 `src/ui/icons/` 是纯解释器：24 单位空间等比缩放 + `PathShape` 描边 + 预计算关节圆点补圆头 cap/join。**零新依赖**——不用图标字体（epaint Stroke 无法变线宽）、不用纹理缓存（主题/hover 换色会击穿缓存）。
+> 本章合并了原《SSH 工具图标选型与使用规范》的全部内容（该文件已退役）。
 
-`IconStyle` 档位（规范 §2 的常量化；线宽为 24 空间值，渲染按 `size/24` 缩放——与 Lucide web 语义一致）：
+#### 3.8.1 总体选型策略
 
-| 档位 | size·stroke | 用途 |
+- **主 UI 图标全部 Lucide**（目标占比 85%～90%，不为"100% 纯血"硬凑不贴切的图标）：终端、分屏、SFTP 基础操作、隧道/安全、设置与导航。已落地：47 图标一枚举（`src/ui/icons/mod.rs` 的 `Icon`），全部来自 Lucide。
+- **状态指示与主操作用小圆点色标 + 实心底衬拉开层级**，避免高密度深色界面被细线图标铺满导致视觉疲劳。已落地：`icons::status_dot`（§4 终端状态点、editor 未保存点、history 成功/失败点、hosts REC、转发状态点）。
+- **系统 / 发行版 Logo**（Simple Icons / Devicon 单色 SVG，主机树区分 Ubuntu/CentOS/Windows/Docker 等）：**未实施，另立项**——需 HostEntry 持久化 OS 字段 + 探针管线；当前不引入。
+- **系统托盘 / App 主图标**：单独设计，不拿 Lucide 线框充当。托盘当前不存在，**另立项**；App 图标已有 `scripts/gen-icon.py` 体系。
+- **极少数终端专属符号**（如"广播到所有标签页"）：Lucide 表意不够直白时自绘同规范 SVG（24×24 网格、圆角端点）。当前 `Radio` 已覆盖广播；无自绘需求。
+
+#### 3.8.2 视觉参数档位（IconStyle）
+
+深色主题 + 信息密度高的 SSH 界面下固定参数，保证整套图标不发虚、不凌乱。线宽为 24 空间值，渲染按 `size/24` 缩放——与 Lucide web 语义一致（"16px、stroke 1.75" ≈ 1.17 屏幕 px）：
+
+| 档位 | size·stroke | 用途（原规范"使用位置"） |
 |---|---|---|
-| NAV / TOOLBAR | 16·1.75 | 导航、SFTP 工具条 |
-| ROW | 14·1.75 | 列表行、SFTP 文件行 |
+| NAV / TOOLBAR | 16·1.75 | 侧边栏/顶部工具栏——保持克制，不抢终端文字焦点 |
+| ROW | 14·1.75 | 列表行、SFTP 文件行（原 14~15px 档） |
 | INLINE | 12·2 | chip、徽章、角色标 |
 | TAB | 14·2 | tab 关闭/工具/新建、toast/搜索条关闭 |
-| DIALOG / DIALOG_LG | 20·1.5 / 24·1.5 | 对话框标题 |
-| EMPTY | 32·1.5 | 空状态 |
-| PRIMARY | 16·2 | 图标+文字主按钮（`icon_text_button`） |
+| DIALOG / DIALOG_LG | 20·1.5 / 24·1.5 | 弹窗标题（大尺寸减细描边防笨重） |
+| EMPTY | 32·1.5 | 空状态提示 |
+| PRIMARY | 16·2 | 新建会话/主按钮（搭配色块突出主操作，`icon_text_button`） |
 
-强制规则：
+原规范"文件夹半透明主题色 fill 便于扫视"落地为 `icons::paint_folder_wash`——目录行 Folder 图标背后的 accent 派生圆角 wash（§2.1 允许的派生色），不做填充几何。
 
-- **站点禁止覆写 size/stroke**——嫌细改 `IconStyle` 档位一行（中央包装层的意义）；rect 像素对齐防糊。
+#### 3.8.3 实现架构
+
+图标库为 [Lucide](https://lucide.dev)（**lucide-static 0.544.0 pinned**——上游有改名史，必须钉版本；ISC License，生成物头部有署名）。SVG 在生成期扁平化为折线（`make icons` → `scripts/gen_lucide_icons.py` → `src/ui/icons/lucide_data.rs`，**禁止手改**），运行时 `src/ui/icons/` 是纯解释器：24 单位空间等比缩放 + `PathShape` 描边 + 预计算关节圆点补圆头 cap/join（epaint `Stroke` 无 cap/join 字段，butt cap + miter join 用圆盘模拟）。**零新依赖**——不用图标字体（epaint Stroke 无法变线宽）、不用纹理缓存（主题/hover 换色会击穿缓存）。**按需打包**天然成立：二进制里只有 `Icon` 枚举列出的图标；新增一枚 = vendored SVG + 枚举变体 + `make icons`。
+
+#### 3.8.4 核心模块映射
+
+原规范模块映射的落地版（与 `Icon` 枚举分组一一对应）：
+
+| 模块 | 落地图标 |
+|---|---|
+| 连接与会话 | `Server`（SSH 导航）、`Terminal`（终端导航）、`HardDrive`（本地机器行，区别于 nav Terminal 语义）、`Unplug`（断开连接） |
+| 标签与分屏 | `Plus`、`X`、`Ellipsis`、`Radio`（广播）、`ArrowLeft`（SFTP 后退） |
+| SFTP 与文件 | `entry_icon` 分类：`Folder`/`FolderOpen`/`FolderPlus`/`FolderTree`、`File`/`FileText`/`FileCode`/`FileArchive`/`FileKey`/`FilePlus`、`Link2`（符号链接）、`Upload`、`ArrowDownUp`（换侧）、`Eye`/`EyeOff`、`RefreshCw`、`Pencil` |
+| 隧道与安全 | `KeyRound`（keychain）、`Lock`（保护主机）、`Waypoints`（转发链徽章） |
+| 快捷操作 | `Zap`（snippets）、`Play`（replay）、`History`（历史）、`Settings` |
+| AI | `Sparkles`（角色标/空状态/orb）、`Info`/`TriangleAlert`/`CircleX`（toast 级别） |
+
+原规范点名的 `network`/`globe`/`plug`/`cable`/`columns-2`/`rows-2`/`pin`/`shield`/`route`/`send`/`star`/`download` 未入选（YAGNI：无调用点）；需要时走同一管线新增。
+
+#### 3.8.5 强制规则（工程避坑）
+
+- **统一封装一层**：站点禁止覆写 size/stroke——嫌细改 `IconStyle` 档位一行（中央包装层的意义）；rect 像素对齐防糊。
 - **图标颜色一律不透明 `ThemeColors` 色，禁止 `*_alpha` 画图标**——cap/join 圆盘与描边象限重叠，半透明色会显 alpha 缝。
-- **状态指示保持圆点**（`icons::status_dot`）：tab 连接状态、editor 未保存点、history 成功/失败点、hosts REC、转发状态点。
-- **文件行图标**走 `icons::entry_icon(name, is_dir, is_symlink)`（目录→Folder + `paint_folder_wash` accent wash，符号链接→Link2，代码/压缩/密钥/文本按扩展名），禁止按站点手写字形映射。
+- **状态指示保持圆点**（`icons::status_dot`），不做线性图标。
+- **文件行图标**走 `icons::entry_icon(name, is_dir, is_symlink)`，禁止按站点手写字形映射。
 - **文本宽度预算参与者不换图标**：SFTP 面包屑 `…`、toast 内联文本、crosshair 合并串 `↓x ↑y`。
 - **白名单字形**：replay 选择模式的 ✓ 是复选框不是图标；`⌘`/`⇧` 等快捷键记法与 i18n 内容（`↑`/`→`）是文本；AI markdown LaTeX 不动。
-- 可点图标用 `widgets::icon_button`（分配 ≥16px 点击目标 + hover wash）；图标+文字用 `widgets::icon_text_button`。
+- **可点图标**用 `widgets::icon_button`（分配 ≥16px 点击目标 + hover wash）；图标+文字用 `widgets::icon_text_button`。
+- **托盘/App 图标**不在本章范围（见 3.8.1）。
 
 ---
 

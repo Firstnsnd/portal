@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generate src/ui/icons/lucide_data.rs from vendored Lucide SVGs.
 
-Lucide (https://lucide.dev) is Portal's primary icon library per
-docs/SSH 工具图标选型与使用规范.md. The pinned lucide-static SVGs are
+Lucide (https://lucide.dev) is Portal's primary icon library per the
+icon chapter of docs/DESIGN_SPEC.md. The pinned lucide-static SVGs are
 vendored under assets/icons/lucide/ so regeneration is offline and the
 diff is reviewable. This script parses each SVG with the stdlib only,
 flattens every element to a polyline in the 24-unit viewBox space,

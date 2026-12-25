@@ -1,6 +1,6 @@
 //! # Lucide icon system
 //!
-//! Portal's UI icon library per `docs/SSH 工具图标选型与使用规范.md`:
+//! Portal's UI icon library per the icon chapter of `docs/DESIGN_SPEC.md`:
 //! [Lucide](https://lucide.dev) line icons rendered as epaint vector shapes.
 //! The pinned lucide-static SVGs are flattened to polylines at generation
 //! time (`make icons` → [`lucide_data`]); this module is a dumb interpreter —
