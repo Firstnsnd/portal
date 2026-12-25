@@ -389,12 +389,15 @@ impl PortalApp {
                 .frame({
                     let mut frame = crate::ui::views::tab_view::tab_bar_frame(&self.theme);
                     // Detached windows keep their tighter tab bar.
-                    if is_detached {
-                        frame.inner_margin.bottom = 4.0;
-                        frame.inner_margin.top = 4.0;
-                    }
+                    let shell_margin = if is_detached { 4.0 } else { 8.0 };
+                    frame.inner_margin.bottom = shell_margin;
+                    frame.inner_margin.top = if is_detached { 4.0 } else { 8.0 };
                     frame
                 })
+                // egui's default separator hairline would cut straight across
+                // the active tab's flare at the panel's bottom edge — the one
+                // seam that has to fuse with the terminal content.
+                .show_separator_line(false)
                 .show(ctx, |ui| {
                     let mut showmore_menu_id =
                         ctx.data_mut(|d| *d.get_temp_mut_or_default::<bool>(more_menu_id));
@@ -410,6 +413,12 @@ impl PortalApp {
                         &self.language,
                         &mut showmore_menu_id,
                         window_idx,
+                        // The active tab's bridge runs down to the panel's
+                        // bottom edge — exactly where the content strip
+                        // begins. The tab bar measures its own content rect
+                        // and adds this margin, so detached windows (4px)
+                        // stay correct without a second code path.
+                        if is_detached { 4.0 } else { 8.0 },
                     );
 
                     ctx.data_mut(|d| d.insert_temp(more_menu_id, showmore_menu_id));
