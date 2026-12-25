@@ -635,86 +635,63 @@ pub fn render_add_host_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &
 
     egui::SidePanel::right("add_host_drawer")
         .default_width(widgets::DRAWER_WIDTH)
-        .frame(widgets::flat_drawer_frame(cx.theme.bg_secondary))
+        .frame(widgets::flat_drawer_frame(cx.theme.bg_elevated))
         .show(ctx, |ui| {
             widgets::drawer_seam(ui, cx.theme);
             // Header
-            egui::Frame::none()
-                .inner_margin(egui::Margin::symmetric(widgets::FORM_LEFT_MARGIN, 16.0))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(drawer_title)
-                                .size(widgets::FONT_SIZE_TITLE)
-                                .strong()
-                                .color(cx.theme.fg_primary),
-                        );
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            // Close button
-                            if widgets::icon_button(
-                                ui,
-                                cx.theme,
-                                Icon::X,
-                                IconStyle::DIALOG,
-                                cx.theme.fg_dim,
-                                Some(cx.theme.fg_primary),
-                            )
-                            .clicked()
-                            {
-                                window.add_host_dialog.reset();
-                            }
-                            // Delete button (edit mode only)
-                            if window.add_host_dialog.edit_index.is_some()
-                                && widgets::icon_button(
-                                    ui,
-                                    cx.theme,
-                                    Icon::Trash2,
-                                    IconStyle::INLINE,
-                                    cx.theme.fg_dim,
-                                    Some(cx.theme.red),
+            if widgets::drawer_header(
+                ui,
+                cx.theme,
+                "add_host_drawer_header",
+                drawer_title,
+                |ui, theme| {
+                    // Delete button (edit mode only)
+                    if window.add_host_dialog.edit_index.is_some()
+                        && widgets::icon_button(
+                            ui,
+                            theme,
+                            Icon::Trash2,
+                            IconStyle::INLINE,
+                            theme.fg_dim,
+                            Some(theme.red),
+                        )
+                        .on_hover_text(cx.language.t("delete"))
+                        .clicked()
+                    {
+                        window.confirm_delete_host = window.add_host_dialog.edit_index;
+                        window.add_host_dialog.open = false;
+                    }
+                    // Duplicate button (edit mode only): switch the drawer into
+                    // add mode prefilled with this host's values, so only
+                    // user/credential need changing. A protected host routes
+                    // through the app layer's owner gate (the drawer has no
+                    // ViewActions channel — it stashes a request instead).
+                    if let Some(idx) = window.add_host_dialog.edit_index {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(cx.language.t("duplicate")).size(FONT_BASE),
                                 )
-                                .on_hover_text(cx.language.t("delete"))
-                                .clicked()
-                            {
-                                window.confirm_delete_host = window.add_host_dialog.edit_index;
-                                window.add_host_dialog.open = false;
-                            }
-                            // Duplicate button (edit mode only): switch the
-                            // drawer into add mode prefilled with this host's
-                            // values, so only user/credential need changing.
-                            // A protected host routes through the app layer's
-                            // owner gate (the drawer has no ViewActions
-                            // channel — it stashes a request instead).
-                            if let Some(idx) = window.add_host_dialog.edit_index {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new(cx.language.t("duplicate"))
-                                                .size(FONT_BASE),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .on_hover_text(cx.language.t("duplicate"))
-                                    .clicked()
-                                {
-                                    if let Some(host) = cx.hosts.get(idx) {
-                                        if host.protected {
-                                            window.add_host_dialog.duplicate_gate_request =
-                                                Some(idx);
-                                        } else if let Some(host) = cx.hosts.get(idx).cloned() {
-                                            window.add_host_dialog.open_duplicate(
-                                                &host,
-                                                cx.language.t("duplicate_suffix"),
-                                            );
-                                        }
-                                    }
+                                .frame(false),
+                            )
+                            .on_hover_text(cx.language.t("duplicate"))
+                            .clicked()
+                        {
+                            if let Some(host) = cx.hosts.get(idx) {
+                                if host.protected {
+                                    window.add_host_dialog.duplicate_gate_request = Some(idx);
+                                } else if let Some(host) = cx.hosts.get(idx).cloned() {
+                                    window
+                                        .add_host_dialog
+                                        .open_duplicate(&host, cx.language.t("duplicate_suffix"));
                                 }
                             }
-                        });
-                    });
-                });
+                        }
+                    }
+                },
+            ) {
+                window.add_host_dialog.reset();
+            }
 
             widgets::form_separator(ui);
 

@@ -112,6 +112,8 @@ RADIUS_SURFACE = 8.0; // rounded-lg：一切表面——对话框、菜单、toa
 |----------|------------------------------|------------------------------------|
 | 状态栏高     | 28.0                         | `STATUS_BAR_HEIGHT`                |
 | Drawer 宽 | 380.0                        | `widgets::DRAWER_WIDTH`（唯一来源）      |
+| Drawer 头部高 | 56.0                         | `widgets::DRAWER_HEADER_H`（`drawer_header` 内置） |
+| Drawer 标题字号 | 16.0 strong                  | `widgets::DRAWER_TITLE_SIZE`         |
 | Drawer 底部按钮区高 | `DRAWER_FOOTER_H`（ScrollArea 必须预留） | `widgets`                    |
 | 列表行高     | 52.0                         | `LIST_ROW_HEIGHT`                  |
 | 输入框高     | 20.0                         | `INPUT_HEIGHT`                     |
@@ -122,7 +124,9 @@ RADIUS_SURFACE = 8.0; // rounded-lg：一切表面——对话框、菜单、toa
 ### 3.5 阴影与表面分界
 
 - 对话框/右键菜单/下拉共用 `widgets::DIALOG_SHADOW = offset(0,4) blur 12 spread 0 black@40`（`dialog_frame`、SFTP 右键菜单 Frame）。shadcn 式轻阴影，比旧的重投影收敛一档。
-- **侧栏抽屉/面板完全无阴影**：`widgets::flat_drawer_frame(fill)`（直角、零边距、无边框）+ `widgets::drawer_seam(ui, theme)`（`ui.max_rect()` 左缘 1px `theme.border` 分界线）。适用：AI 抽屉、添加主机、snippet、keychain、metrics 工具抽屉。
+- **侧栏抽屉/面板完全无阴影**：`widgets::flat_drawer_frame(fill)`（直角、零边距、无边框）+ `widgets::drawer_seam(ui, theme)`（`ui.max_rect()` 左缘 1px `theme.border` 分界线）。适用：AI 抽屉、添加主机、snippet、keychain、metrics 工具抽屉。填充一律 `theme.bg_elevated`。
+- **抽屉头部统一走 `widgets::drawer_header`**（56px 带、标题 16pt strong、右侧 X 关闭 + 可选 trailing 图标）。唯一例外是 AI 抽屉的自定义头部（承载模型选择器等功能控件）。
+- **抽屉宽度**：表单/工具抽屉固定 `DRAWER_WIDTH`；AI 抽屉默认 `DRAWER_WIDTH` 且**用户可拖拽调宽**（280 至 screen−MIN_TERMINAL_PX），保底终端可见。
 - SFTP 双栏分割线为 1px `theme.divider`（非阴影）。
 - toast 阴影不变。
 

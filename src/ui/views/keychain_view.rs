@@ -364,58 +364,43 @@ pub fn render_credential_drawer(
     let is_editing = window.credential_dialog.edit_id.is_some();
 
     egui::SidePanel::right("credential_drawer")
-        .default_width(400.0)
+        .default_width(widgets::DRAWER_WIDTH)
         .frame(widgets::flat_drawer_frame(cx.theme.bg_elevated))
         .show(ctx, |ui| {
             widgets::drawer_seam(ui, cx.theme);
             // Header
-            egui::TopBottomPanel::top("credential_drawer_header")
-                .exact_height(56.0)
-                .frame(egui::Frame {
-                    fill: cx.theme.bg_elevated,
-                    inner_margin: egui::Margin { left: 24.0, right: 16.0, top: 16.0, bottom: 16.0 },
-                    ..Default::default()
-                })
-                .show_inside(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(
-                            if is_editing { cx.language.t("edit_credential") } else { cx.language.t("new_credential") }
-                        ).size(16.0).strong().color(cx.theme.fg_primary));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            // Close button
-                            if widgets::icon_button(
-                                ui,
-                                cx.theme,
-                                Icon::X,
-                                IconStyle::DIALOG,
-                                cx.theme.fg_dim,
-                                Some(cx.theme.fg_primary),
-                            )
-                            .clicked()
-                            {
-                                window.credential_dialog.open = false;
-                                window.credential_dialog.edit_id = None;
-                            }
-                            // Delete button (edit mode only)
-                            if is_editing
-                                && widgets::icon_button(
-                                    ui,
-                                    cx.theme,
-                                    Icon::Trash2,
-                                    IconStyle::INLINE,
-                                    cx.theme.fg_dim,
-                                    Some(cx.theme.red),
-                                )
-                                .on_hover_text(cx.language.t("delete"))
-                                .clicked()
-                            {
-                                    window.credential_dialog.confirm_delete = window.credential_dialog.edit_id.clone();
-                                    window.credential_dialog.open = false;
-                                }
-                        });
-                    });
-                });
+            if widgets::drawer_header(
+                ui,
+                cx.theme,
+                "credential_drawer_header",
+                if is_editing {
+                    cx.language.t("edit_credential")
+                } else {
+                    cx.language.t("new_credential")
+                },
+                |ui, theme| {
+                    // Delete button (edit mode only)
+                    if is_editing
+                        && widgets::icon_button(
+                            ui,
+                            theme,
+                            Icon::Trash2,
+                            IconStyle::INLINE,
+                            theme.fg_dim,
+                            Some(theme.red),
+                        )
+                        .on_hover_text(cx.language.t("delete"))
+                        .clicked()
+                    {
+                        window.credential_dialog.confirm_delete =
+                            window.credential_dialog.edit_id.clone();
+                        window.credential_dialog.open = false;
+                    }
+                },
+            ) {
+                window.credential_dialog.open = false;
+                window.credential_dialog.edit_id = None;
+            }
 
             // Divider
             ui.add_space(16.0);

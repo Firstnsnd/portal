@@ -84,47 +84,24 @@ pub fn render_tools_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut
     let theme = cx.theme;
     let language = cx.language;
     egui::SidePanel::right("tools_drawer")
-        .default_width(300.0)
-        .resizable(false)
+        .default_width(crate::ui::widgets::DRAWER_WIDTH)
         .frame(crate::ui::widgets::flat_drawer_frame(theme.bg_elevated))
         .show(ctx, |ui| {
             crate::ui::widgets::drawer_seam(ui, theme);
             let active = window.active_tab;
 
             // Header: title + close
-            egui::Frame::none()
-                .inner_margin(egui::Margin {
-                    left: 14.0,
-                    right: 8.0,
-                    top: 12.0,
-                    bottom: 8.0,
-                })
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(language.t("tools"))
-                                .color(theme.fg_primary)
-                                .size(13.0)
-                                .strong(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::icon_button(
-                                ui,
-                                theme,
-                                Icon::X,
-                                IconStyle::TAB,
-                                theme.fg_dim,
-                                Some(theme.fg_primary),
-                            )
-                            .clicked()
-                            {
-                                if let Some(t) = window.tabs.get_mut(active) {
-                                    t.tools_drawer_open = false;
-                                }
-                            }
-                        });
-                    });
-                });
+            if widgets::drawer_header(
+                ui,
+                theme,
+                "tools_drawer_header",
+                language.t("tools"),
+                |_ui, _theme| {},
+            ) {
+                if let Some(t) = window.tabs.get_mut(active) {
+                    t.tools_drawer_open = false;
+                }
+            }
 
             egui::Frame::none()
                 .inner_margin(egui::Margin::symmetric(14.0, 4.0))

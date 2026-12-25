@@ -9,6 +9,12 @@ use eframe::egui;
 /// Drawer width (all drawers should use this)
 pub const DRAWER_WIDTH: f32 = 380.0;
 
+/// Fixed height of the drawer header band (see [`drawer_header`]).
+pub const DRAWER_HEADER_H: f32 = 56.0;
+
+/// Title font size inside the drawer header band.
+pub const DRAWER_TITLE_SIZE: f32 = 16.0;
+
 /// Form label width (fixed, for alignment)
 ///
 /// Font sizes
@@ -176,6 +182,63 @@ pub fn drawer_seam(ui: &mut egui::Ui, theme: &ThemeColors) {
     let max = ui.max_rect();
     let rect = egui::Rect::from_min_size(max.left_top(), egui::vec2(1.0, max.height()));
     ui.painter().rect_filled(rect, 0.0, theme.border);
+}
+
+/// Drawer header band: 56px fixed, title left, action icons right. Every
+/// SidePanel drawer renders its header through this so widths, paddings and
+/// title size can't drift between views (the one bespoke header is the AI
+/// drawer's, whose header carries functional controls).
+///
+/// `panel_id` must be unique per drawer (a literal). `trailing` paints extra
+/// icons (delete, …) to the LEFT of the close button. Returns true when the
+/// close (X) button was clicked.
+pub fn drawer_header(
+    ui: &mut egui::Ui,
+    theme: &ThemeColors,
+    panel_id: &'static str,
+    title: &str,
+    trailing: impl FnOnce(&mut egui::Ui, &ThemeColors),
+) -> bool {
+    let mut close_clicked = false;
+    egui::TopBottomPanel::top(panel_id)
+        .exact_height(DRAWER_HEADER_H)
+        .frame(egui::Frame {
+            fill: theme.bg_elevated,
+            inner_margin: egui::Margin {
+                left: 24.0,
+                right: 16.0,
+                top: 16.0,
+                bottom: 16.0,
+            },
+            ..Default::default()
+        })
+        .show_inside(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(title)
+                        .size(DRAWER_TITLE_SIZE)
+                        .strong()
+                        .color(theme.fg_primary),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if icon_button(
+                        ui,
+                        theme,
+                        Icon::X,
+                        IconStyle::DIALOG,
+                        theme.fg_dim,
+                        Some(theme.fg_primary),
+                    )
+                    .clicked()
+                    {
+                        close_clicked = true;
+                    }
+                    trailing(ui, theme);
+                });
+            });
+        });
+    close_clicked
 }
 
 /// Flat hover treatment for list rows: a plain `hover_bg` wash, nothing else.

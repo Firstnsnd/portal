@@ -311,16 +311,16 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
     let agent_handle = handle.lock().ok().map(|s| std::sync::Arc::clone(&s.agent));
     let agent_mode = handle.lock().map(|s| s.agent_mode).unwrap_or(false);
 
-    // Width is a fraction of the window so the terminal stays visible beside the
-    // chat. Reserve at least MIN_TERMINAL_PX so the terminal is never swallowed.
+    // Width: the shared drawer default (DRAWER_WIDTH), user-resizable like
+    // an IDE assistant tool window. The bounds keep at least MIN_TERMINAL_PX
+    // of terminal visible and the chat legible.
     let screen_w = ctx.screen_rect().width();
-    let drawer_width = (screen_w * 0.30)
-        .clamp(280.0, 460.0)
-        .min((screen_w - MIN_TERMINAL_PX).max(240.0));
+    let max_w = (screen_w - MIN_TERMINAL_PX).max(280.0);
 
     egui::SidePanel::right("ai_drawer")
-        .exact_width(drawer_width)
-        .resizable(false)
+        .default_width(crate::ui::widgets::DRAWER_WIDTH.min(max_w))
+        .width_range(280.0..=max_w)
+        .resizable(true)
         .frame(drawer_frame(theme))
         .show(ctx, |ui| {
             crate::ui::widgets::drawer_seam(ui, theme);
