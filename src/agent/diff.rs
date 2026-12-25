@@ -58,10 +58,20 @@ pub struct DiffView {
     pub lines: Vec<DiffLine>,
 }
 
-/// Beyond this many input lines the O(ND) trace memory grows quadratically,
-/// so very large pairs fall back to a trivial "delete all + add all" diff
-/// (still correct, just not minimal).
+/// Beyond this many input lines the O(ND) edit distance itself grows
+/// quadratically, so very large pairs fall back to a trivial "delete all +
+/// add all" diff (still correct, just not minimal).
 const MAX_DIFF_LINES: usize = 20_000;
+
+/// Cap on the flattened backtrack trace (`u16` entries — 64 MB at the cap).
+/// The exact backtrack needs one entry per (step, diagonal) Myers visits —
+/// Σ(d+1) for d ≤ D ≈ D²/2 — so the cap keeps an exact script for any edit
+/// distance up to ~8 000 steps (~64 MB of trace) where the old
+/// full-V-clone-per-step trace cost D × (n + m) isizes — 2.5 GB+ at the
+/// same distance. Reach values are line indices ≤ MAX_DIFF_LINES, so they
+/// always fit `u16`. Pairs beyond the cap take the same full-replace
+/// fallback as over-sized inputs (still correct, just not minimal).
+const MAX_TRACE_ENTRIES: usize = 32_000_000;
 
 /// Split text into lines. A trailing newline does not produce a phantom
 /// empty final line; `\r\n` line endings have the `\r` kept (diff shows the
@@ -77,21 +87,27 @@ fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
+/// Trivial diff used when the exact algorithm is out of budget: every before
+/// line becomes a Del, every after line an Add.
+fn full_replace(a: &[&str], b: &[&str]) -> DiffView {
+    let mut v = DiffView::default();
+    for (i, line) in a.iter().enumerate() {
+        v.lines.push(DiffLine::del(line, i + 1));
+    }
+    for (i, line) in b.iter().enumerate() {
+        v.lines.push(DiffLine::add(line, i + 1));
+    }
+    v.removed = a.len();
+    v.added = b.len();
+    v
+}
+
 /// Diff two text bodies line-by-line.
 pub fn diff_lines(before: &str, after: &str) -> DiffView {
     let a = split_lines(before);
     let b = split_lines(after);
     if a.len() + b.len() > MAX_DIFF_LINES {
-        let mut v = DiffView::default();
-        for (i, line) in a.iter().enumerate() {
-            v.lines.push(DiffLine::del(line, i + 1));
-        }
-        for (i, line) in b.iter().enumerate() {
-            v.lines.push(DiffLine::add(line, i + 1));
-        }
-        v.removed = a.len();
-        v.added = b.len();
-        return v;
+        return full_replace(&a, &b);
     }
 
     let n = a.len();
@@ -100,11 +116,22 @@ pub fn diff_lines(before: &str, after: &str) -> DiffView {
     let off = max as isize;
     // v[k + off] = furthest x reachable on diagonal k with the current d.
     let mut v = vec![0isize; 2 * max + 1];
-    let mut trace: Vec<Vec<isize>> = Vec::new();
+    // Flattened backtrack trace: step t's slice holds the x reached on each
+    // diagonal k = -t, -t+2, …, t (slice index (k + t) / 2). The backtrack
+    // only ever reads diagonals written at the previous step (same parity),
+    // so per-step writes replace the old full-V-clone-per-step snapshot and
+    // trace memory drops from D × (n + m) isizes to D²/2 u16 entries.
+    let mut trace: Vec<u16> = Vec::new();
+    let mut step_starts: Vec<usize> = Vec::new();
 
     let mut found_d: Option<usize> = None;
     for d in 0..=max {
-        trace.push(v.clone());
+        if trace.len() + d + 1 > MAX_TRACE_ENTRIES {
+            // Edit distance too large for a bounded trace — the files are
+            // mostly rewritten; return the trivial full replace.
+            return full_replace(&a, &b);
+        }
+        step_starts.push(trace.len());
         let di = d as isize;
         let mut k = -di;
         while k <= di {
@@ -120,6 +147,7 @@ pub fn diff_lines(before: &str, after: &str) -> DiffView {
                 y += 1;
             }
             v[idx] = x;
+            trace.push(x as u16);
             if x as usize >= n && y as usize >= m {
                 found_d = Some(d);
                 break;
@@ -131,24 +159,31 @@ pub fn diff_lines(before: &str, after: &str) -> DiffView {
         }
     }
 
-    // Backtrack from (n, m) through the stored V snapshots, collecting the
-    // edit script in reverse.
+    // Backtrack from (n, m) through the stored per-step writes, collecting
+    // the edit script in reverse. Step d's move is decided by comparing the
+    // diagonals written at step d-1 (k±1 share d-1's parity, so they are
+    // exactly the entries that step wrote).
     let mut script: Vec<DiffLine> = Vec::new();
     let mut x = n as isize;
     let mut y = m as isize;
     let d_total = found_d.unwrap_or(0);
     let mut d = d_total as isize;
     while d > 0 {
-        let v_prev = &trace[d as usize];
+        let prev_d = d - 1;
+        let prev_writes = &trace[step_starts[prev_d as usize]..step_starts[d as usize]];
         let k = x - y;
-        let idx = (k + off) as usize;
         // Which move produced this cell?
-        let prev_k = if k == -d || (k != d && v_prev[idx - 1] < v_prev[idx + 1]) {
-            k + 1
+        let came_down = if k == -d {
+            true
+        } else if k == d {
+            false
         } else {
-            k - 1
+            let down = prev_writes[(((k - 1) + prev_d) / 2) as usize];
+            let right = prev_writes[(((k + 1) + prev_d) / 2) as usize];
+            down < right
         };
-        let prev_x = v_prev[(prev_k + off) as usize];
+        let prev_k = if came_down { k + 1 } else { k - 1 };
+        let prev_x = prev_writes[((prev_k + prev_d) / 2) as usize] as isize;
         let prev_y = prev_x - prev_k;
         // Snake first (common lines after the move).
         while x > prev_x && y > prev_y {
@@ -308,6 +343,67 @@ mod tests {
         assert_eq!(v.removed, 12_000);
         assert_eq!(v.added, 12_000);
         assert_eq!(v.lines.len(), 24_000);
+    }
+
+    fn xorshift(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    #[test]
+    fn scattered_edits_across_large_files_reconstruct_both_sides() {
+        // Deterministic pseudo-random 10k-line base with 60 scattered
+        // single-line replacements: exercises the flat trace across many
+        // interleaved hunks and asserts a minimal, reconstructing script.
+        let mut rng = 0x2545F4914F6CDD1Du64;
+        let base: Vec<String> = (0..10_000)
+            .map(|i| format!("line-{i}-{}", xorshift(&mut rng) % 1_000_000))
+            .collect();
+        let mut after = base.clone();
+        for i in 0..60 {
+            // 31 is coprime with 10_000, so the touched indices are distinct.
+            let idx = (i * 31 + 7) % 10_000;
+            after[idx] = format!("EDIT-{i}");
+        }
+        let before = base.join("\n");
+        let after = format!("{}\n", after.join("\n"));
+
+        let v = diff_lines(&before, &after);
+        // Exactly 60 del + 60 add — also the minimal edit count.
+        assert_eq!((v.added, v.removed), (60, 60));
+        let fwd: Vec<&str> = v
+            .lines
+            .iter()
+            .filter(|l| l.kind != DiffKind::Del)
+            .map(|l| l.text.as_str())
+            .collect();
+        let back: Vec<&str> = v
+            .lines
+            .iter()
+            .filter(|l| l.kind != DiffKind::Add)
+            .map(|l| l.text.as_str())
+            .collect();
+        assert_eq!(fwd.join("\n"), after.trim_end_matches('\n'));
+        assert_eq!(back.join("\n"), before);
+    }
+
+    #[test]
+    fn trace_budget_abort_falls_back_to_full_replace() {
+        // Two 10k-line files with nothing in common: an exact Myers script
+        // would need a ~20 000-step trace, so the budget aborts to the
+        // trivial full replace instead of allocating hundreds of MB.
+        let a = "old\n".repeat(10_000);
+        let b = "new\n".repeat(10_000);
+        let v = diff_lines(&a, &b);
+        assert_eq!(v.removed, 10_000);
+        assert_eq!(v.added, 10_000);
+        assert_eq!(v.lines.len(), 20_000);
+        assert_eq!(v.lines[0].old_no, Some(1));
+        assert_eq!(v.lines[9_999].old_no, Some(10_000));
+        assert_eq!(v.lines[10_000].new_no, Some(1));
+        assert_eq!(v.lines[19_999].new_no, Some(10_000));
     }
 
     #[test]

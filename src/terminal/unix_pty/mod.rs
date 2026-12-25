@@ -156,6 +156,9 @@ pub struct UnixPty {
     pub child_pid: i32,
     /// Atomic flag indicating if the PTY is still alive
     pub alive: Arc<AtomicBool>,
+    /// Persistent read staging buffer: `try_read` used to allocate and
+    /// zero-fill an 8 KiB vec per chunk; the buffer is reused instead.
+    read_buf: Vec<u8>,
 }
 
 impl Pty for UnixPty {
@@ -286,6 +289,7 @@ impl Pty for UnixPty {
             master: master_file,
             child_pid: pid,
             alive: Arc::new(AtomicBool::new(true)),
+            read_buf: Vec::new(),
         })
     }
 
@@ -303,15 +307,25 @@ impl Pty for UnixPty {
             return Ok(Vec::new());
         }
 
+        // Read into the persistent staging buffer: a fresh `vec![0u8; 8192]`
+        // per chunk paid a malloc + 8 KiB zero-fill for every read; reuse
+        // keeps the allocation and only copies the bytes actually read out.
+        let mut buffer = std::mem::take(&mut self.read_buf);
+        if buffer.len() < 8192 {
+            buffer.resize(8192, 0);
+        }
         // The master fd is non-blocking (set once at spawn), so a plain read()
         // returns WouldBlock when there's no data instead of blocking.
-        let mut buffer = vec![0u8; 8192];
         match self.master.read(&mut buffer) {
             Ok(n) if n > 0 => {
-                buffer.truncate(n);
-                Ok(buffer)
+                let out = buffer[..n].to_vec();
+                self.read_buf = buffer;
+                Ok(out)
             }
-            Ok(_) => Ok(Vec::new()),
+            Ok(_) => {
+                self.read_buf = buffer;
+                Ok(Vec::new())
+            }
             // WouldBlock: no data available right now (non-blocking fd).
             // Interrupted: read() was cut off by a signal (e.g. SIGCHLD when
             // the shell forks a child to run a command). Both are transient —
@@ -322,6 +336,7 @@ impl Pty for UnixPty {
                 if e.kind() == io::ErrorKind::WouldBlock
                     || e.kind() == io::ErrorKind::Interrupted =>
             {
+                self.read_buf = buffer;
                 Ok(Vec::new())
             }
             Err(e) => Err(Error::ReadFailed(e.to_string())),

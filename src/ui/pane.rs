@@ -439,6 +439,9 @@ pub struct AppWindow {
     /// Protected-host owner-verification prompt + parked action (one gated
     /// action at a time per window; the grace cache is global on `PortalApp`).
     pub owner_gate: crate::ui::state::owner_gate::OwnerGate,
+    /// Last native title sent to the OS via `ViewportCommand::Title`, so the
+    /// per-frame update can skip the winit roundtrip when nothing changed.
+    pub last_title_sent: Option<String>,
 }
 
 impl AppWindow {
@@ -550,6 +553,7 @@ impl AppWindow {
             confirm_delete_host: None,
             notifications: Vec::new(),
             owner_gate: crate::ui::state::owner_gate::OwnerGate::default(),
+            last_title_sent: None,
         }
     }
 }

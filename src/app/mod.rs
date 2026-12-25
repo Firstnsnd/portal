@@ -85,6 +85,12 @@ pub struct PortalApp {
     // Session restore
     /// Tab/session structure changed since the last snapshot save.
     pub sessions_dirty: bool,
+    /// A settings edit landed since the last flush (debounced — a slider
+    /// drag marks this every frame, and a per-frame fsync'd write would
+    /// hammer the disk).
+    pub settings_save_dirty: bool,
+    /// Time of the last settings flush to disk (debounce anchor).
+    pub last_settings_save: std::time::Instant,
     /// Probed SFTP support per host ("host:port" → capability), harvested
     /// from live SSH sessions each frame. Not persisted — a fresh connect
     /// re-probes, so restarts just show no badge until then.
@@ -111,6 +117,11 @@ pub enum SettingsSection {
 /// snapshot code (the process replaces itself), so the debounce bounds
 /// crash/TERM loss to this window.
 const SESSION_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Minimum interval between settings flushes. A slider drag marks the dirty
+/// flag every frame; without the debounce that is an fsync'd settings write
+/// per frame (~60-120/s) for the whole drag.
+const SETTINGS_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl PortalApp {
     /// Native title for a window, derived from its current view + active tab.
@@ -214,12 +225,15 @@ impl PortalApp {
         let hosts_file = crate::config::hosts_file_path();
         let mut hosts = crate::config::load_hosts(&hosts_file);
 
-        // Load credentials and run migration
+        // Load credentials and run migration. Save only when the migration
+        // actually changed something — on the normal already-migrated config
+        // this used to fsync hosts.json + credentials.json on every launch.
         let credentials_file = crate::config::credentials_file_path();
         let mut credentials = crate::config::load_credentials(&credentials_file);
-        crate::config::migrate_hosts_to_credentials(&mut hosts, &mut credentials);
-        crate::config::save_credentials(&credentials_file, &credentials);
-        crate::config::save_hosts(&hosts_file, &hosts);
+        if crate::config::migrate_hosts_to_credentials(&mut hosts, &mut credentials) {
+            crate::config::save_credentials(&credentials_file, &credentials);
+            crate::config::save_hosts(&hosts_file, &hosts);
+        }
 
         // Restore the previous session's tabs, or start with one local shell.
         let (first_tabs, restored_active_tab, restored_next_id) =
@@ -299,6 +313,8 @@ impl PortalApp {
             llm_key_draft: String::new(),
             settings_section: SettingsSection::General,
             sessions_dirty: false,
+            settings_save_dirty: false,
+            last_settings_save: std::time::Instant::now(),
             host_sftp_support: std::collections::HashMap::new(),
             last_session_save: std::time::Instant::now(),
             owner_verified: crate::ui::state::owner_gate::OwnerVerification::default(),
@@ -434,6 +450,32 @@ impl PortalApp {
         );
         self.sessions_dirty = false;
         self.last_session_save = std::time::Instant::now();
+    }
+
+    /// Mark settings as needing a flush (called from Settings UI on edits).
+    pub fn mark_settings_dirty(&mut self) {
+        self.settings_save_dirty = true;
+    }
+
+    /// Debounced settings flush: called once per frame from update().
+    pub fn maybe_save_settings(&mut self) {
+        if !self.settings_save_dirty {
+            return;
+        }
+        if self.last_settings_save.elapsed() < SETTINGS_SAVE_DEBOUNCE {
+            return;
+        }
+        self.save_settings_to_disk();
+        self.settings_save_dirty = false;
+        self.last_settings_save = std::time::Instant::now();
+    }
+
+    /// Flush any pending debounced settings write (exit paths).
+    pub fn flush_pending_settings(&mut self) {
+        if self.settings_save_dirty {
+            self.save_settings_to_disk();
+            self.settings_save_dirty = false;
+        }
     }
 
     /// Called once per frame. When the toggle is on and enough time has passed

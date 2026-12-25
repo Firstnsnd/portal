@@ -46,27 +46,45 @@ pub(crate) fn handle_clipboard_request(
 /// nothing is selected — callers treat that as a no-op rather than storing
 /// an empty clipboard.
 pub(crate) fn capture_clipboard(window: &AppWindow, panel: SftpPanel) -> Option<SftpClipboard> {
-    let (path, selection, filtered) = match panel {
-        SftpPanel::LeftLocal => (
-            &window.local_browser_left.current_path,
-            &window.local_browser_left.selection,
-            window.local_browser_left.filtered_entries(),
-        ),
-        SftpPanel::RightLocal => (
-            &window.local_browser_right.current_path,
-            &window.local_browser_right.selection,
-            window.local_browser_right.filtered_entries(),
-        ),
+    let (path, selection, entries, visible) = match panel {
+        SftpPanel::LeftLocal => {
+            let b = &window.local_browser_left;
+            (
+                &b.current_path,
+                &b.selection,
+                &b.entries[..],
+                crate::sftp::visible_indices(&b.entries, b.show_hidden_files),
+            )
+        }
+        SftpPanel::RightLocal => {
+            let b = &window.local_browser_right;
+            (
+                &b.current_path,
+                &b.selection,
+                &b.entries[..],
+                crate::sftp::visible_indices(&b.entries, b.show_hidden_files),
+            )
+        }
         SftpPanel::LeftRemote => {
             let b = window.sftp_browser_left.as_ref()?;
-            (&b.current_path, &b.selection, b.filtered_entries())
+            (
+                &b.current_path,
+                &b.selection,
+                &b.entries[..],
+                crate::sftp::visible_indices(&b.entries, b.show_hidden_files),
+            )
         }
         SftpPanel::RightRemote => {
             let b = window.sftp_browser.as_ref()?;
-            (&b.current_path, &b.selection, b.filtered_entries())
+            (
+                &b.current_path,
+                &b.selection,
+                &b.entries[..],
+                crate::sftp::visible_indices(&b.entries, b.show_hidden_files),
+            )
         }
     };
-    let entries = snapshot_entries(path, selection, &filtered);
+    let entries = snapshot_entries(path, selection, entries, &visible);
     if entries.is_empty() {
         None
     } else {
@@ -77,17 +95,18 @@ pub(crate) fn capture_clipboard(window: &AppWindow, panel: SftpPanel) -> Option<
     }
 }
 
-/// Selection indices index into the *filtered* listing (what the panel
-/// rendered), so the snapshot must use the same filtered view.
+/// Selection indices index into the *visible* listing (what the panel
+/// rendered), so the snapshot resolves them through the same visible map.
 fn snapshot_entries(
     current_path: &str,
     selection: &FileSelection,
-    filtered: &[SftpEntry],
+    entries: &[SftpEntry],
+    visible: &[u32],
 ) -> Vec<DragEntry> {
     selection
         .selected
         .iter()
-        .filter_map(|&i| filtered.get(i))
+        .filter_map(|&i| visible.get(i).and_then(|&vi| entries.get(vi as usize)))
         .map(|e| DragEntry {
             full_path: join_remote_path(current_path, &e.name),
             entry_name: e.name.clone(),

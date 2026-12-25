@@ -274,16 +274,19 @@ impl Default for AiCapture {
 /// Display bytes for one raw chunk through the armed capture slot, if any.
 /// The grid parse should consume these; the capture and asciicast taps keep
 /// the raw bytes. Falls back to verbatim on lock trouble.
-pub fn display_bytes(slot: &AiCaptureSlot, bytes: &[u8]) -> Vec<u8> {
+/// Display path for a PTY chunk: echo-rewritten while a capture is armed,
+/// borrowed verbatim otherwise (the common case — a `to_vec` copy per chunk
+/// for every byte the terminal ever shows was pure hot-path churn).
+pub fn display_bytes<'a>(slot: &AiCaptureSlot, bytes: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
     let Ok(s) = slot.lock() else {
-        return bytes.to_vec();
+        return std::borrow::Cow::Borrowed(bytes);
     };
     match s.as_ref() {
         Some(cap) => match cap.lock() {
-            Ok(mut cap) => cap.rewrite_display(bytes),
-            Err(_) => bytes.to_vec(),
+            Ok(mut cap) => std::borrow::Cow::Owned(cap.rewrite_display(bytes)),
+            Err(_) => std::borrow::Cow::Borrowed(bytes),
         },
-        None => bytes.to_vec(),
+        None => std::borrow::Cow::Borrowed(bytes),
     }
 }
 
@@ -1169,7 +1172,7 @@ mod tests {
     #[test]
     fn display_bytes_helper_passes_through_when_unarmed() {
         let slot: AiCaptureSlot = std::sync::Arc::new(std::sync::Mutex::new(None));
-        assert_eq!(display_bytes(&slot, b"abc"), b"abc");
+        assert_eq!(display_bytes(&slot, b"abc").as_ref(), b"abc".as_slice());
     }
 
     /// Echo bytes for an arbitrary command's wrapper (tests above).

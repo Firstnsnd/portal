@@ -9,6 +9,7 @@
 //! playback position.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::terminal::cast::{self, CastHeader, CastRecording, EventKind};
@@ -226,6 +227,13 @@ pub struct RecordingEntry {
     modified: std::time::SystemTime,
 }
 
+impl RecordingEntry {
+    /// File size in bytes (the settings page shows total library usage).
+    pub fn size_bytes(&self) -> u64 {
+        self.size_bytes
+    }
+}
+
 /// Scan the recordings directory (newest first). Missing directory → empty.
 pub fn list_recordings() -> Vec<RecordingEntry> {
     let dir = crate::config::config_dir().join("recordings");
@@ -250,6 +258,30 @@ pub fn list_recordings() -> Vec<RecordingEntry> {
     }
     out.sort_by(|a, b| b.modified.cmp(&a.modified));
     out
+}
+
+/// The library scan touches every recording (header peeks are file I/O), so
+/// it is cached and rescanned at most every [`RECORDINGS_SCAN_TTL`] instead of
+/// once per rendered frame.
+const RECORDINGS_SCAN_TTL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Shared scan result — `Arc` so a cache hit costs a refcount bump, not a
+/// re-listing of the library.
+type RecordingsCache = std::sync::Arc<Vec<RecordingEntry>>;
+
+/// Cached [`list_recordings`]: a scan no older than [`RECORDINGS_SCAN_TTL`],
+/// refreshed on demand (also used by the settings page's usage readout).
+pub fn cached_recordings(ctx: &egui::Context) -> RecordingsCache {
+    let id = egui::Id::new("replay_recordings_scan");
+    type Cache = (std::time::Instant, RecordingsCache);
+    if let Some((at, list)) = ctx.data_mut(|d| d.get_temp::<Cache>(id)) {
+        if at.elapsed() < RECORDINGS_SCAN_TTL {
+            return list;
+        }
+    }
+    let list: RecordingsCache = Arc::new(list_recordings());
+    ctx.data_mut(|d| d.insert_temp(id, (std::time::Instant::now(), Arc::clone(&list))));
+    list
 }
 
 /// `u64` bytes → human size ("1.5 KB"). Thin alias of the SFTP formatter so
@@ -296,8 +328,9 @@ pub fn render_replay_view(
     let mut host_filter_clear = false;
 
     let nav_bar_id = format!("replay_nav_bar_{}", window.viewport_id.0.value());
-    // Scanned once per frame; the nav bar shows usage, the content lists rows.
-    let recordings = list_recordings();
+    // Scanned at most every RECORDINGS_SCAN_TTL (header peeks are file I/O —
+    // not per-frame work); the nav bar shows usage, the content lists rows.
+    let recordings = cached_recordings(ctx);
 
     // ── Top nav bar: page title + actions (player controls while playing) ──
     egui::TopBottomPanel::top(nav_bar_id)

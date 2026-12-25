@@ -28,17 +28,18 @@ pub fn render_hosts_view(
 
     ui.add_space(0.0);
 
-    // Collect all unique groups and tags
-    let mut all_groups: Vec<String> = Vec::new();
-    let mut all_tags: Vec<String> = Vec::new();
+    // Collect all unique groups and tags — borrowed views, so the filter
+    // dropdowns don't clone every group/tag string per frame.
+    let mut all_groups: Vec<&str> = Vec::new();
+    let mut all_tags: Vec<&str> = Vec::new();
     for host in cx.hosts.iter() {
         if !host.is_local {
-            if !host.group.is_empty() && !all_groups.contains(&host.group) {
-                all_groups.push(host.group.clone());
+            if !host.group.is_empty() && !all_groups.contains(&host.group.as_str()) {
+                all_groups.push(host.group.as_str());
             }
             for tag in &host.tags {
-                if !all_tags.contains(tag) {
-                    all_tags.push(tag.clone());
+                if !all_tags.contains(&tag.as_str()) {
+                    all_tags.push(tag);
                 }
             }
         }
@@ -126,12 +127,12 @@ pub fn render_hosts_view(
                                     if widgets::dropdown_item(
                                         ui,
                                         cx.theme,
-                                        group.clone(),
+                                        (*group).to_owned(),
                                         window.host_filter.group == *group,
                                     )
                                     .clicked()
                                     {
-                                        window.host_filter.group = group.clone();
+                                        window.host_filter.group = (*group).to_owned();
                                         ui.close_menu();
                                     }
                                 }
@@ -169,12 +170,12 @@ pub fn render_hosts_view(
                                     if widgets::dropdown_item(
                                         ui,
                                         cx.theme,
-                                        tag.clone(),
+                                        (*tag).to_owned(),
                                         window.host_filter.tag == *tag,
                                     )
                                     .clicked()
                                     {
-                                        window.host_filter.tag = tag.clone();
+                                        window.host_filter.tag = (*tag).to_owned();
                                         ui.close_menu();
                                     }
                                 }

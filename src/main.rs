@@ -57,6 +57,8 @@ impl eframe::App for PortalApp {
 
         // Debounced session-state save (at most one write per 20s window).
         self.maybe_save_sessions();
+        // Debounced settings save (at most one write per 1s window).
+        self.maybe_save_settings();
         self.harvest_host_capabilities();
 
         // Protected-host owner verification: poll in-flight checks for every
@@ -120,8 +122,15 @@ impl eframe::App for PortalApp {
 
         // Render first window content if visible
         if !first_window_hidden {
-            if let Some(w) = self.windows.first() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title_for(w)));
+            // Send the native title only when it actually changed — winit
+            // otherwise round-trips the command on every frame.
+            {
+                let w = self.windows.first().expect("first window always exists");
+                let title = self.window_title_for(w);
+                if w.last_title_sent.as_deref() != Some(title.as_str()) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+                    self.windows[0].last_title_sent = Some(title);
+                }
             }
             let result = self.render_window_content(ctx, 0, false);
             pending_detach.extend(result.pending_detach);
@@ -135,9 +144,13 @@ impl eframe::App for PortalApp {
                 .with_inner_size([1200.0, 800.0])
                 .with_min_inner_size([600.0, 400.0]);
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-                // Update window title
+                // Update window title, but only when it actually changed —
+                // winit otherwise round-trips the command on every frame.
                 let title = self.window_title_for(&self.windows[i]);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+                if self.windows[i].last_title_sent.as_deref() != Some(title.as_str()) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+                    self.windows[i].last_title_sent = Some(title);
+                }
 
                 if ctx.input(|i| i.viewport().close_requested()) {
                     self.windows[i].close_requested = true;
@@ -264,6 +277,12 @@ impl eframe::App for PortalApp {
         if sftp_active {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Graceful exit: flush the debounced settings write so the last
+        // edits (made within the 1s debounce window) are not lost.
+        self.flush_pending_settings();
     }
 }
 

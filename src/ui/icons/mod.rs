@@ -248,7 +248,9 @@ pub fn paint_in_rect(
     };
     let scale = s.size / 24.0;
     let stroke_w = s.stroke_width * scale;
-    let mut shapes: Vec<Shape> = Vec::new();
+    let stroke = egui::Stroke::new(stroke_w, color);
+    // Each element paints a path plus up to a few joint discs.
+    let mut shapes: Vec<Shape> = Vec::with_capacity(lucide_data::elements(icon as usize).len() * 2);
     for elem in lucide_data::elements(icon as usize) {
         match elem {
             lucide_data::IconElem::Stroke(polyline) => {
@@ -257,13 +259,10 @@ pub fn paint_in_rect(
                     .iter()
                     .map(|(x, y)| rect.min + egui::vec2(x * scale, y * scale))
                     .collect();
-                shapes.push(Shape::Path(PathShape::line(
-                    pts.clone(),
-                    egui::Stroke::new(stroke_w, color),
-                )));
                 // Round caps + round joins: epaint strokes end in butt caps
                 // and miter joins, so the generator precomputed the vertices
-                // that need a half-stroke-width disc.
+                // that need a half-stroke-width disc. Joints are looked up
+                // BEFORE the points move into the PathShape (no clone).
                 for &joint in polyline.joints {
                     if let Some(&pt) = pts.get(joint) {
                         shapes.push(Shape::Circle(CircleShape::filled(
@@ -273,6 +272,7 @@ pub fn paint_in_rect(
                         )));
                     }
                 }
+                shapes.push(Shape::Path(PathShape::line(pts, stroke)));
             }
             lucide_data::IconElem::Circle { c, r, filled } => {
                 let center = rect.min + egui::vec2(c.0 * scale, c.1 * scale);

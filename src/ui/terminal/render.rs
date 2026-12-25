@@ -2137,7 +2137,7 @@ pub fn render_terminal_session(
         if query != prev_query {
             if let Some(ref mut state) = session.search_state {
                 state.query = query.clone();
-                if let Ok(grid) = session.grid.lock() {
+                if let Ok(mut grid) = session.grid.lock() {
                     let raw_matches = grid.search(&state.query, state.case_sensitive);
                     state.matches = raw_matches
                         .into_iter()

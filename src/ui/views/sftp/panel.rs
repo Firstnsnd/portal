@@ -232,11 +232,18 @@ pub fn apply_selection_action(
 }
 
 /// Render a file listing panel (reused for both local and remote).
+///
+/// `entries` is the browser's stored listing; `visible` holds the indices of
+/// the entries to render (see [`crate::sftp::visible_indices`]). Selection
+/// indices index the *visible* listing — row position `i` in `visible` — and
+/// every entry lookup maps through it, so no per-frame filtered clone of the
+/// listing is needed.
 /// Each entry is draggable via egui DnD; the caller handles drop detection.
 #[allow(clippy::too_many_arguments)]
 pub fn render_file_panel(
     ui: &mut egui::Ui,
     entries: &[SftpEntry],
+    visible: &[u32],
     selection: &FileSelection,
     navigate_to: &mut Option<String>,
     selection_action: &mut Option<SelectionAction>,
@@ -269,7 +276,10 @@ pub fn render_file_panel(
     );
 
     // Keyboard handling (only for active panel and no other UI wants keyboard input and editor is not open)
-    if is_active_panel && !entries.is_empty() && !ui.ctx().wants_keyboard_input() && !editor_is_open
+    if is_active_panel
+        && !visible.is_empty()
+        && !ui.ctx().wants_keyboard_input()
+        && !editor_is_open
     {
         let modifiers = ui.ctx().input(|i| i.modifiers);
         let cmd = modifiers.command; // Cmd on macOS, Ctrl on others
@@ -290,7 +300,7 @@ pub fn render_file_panel(
                 *selection_action = Some(SelectionAction::FocusMove(new_focus));
             }
         }
-        if ui.ctx().input(|i| i.key_pressed(egui::Key::ArrowDown)) && focus + 1 < entries.len() {
+        if ui.ctx().input(|i| i.key_pressed(egui::Key::ArrowDown)) && focus + 1 < visible.len() {
             let new_focus = focus + 1;
             if shift {
                 *selection_action = Some(SelectionAction::FocusExtend(new_focus));
@@ -302,7 +312,7 @@ pub fn render_file_panel(
         // Enter → open focused entry
         if ui.ctx().input(|i| i.key_pressed(egui::Key::Enter)) {
             if let Some(f) = selection.focus {
-                if let Some(entry) = entries.get(f) {
+                if let Some(entry) = visible.get(f).and_then(|&vi| entries.get(vi as usize)) {
                     if entry.kind == SftpEntryKind::Directory {
                         *navigate_to = Some(entry.name.clone());
                     } else {
@@ -331,12 +341,16 @@ pub fn render_file_panel(
         }
     }
 
-    // File listing scroll area
+    // File listing scroll area — virtualized: only rows inside the viewport
+    // are laid out, formatted, and painted each frame (large directories no
+    // longer pay O(all rows) per frame).
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
         egui::ScrollArea::vertical()
             .id_salt(panel_id)
-            .show(ui, |ui| {
-                for (i, entry) in entries.iter().enumerate() {
+            .show_rows(ui, row_height, visible.len(), |ui, rows| {
+                for i in rows {
+                    let vi = visible[i];
+                    let entry = &entries[vi as usize];
                     let is_selected = selection.is_selected(i);
                     let is_focus = selection.focus == Some(i);
                     let is_dir = entry.kind == SftpEntryKind::Directory;
@@ -499,15 +513,18 @@ pub fn render_file_panel(
                                 .selected
                                 .iter()
                                 .filter_map(|&idx| {
-                                    entries.get(idx).map(|e| DragEntry {
-                                        full_path: format!(
-                                            "{}/{}",
-                                            current_path.trim_end_matches('/'),
-                                            e.name
-                                        ),
-                                        entry_name: e.name.clone(),
-                                        is_dir: e.kind == SftpEntryKind::Directory,
-                                    })
+                                    visible
+                                        .get(idx)
+                                        .and_then(|&vi| entries.get(vi as usize))
+                                        .map(|e| DragEntry {
+                                            full_path: format!(
+                                                "{}/{}",
+                                                current_path.trim_end_matches('/'),
+                                                e.name
+                                            ),
+                                            entry_name: e.name.clone(),
+                                            is_dir: e.kind == SftpEntryKind::Directory,
+                                        })
                                 })
                                 .collect();
                             resp.dnd_set_drag_payload(DragPayload {
@@ -572,16 +589,15 @@ pub fn render_file_panel(
             .rect_filled(status_rect, 0.0, theme.bg_secondary);
 
         let sel_count = selection.count();
-        let dir_count = entries
-            .iter()
+        let visible_entries =
+            || visible.iter().filter_map(|&vi| entries.get(vi as usize));
+        let dir_count = visible_entries()
             .filter(|e| e.kind == SftpEntryKind::Directory)
             .count();
-        let file_count = entries
-            .iter()
+        let file_count = visible_entries()
             .filter(|e| e.kind == SftpEntryKind::File)
             .count();
-        let total_size: u64 = entries
-            .iter()
+        let total_size: u64 = visible_entries()
             .filter(|e| e.kind == SftpEntryKind::File)
             .filter_map(|e| e.size)
             .sum();
@@ -590,7 +606,7 @@ pub fn render_file_panel(
             let sel_size: u64 = selection
                 .selected
                 .iter()
-                .filter_map(|&i| entries.get(i))
+                .filter_map(|&i| visible.get(i).and_then(|&vi| entries.get(vi as usize)))
                 .filter(|e| e.kind == SftpEntryKind::File)
                 .filter_map(|e| e.size)
                 .sum();

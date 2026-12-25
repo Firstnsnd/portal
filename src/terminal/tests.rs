@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn test_search_empty_query() {
-        let grid = create_test_grid(80, 24);
+        let mut grid = create_test_grid(80, 24);
 
         let matches = grid.search("", false);
         assert!(matches.is_empty());
@@ -367,6 +367,234 @@ mod tests {
 
         let matches_wrong_case = grid.search("hello", true);
         assert!(matches_wrong_case.is_empty());
+    }
+
+    #[test]
+    fn test_search_wide_char_columns() {
+        let mut grid = create_test_grid(80, 24);
+
+        // A CJK lead cell occupies two columns (lead + wide_continuation), so
+        // the string index → cell column mapping stops being the identity.
+        // "你a" sits at columns 0-2; searching "a" must report col 2, not 1.
+        grid.write_char_with_attrs('你', &CellAttrs::default());
+        grid.write_char_with_attrs('a', &CellAttrs::default());
+        grid.write_char_with_attrs('b', &CellAttrs::default());
+
+        let matches = grid.search("ab", true);
+        assert_eq!(matches.len(), 1);
+        let (row, col_start, col_end) = matches[0];
+        assert_eq!(row, 0);
+        assert_eq!(col_start, 2);
+        assert_eq!(col_end, 4);
+
+        // The CJK char itself is still findable through the lazy map.
+        let matches = grid.search("你", true);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0], (0, 0, 2));
+    }
+
+    /// Deterministic pseudo-text line for search corpora: cycles a word list
+    /// through a cheap hash so bigrams look like real prose instead of one
+    /// repeated word. Every 97th line carries a rare marker needle.
+    fn corpus_line(i: usize, width: usize) -> String {
+        const WORDS: [&str; 12] = [
+            "error", "connection", "refused", "terminal", "scrollback", "handler",
+            "fleet", "world", "你好世界", "Portal", "SSH", "session",
+        ];
+        let mut line = String::new();
+        let mut h = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        while line.chars().count() + 14 < width {
+            h = h.rotate_left(17).wrapping_add(0x2545_F491_4F6C_DD1D);
+            line.push_str(WORDS[(h % WORDS.len() as u64) as usize]);
+            line.push(' ');
+        }
+        if i % 97 == 0 {
+            line.push_str(" needlemarker");
+        }
+        line
+    }
+
+    /// Write one line at the top of the screen and scroll it into scrollback
+    /// (the real path, so the search index's push hook runs).
+    fn push_line(grid: &mut TerminalGrid, s: &str) {
+        grid.cursor_row = 0;
+        grid.cursor_col = 0;
+        for c in s.chars() {
+            grid.write_char_with_attrs(c, &CellAttrs::default());
+        }
+        grid.scroll_up(0, grid.scroll_bottom);
+    }
+
+    /// Differential: the bigram-pruned index path must return exactly what
+    /// the unpruned full scan returns, across case modes and wide chars.
+    #[test]
+    fn test_search_indexed_matches_full_scan() {
+        let mut grid = create_test_grid(200, 50);
+        for i in 0..200 {
+            push_line(&mut grid, &corpus_line(i, 180));
+        }
+        assert!(grid.scrollback_len() > 100);
+
+        let queries: [(&str, bool); 7] = [
+            ("error", false),
+            ("Error", true),
+            ("REFUSED", false),
+            ("terminal", false),
+            ("你好", false),
+            ("te", false),
+            ("connection refused", false),
+        ];
+        for (query, case_sensitive) in queries {
+            let indexed = grid.search(query, case_sensitive);
+            grid.search_index_force_disable();
+            let full = grid.search(query, case_sensitive);
+            assert_eq!(
+                indexed, full,
+                "query {query:?} case_sensitive={case_sensitive}"
+            );
+            grid.invalidate_search_index(); // re-arm for the next query
+        }
+    }
+
+    /// The index must keep tracking through memory-limit trims (serial
+    /// shifting) and stay differential-clean afterwards.
+    #[test]
+    fn test_search_index_correct_after_memory_trim() {
+        let mut grid = TerminalGrid::with_scrollback_limit(80, 5, 64 * 1024);
+        for i in 0..300 {
+            push_line(&mut grid, &corpus_line(i, 70));
+        }
+        assert!(grid.scrollback_len() < 300, "trims should have happened");
+
+        for (query, case_sensitive) in [("error", false), ("refused", true), ("world", false)] {
+            let indexed = grid.search(query, case_sensitive);
+            grid.search_index_force_disable();
+            let full = grid.search(query, case_sensitive);
+            assert_eq!(indexed, full, "query {query:?}");
+            grid.invalidate_search_index();
+        }
+    }
+
+    /// Resize reflows rebuild the scrollback; the index invalidates and must
+    /// be rebuilt before the next search — results stay differential-clean.
+    #[test]
+    fn test_search_index_rebuilt_after_resize() {
+        let mut grid = create_test_grid(200, 50);
+        for i in 0..100 {
+            push_line(&mut grid, &corpus_line(i, 180));
+        }
+        let _ = grid.search("error", false); // build the index
+        grid.resize(100, 25); // column change → reflow path
+
+        for (query, case_sensitive) in [("error", false), ("connection", true), ("你好", false)] {
+            let indexed = grid.search(query, case_sensitive);
+            grid.search_index_force_disable();
+            let full = grid.search(query, case_sensitive);
+            assert_eq!(indexed, full, "query {query:?}");
+            grid.invalidate_search_index();
+        }
+    }
+
+    /// Perf probe (run with `--ignored --nocapture`): bigram-indexed search
+    /// vs the unpruned full scan on a 30k-row pseudo-text scrollback. Common
+    /// query (most rows are candidates) and rare query (few candidates).
+    #[test]
+    #[ignore]
+    fn probe_search_indexed_vs_full_scan() {
+        let mut grid = TerminalGrid::new(200, 50);
+        for i in 0..30_000 {
+            push_line(&mut grid, &corpus_line(i, 180));
+        }
+        assert!(grid.scrollback_len() > 25_000);
+
+        let iters = 30;
+        let time_queries = |grid: &mut TerminalGrid, query: &str| -> (f64, f64) {
+            // Warm-up / correctness check first.
+            let warm = grid.search(query, false);
+            assert!(!warm.is_empty(), "query {query:?} should match");
+            let mut indexed = std::time::Duration::ZERO;
+            for _ in 0..iters {
+                let t = std::time::Instant::now();
+                let _ = grid.search(query, false);
+                indexed += t.elapsed();
+            }
+            grid.search_index_force_disable();
+            let mut full = std::time::Duration::ZERO;
+            for _ in 0..iters {
+                let t = std::time::Instant::now();
+                let _ = grid.search(query, false);
+                full += t.elapsed();
+            }
+            grid.invalidate_search_index();
+            (
+                full.as_secs_f64() * 1000.0 / iters as f64,
+                indexed.as_secs_f64() * 1000.0 / iters as f64,
+            )
+        };
+
+        let (full_common, idx_common) = time_queries(&mut grid, "connection");
+        let (full_rare, idx_rare) = time_queries(&mut grid, "needlemarker");
+        println!(
+            "search 30k rows, common query: full-scan {full_common:.3}ms | indexed {idx_common:.3}ms | {:.0}x",
+            full_common / idx_common
+        );
+        println!(
+            "search 30k rows, rare query:   full-scan {full_rare:.3}ms | indexed {idx_rare:.3}ms | {:.0}x",
+            full_rare / idx_rare
+        );
+    }
+
+    /// Perf probe (run with `--ignored --nocapture`): the pre-batch-3
+    /// per-character ICH implementation, inlined verbatim, next to the batched
+    /// one — an honest before/after number on the same machine.
+    #[test]
+    #[ignore]
+    fn probe_ich_old_vs_batched() {
+        // The old O(n²) body: one Vec::insert + pop per character.
+        fn old_insert(cells: &mut Vec<crate::terminal::TerminalCell>, col: usize, n: usize) {
+            use crate::terminal::TerminalCell;
+            let shift = n.min(cells.len().saturating_sub(col));
+            for _ in 0..shift {
+                cells.insert(col, TerminalCell::default());
+                cells.pop();
+            }
+        }
+
+        fn filled(cols: usize, rows: usize) -> TerminalGrid {
+            let mut grid = TerminalGrid::new(cols, rows);
+            for r in 0..grid.rows {
+                for c in 0..grid.cols {
+                    grid.cells[r][c].c = 'a';
+                }
+            }
+            grid.cursor_row = 25;
+            grid.cursor_col = 0;
+            grid
+        }
+
+        // One fresh grid per iteration (build cost outside the timed region)
+        // so the timed loop contains ONLY the insert op — no restore churn.
+        let iters = 20;
+        let mut old_grids: Vec<TerminalGrid> = (0..iters).map(|_| filled(200, 50)).collect();
+        let t0 = std::time::Instant::now();
+        for g in &mut old_grids {
+            old_insert(&mut g.cells[25], 0, 200);
+        }
+        let old_mean = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let mut new_grids: Vec<TerminalGrid> = (0..iters).map(|_| filled(200, 50)).collect();
+        let t0 = std::time::Instant::now();
+        for g in &mut new_grids {
+            g.insert_chars(200);
+        }
+        let new_mean = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        println!(
+            "probe: ICH full-row 200 cols — old {:.3}ms, batched {:.3}ms ({:.0}x)",
+            old_mean,
+            new_mean,
+            old_mean / new_mean
+        );
     }
 
     // === Reflow Tests ===

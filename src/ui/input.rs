@@ -1,14 +1,19 @@
 use crate::config::{KeyBinding, ShortcutAction};
 use eframe::egui;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct ShortcutResolver {
-    bindings: Vec<KeyBinding>,
+    // Arc-wrapped so the per-frame `let sr = resolver.clone()` at render
+    // call sites copies a pointer, not the binding table.
+    bindings: Arc<Vec<KeyBinding>>,
 }
 
 impl ShortcutResolver {
     pub fn new(bindings: Vec<KeyBinding>) -> Self {
-        Self { bindings }
+        Self {
+            bindings: Arc::new(bindings),
+        }
     }
 
     pub fn bindings(&self) -> &[KeyBinding] {
@@ -16,11 +21,11 @@ impl ShortcutResolver {
     }
 
     pub fn update_bindings(&mut self, bindings: Vec<KeyBinding>) {
-        self.bindings = bindings;
+        self.bindings = Arc::new(bindings);
     }
 
     pub fn matches(&self, action: ShortcutAction, ctx: &egui::Context) -> bool {
-        for binding in &self.bindings {
+        for binding in self.bindings.iter() {
             if binding.action != action {
                 continue;
             }

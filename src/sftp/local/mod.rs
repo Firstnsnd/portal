@@ -164,10 +164,4 @@ impl LocalBrowser {
         self.show_hidden_files = !self.show_hidden_files;
         self.refresh();
     }
-
-    /// Entries for the panel. The hidden filter is applied by [`Self::refresh`]
-    /// (it needs per-OS metadata), so this is the full current listing.
-    pub fn filtered_entries(&self) -> Vec<SftpEntry> {
-        self.entries.clone()
-    }
 }

@@ -87,6 +87,10 @@ pub struct TerminalGrid {
     /// idle/blink frames then cost zero row clones and hold the grid lock
     /// only for the scalar reads.
     pub version: u64,
+    /// Incremental folded-bigram index over the scrollback, maintained on
+    /// scroll push/trim (see `search_index`). A pure accelerator for
+    /// `search` — any staleness falls back to the unpruned full scan.
+    search_index: super::search_index::SearchIndex,
 }
 
 impl TerminalGrid {
@@ -130,6 +134,7 @@ impl TerminalGrid {
             line_wrapped: vec![false; rows],
             scrollback_wrapped: VecDeque::new(),
             blank_row_pool: Vec::new(),
+            search_index: super::search_index::SearchIndex::with_cap(max_bytes),
             cwd,
             last_prompt_row: None,
             version: 0,
@@ -162,6 +167,7 @@ impl TerminalGrid {
         for row in self.scrollback.iter_mut() {
             row.resize(self.cols, TerminalCell::default());
         }
+        self.search_index.invalidate();
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -169,6 +175,9 @@ impl TerminalGrid {
             return;
         }
         self.version = self.version.wrapping_add(1);
+        // Rows may be truncated, re-wrapped, or rebuilt below — the index
+        // rebuilds lazily on the next search.
+        self.search_index.invalidate();
         if cols != self.cols {
             // Column change. Two modes:
             //  - Reflow (main buffer + sequential writes, i.e. shell output):
@@ -312,8 +321,15 @@ impl TerminalGrid {
     /// Clear the entire grid and reset cursor to home position.
     pub fn clear(&mut self) {
         self.version = self.version.wrapping_add(1);
-        self.cells = vec![vec![TerminalCell::default(); self.cols]; self.rows];
-        self.line_wrapped = vec![false; self.rows];
+        // Reset in place: dropping and re-allocating every row is pure
+        // allocation churn for a fill-with-default operation.
+        for row in &mut self.cells {
+            row.clear();
+            row.resize(self.cols, TerminalCell::default());
+        }
+        for wrapped in &mut self.line_wrapped {
+            *wrapped = false;
+        }
         self.cursor_col = 0;
         self.cursor_row = 0;
     }
@@ -372,9 +388,7 @@ impl TerminalGrid {
     /// Clear a row to default cells.
     fn clear_row(&mut self, row: usize) {
         if row < self.rows {
-            for c in 0..self.cols {
-                self.cells[row][c] = TerminalCell::default();
-            }
+            self.cells[row].fill(TerminalCell::default());
         }
     }
 
@@ -382,9 +396,9 @@ impl TerminalGrid {
     fn clear_row_range(&mut self, row: usize, col_start: usize, col_end: usize) {
         if row < self.rows {
             let end = col_end.min(self.cols);
-            for c in col_start..end {
-                self.cells[row][c] = TerminalCell::default();
-            }
+            let cells = &mut self.cells[row];
+            let end = end.min(cells.len());
+            cells[col_start.min(end)..end].fill(TerminalCell::default());
         }
     }
 
@@ -433,18 +447,24 @@ impl TerminalGrid {
                 let wrapped = self.line_wrapped.remove(top);
                 let removed_bytes = Self::row_memory_usage(&removed);
 
+                self.search_index.note_push(&removed);
                 self.scrollback.push_back(removed);
                 self.scrollback_wrapped.push_back(wrapped);
                 self.current_scrollback_bytes += removed_bytes;
 
                 // Remove oldest entries if we exceed the memory limit
+                let mut trimmed = 0usize;
                 while self.current_scrollback_bytes > self.max_scrollback_bytes {
                     if let Some(oldest) = self.scrollback.pop_front() {
                         let oldest_bytes = Self::row_memory_usage(&oldest);
                         self.current_scrollback_bytes -= oldest_bytes;
                         self.recycle_row(oldest);
+                        trimmed += 1;
                     }
                     self.scrollback_wrapped.pop_front();
+                }
+                if trimmed > 0 {
+                    self.search_index.note_trim(trimmed);
                 }
             } else {
                 let removed = self.cells.remove(top);
@@ -500,12 +520,17 @@ impl TerminalGrid {
     pub fn insert_chars(&mut self, n: usize) {
         let row = self.cursor_row;
         let col = self.cursor_col;
-        if row < self.rows {
+        if row < self.rows && col < self.cols {
             let shift = n.min(self.cols - col);
-            for _ in 0..shift {
-                self.cells[row].insert(col, TerminalCell::default());
-                self.cells[row].pop();
-            }
+            let cells = &mut self.cells[row];
+            // Batch the shift: per-character Vec::insert + pop memmoves the
+            // tail once per char (O(n²) for full-row ICH, which TUI redraws
+            // emit constantly). One splice moves the tail exactly once.
+            cells.splice(
+                col..col,
+                std::iter::repeat(TerminalCell::default()).take(shift),
+            );
+            cells.truncate(self.cols);
         }
     }
 
@@ -516,12 +541,12 @@ impl TerminalGrid {
         if row < self.rows {
             let remaining = self.cols.saturating_sub(col);
             let to_delete = n.min(remaining);
-            for _ in 0..to_delete {
-                if col < self.cells[row].len() {
-                    self.cells[row].remove(col);
-                    self.cells[row].push(TerminalCell::default());
-                }
-            }
+            let cells = &mut self.cells[row];
+            // Batch the shift (see insert_chars): one drain + fill instead of
+            // per-character remove + push.
+            let end = (col + to_delete).min(cells.len());
+            cells.drain(col..end);
+            cells.resize(self.cols, TerminalCell::default());
         }
     }
 
@@ -570,7 +595,12 @@ impl TerminalGrid {
     /// Returns matches sorted by row then column. Each match contains a global row
     /// index (scrollback rows 0..scrollback_len, grid rows scrollback_len..scrollback_len+rows)
     /// and column range (col_start inclusive, col_end exclusive).
-    pub fn search(&self, query: &str, case_sensitive: bool) -> Vec<(usize, usize, usize)> {
+    ///
+    /// The scrollback portion is bigram-pruned through the incremental search
+    /// index when it covers the current history and the needle has at least
+    /// two folded chars; otherwise (and for the visible screen, which mutates
+    /// every frame) every row is scanned directly.
+    pub fn search(&mut self, query: &str, case_sensitive: bool) -> Vec<(usize, usize, usize)> {
         if query.is_empty() {
             return Vec::new();
         }
@@ -583,68 +613,277 @@ impl TerminalGrid {
             &query_lower
         };
 
+        // Folded needle chars drive the bigram pruning. Case-insensitive keys
+        // keep the candidate set a superset of what any case-sensitive needle
+        // can match — verification below still matches exact case.
+        let folded_query = query.to_lowercase();
+        let needle_chars: Vec<char> = folded_query.chars().collect();
+
         let sb_len = self.scrollback.len();
-        let total_rows = sb_len + self.rows;
         let mut matches = Vec::new();
 
-        for global_row in 0..total_rows {
-            let cells = if global_row < sb_len {
-                match self.scrollback.get(global_row) {
-                    Some(row) => row,
-                    None => continue,
-                }
-            } else {
-                let grid_row = global_row - sb_len;
-                if grid_row >= self.rows {
-                    continue;
-                }
-                &self.cells[grid_row]
-            };
+        // Keep the index in sync (no-op when current); it is a pure
+        // accelerator — any mismatch falls back to the unpruned scan.
+        if !self.search_index.in_sync_with(sb_len) {
+            self.search_index.rebuild(&self.scrollback);
+        }
+        let use_index = self.search_index.in_sync_with(sb_len) && needle_chars.len() >= 2;
 
-            // Build searchable string, tracking mapping from string index to cell column
-            let mut text = String::new();
-            let mut col_map: Vec<usize> = Vec::new();
-            for (col, cell) in cells.iter().enumerate() {
-                if !cell.wide_continuation {
-                    col_map.push(col);
-                    text.push(cell.c);
+        // Buffers hoisted out of the row loop and reused: allocating a fresh
+        // text String + wide-lead Vec per row made a scrollback-wide search
+        // ~2-3 allocations per row.
+        let mut text = String::new();
+        let mut wide_scratch: Vec<u32> = Vec::new();
+
+        if use_index {
+            match self.search_index.candidates(&needle_chars) {
+                // Bigram-pruned rows, verified against the cached row text
+                // (built at push/rebuild time from the same cells the bigram
+                // keys come from — one trust boundary, covered by the
+                // differential tests).
+                Some(candidates) => {
+                    for row_idx in candidates.row_indices() {
+                        self.match_cached_row(row_idx, search_query, case_sensitive, &mut matches);
+                    }
+                }
+                // Unpruned (a needle bigram is hot): scan every cached row
+                // text — still far cheaper than rebuilding text from cells.
+                None => {
+                    for row_idx in 0..sb_len {
+                        self.match_cached_row(row_idx, search_query, case_sensitive, &mut matches);
+                    }
                 }
             }
-
-            let search_text: String;
-            let haystack = if case_sensitive {
-                &text
-            } else {
-                search_text = text.to_lowercase();
-                &search_text
-            };
-
-            // Find all occurrences
-            let mut start = 0;
-            while let Some(pos) = haystack[start..].find(search_query) {
-                let char_start = haystack[..start + pos].chars().count();
-                let char_end = char_start + search_query.chars().count();
-
-                if char_start < col_map.len() && char_end > 0 {
-                    let col_start = col_map[char_start];
-                    let col_end = if char_end < col_map.len() {
-                        col_map[char_end]
-                    } else if let Some(&last) = col_map.last() {
-                        (last + 1).min(cells.len())
-                    } else {
-                        cells.len()
-                    };
-                    matches.push((global_row, col_start, col_end));
-                }
-
-                start += pos + search_query.len().max(1);
-                if start >= haystack.len() {
-                    break;
+        } else {
+            for global_row in 0..sb_len {
+                if let Some(cells) = self.scrollback.get(global_row) {
+                    Self::match_row(
+                        cells,
+                        global_row,
+                        search_query,
+                        case_sensitive,
+                        &mut text,
+                        &mut wide_scratch,
+                        &mut matches,
+                    );
                 }
             }
         }
 
+        for grid_row in 0..self.rows {
+            Self::match_row(
+                &self.cells[grid_row],
+                sb_len + grid_row,
+                search_query,
+                case_sensitive,
+                &mut text,
+                &mut wide_scratch,
+                &mut matches,
+            );
+        }
+
         matches
+    }
+
+    /// Match `search_query` against one row built live from `cells`,
+    /// appending `(global_row, col_start, col_end)` tuples. Shared by the
+    /// full scan (and the index rebuild) so the cached-text path can be
+    /// pinned to identical results by the differential tests.
+    fn match_row(
+        cells: &[TerminalCell],
+        global_row: usize,
+        search_query: &str,
+        case_sensitive: bool,
+        text: &mut String,
+        wide_scratch: &mut Vec<u32>,
+        matches: &mut Vec<(usize, usize, usize)>,
+    ) {
+        // Build the searchable string plus the wide-lead positions (text
+        // indices of double-column lead chars — continuation cells carry no
+        // char and only shift later columns).
+        text.clear();
+        wide_scratch.clear();
+        let mut text_idx: usize = 0;
+        for (col, cell) in cells.iter().enumerate() {
+            if cell.wide_continuation {
+                continue;
+            }
+            if cells.get(col + 1).is_some_and(|next| next.wide_continuation) {
+                wide_scratch.push(text_idx as u32);
+            }
+            text.push(cell.c);
+            text_idx += 1;
+        }
+
+        let search_text: String;
+        let haystack: &str = if case_sensitive {
+            text
+        } else if text.is_ascii() {
+            // In-place ASCII fold: exactly what `to_lowercase` maps ASCII
+            // through, without the per-row String allocation. Non-ASCII
+            // rows take the general path below.
+            text.make_ascii_lowercase();
+            text
+        } else {
+            search_text = text.to_lowercase();
+            &search_text
+        };
+
+        let wide: Option<&[u32]> = if wide_scratch.is_empty() {
+            None
+        } else {
+            Some(wide_scratch)
+        };
+        Self::find_in_haystack(
+            haystack,
+            search_query,
+            wide,
+            text_idx,
+            cells.len(),
+            global_row,
+            matches,
+        );
+    }
+
+    /// Find all occurrences of `search_query` in a pre-built `haystack`,
+    /// mapping text indices to cell columns through `wide_leads` (sorted
+    /// text indices of wide lead chars; `None` = narrow row, identity
+    /// mapping). `text_len` bounds valid text indices, `cell_len` clamps the
+    /// end column. Shared by the live-cell matcher and the cached-text index
+    /// path so both produce identical results.
+    fn find_in_haystack(
+        haystack: &str,
+        search_query: &str,
+        wide_leads: Option<&[u32]>,
+        text_len: usize,
+        cell_len: usize,
+        global_row: usize,
+        matches: &mut Vec<(usize, usize, usize)>,
+    ) {
+        // Column for a text index: every wide lead before it shifts the
+        // cell column one to the right.
+        let col_of = |idx: usize| -> usize {
+            match wide_leads {
+                None => idx,
+                Some(leads) => {
+                    let shift = leads.partition_point(|&p| (p as usize) < idx);
+                    idx + shift
+                }
+            }
+        };
+        let col_limit = text_len;
+
+        // Prefiltered scan: seek the needle's first char with the std memchr
+        // fast path, then verify with starts_with. Plain `str::find` on a
+        // short-row haystack measured ~235 MB/s (two-way with a long needle
+        // and a common first byte); the prefilter turns the scan into a
+        // memchr sweep plus rare 2-byte rejections. Same semantics as the
+        // old find loop: first occurrence at or after `start`, then jump
+        // past it (non-overlapping successive matches).
+        let Some(first_char) = search_query.chars().next() else {
+            return;
+        };
+        let needle_chars = search_query.chars().count();
+        // Char-count fast path: ASCII slices have byte length == char count.
+        let char_count = |s: &str| -> usize {
+            if s.is_ascii() {
+                s.len()
+            } else {
+                s.chars().count()
+            }
+        };
+        let mut start = 0;
+        let mut chars_before_start = 0usize;
+        'rowscan: while start < haystack.len() {
+            let mut candidates = haystack[start..].match_indices(first_char);
+            loop {
+                match candidates.next() {
+                    Some((off, _)) => {
+                        let pos = start + off;
+                        if haystack[pos..].starts_with(search_query) {
+                            let char_start =
+                                chars_before_start + char_count(&haystack[start..start + off]);
+                            let char_end = char_start + needle_chars;
+
+                            if char_start < col_limit && char_end > 0 {
+                                let col_start = col_of(char_start);
+                                let col_end = if char_end < col_limit {
+                                    col_of(char_end)
+                                } else {
+                                    // Match reaches the row's text end: the
+                                    // old full-map path ended one column past
+                                    // the last text char (clamped to the row).
+                                    col_of(text_len.saturating_sub(1))
+                                        .saturating_add(1)
+                                        .min(cell_len)
+                                };
+                                matches.push((global_row, col_start, col_end));
+                            }
+
+                            start = pos + search_query.len();
+                            chars_before_start = char_start + needle_chars;
+                            continue 'rowscan;
+                        }
+                        // First char matched but not the needle: keep
+                        // scanning candidates from the same iterator.
+                    }
+                    None => break 'rowscan,
+                }
+            }
+        }
+    }
+
+    /// Verify one scrollback row against its cached text (see
+    /// `search_index`): substring search over the row's cached
+    /// original/folded text instead of rebuilding text from cells.
+    fn match_cached_row(
+        &self,
+        row_idx: usize,
+        search_query: &str,
+        case_sensitive: bool,
+        matches: &mut Vec<(usize, usize, usize)>,
+    ) {
+        let Some(cells) = self.scrollback.get(row_idx) else {
+            return;
+        };
+        let haystack = if case_sensitive {
+            self.search_index.row_text(row_idx)
+        } else {
+            self.search_index.row_folded(row_idx)
+        };
+        let Some(haystack) = haystack else {
+            return;
+        };
+        let colmap = self.search_index.row_colmap(row_idx);
+        let text_len = self
+            .search_index
+            .row_text_len(row_idx)
+            .unwrap_or_else(|| haystack.chars().count());
+        Self::find_in_haystack(
+            haystack,
+            search_query,
+            colmap,
+            text_len,
+            cells.len(),
+            row_idx,
+            matches,
+        );
+    }
+
+    /// Drop the scrollback search index; the next search rebuilds it lazily.
+    /// Doc-hidden expert knob (benchmarks; the app never calls it), not part
+    /// of the app API — hence the dead-code allowance in the binary build.
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn invalidate_search_index(&mut self) {
+        self.search_index.invalidate();
+    }
+
+    /// Test-only: force the search-index path off so the full-scan fallback
+    /// can be compared against the indexed path on the same grid.
+    #[cfg(test)]
+    pub(crate) fn search_index_force_disable(&mut self) {
+        self.search_index.force_disable();
     }
 
     /// Resize with reflow logic (for column changes when not in alt screen).
@@ -659,20 +898,24 @@ impl TerminalGrid {
         // Clear any cached prompt row to prevent duplication
         self.last_prompt_row = None;
 
-        // Step 1: Collect logical lines separately from scrollback and grid
+        // Step 1: Collect logical lines separately from scrollback and grid.
+        // Move (not clone) cells into the logical lines: both the scrollback
+        // and the visible grid are fully replaced below, so per-cell clones
+        // were pure churn (a full memcpy of all history per resize event).
         let mut scrollback_logical_lines: Vec<Vec<TerminalCell>> = Vec::new();
         let mut grid_logical_lines: Vec<Vec<TerminalCell>> = Vec::new();
         let mut current_line: Vec<TerminalCell> = Vec::new();
 
+        let mut old_scrollback = std::mem::take(&mut self.scrollback);
+        let old_scrollback_wrapped = std::mem::take(&mut self.scrollback_wrapped);
+
         // Process scrollback first
-        for row_idx in 0..self.scrollback.len() {
-            let row = &self.scrollback[row_idx];
-            let was_wrapped = self
-                .scrollback_wrapped
+        for (row_idx, row) in old_scrollback.iter_mut().enumerate() {
+            let was_wrapped = old_scrollback_wrapped
                 .get(row_idx)
                 .copied()
                 .unwrap_or(false);
-            current_line.extend(row.iter().cloned());
+            current_line.append(row);
             if !was_wrapped {
                 scrollback_logical_lines.push(std::mem::take(&mut current_line));
             }
@@ -680,16 +923,17 @@ impl TerminalGrid {
         // If the last scrollback row was wrapped, it continues into the first
         // grid row — keep current_line to carry across the boundary. Only flush
         // it as a standalone scrollback line when the logical line ended there.
-        let scrollback_tail_wrapped = self.scrollback_wrapped.back().copied().unwrap_or(false);
+        let scrollback_tail_wrapped = old_scrollback_wrapped.back().copied().unwrap_or(false);
         if !current_line.is_empty() && !scrollback_tail_wrapped {
             scrollback_logical_lines.push(std::mem::take(&mut current_line));
         }
 
         // Process visible grid
-        for row_idx in 0..self.rows {
-            let row = &self.cells[row_idx];
-            let was_wrapped = self.line_wrapped.get(row_idx).copied().unwrap_or(false);
-            current_line.extend(row.iter().cloned());
+        let mut old_grid = std::mem::take(&mut self.cells);
+        let old_line_wrapped = std::mem::take(&mut self.line_wrapped);
+        for (row_idx, row) in old_grid.iter_mut().enumerate() {
+            let was_wrapped = old_line_wrapped.get(row_idx).copied().unwrap_or(false);
+            current_line.append(row);
 
             // If this row was not wrapped OR it's the last row, end the logical line
             if !was_wrapped || row_idx == self.rows - 1 {

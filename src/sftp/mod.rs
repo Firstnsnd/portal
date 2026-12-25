@@ -25,7 +25,7 @@ pub(crate) mod drop_planner;
 // the bin compiles this module privately and reaches the types through
 // `crate::sftp::types`/`crate::sftp::task` directly, so the re-exports are
 // legitimately unused there.
-pub use browser::SftpBrowser;
+pub use browser::{SftpBrowser, visible_indices};
 pub use local::LocalBrowser;
 pub use selection::FileSelection;
 #[allow(unused_imports)]

@@ -140,8 +140,10 @@ pub fn render_snippets_view(
 
                     ui.add_space(SPACE_MD);
 
-                    // Filter snippets
-                    let filtered_snippets: Vec<Snippet> = cx
+                    // Filter snippets — borrow, don't clone: deep-cloning
+                    // every snippet per frame was pure per-frame allocation
+                    // cost, and the rows below only read fields.
+                    let filtered_snippets: Vec<&Snippet> = cx
                         .snippets
                         .iter()
                         .filter(|s| {
@@ -150,7 +152,6 @@ pub fn render_snippets_view(
                             }
                             s.group == window.snippet_view_state.group_filter
                         })
-                        .cloned()
                         .collect();
 
                     if filtered_snippets.is_empty() {
@@ -165,12 +166,13 @@ pub fn render_snippets_view(
                             );
                         });
                     } else {
-                        // Group snippets
-                        let mut groups: std::collections::BTreeMap<String, Vec<Snippet>> =
+                        // Group snippets (borrowed keys — no per-frame group
+                        // name clone per snippet)
+                        let mut groups: std::collections::BTreeMap<&str, Vec<&Snippet>> =
                             std::collections::BTreeMap::new();
                         for snippet in filtered_snippets {
                             groups
-                                .entry(snippet.group.clone())
+                                .entry(snippet.group.as_str())
                                 .or_default()
                                 .push(snippet);
                         }

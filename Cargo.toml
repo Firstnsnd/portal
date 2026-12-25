@@ -168,6 +168,10 @@ harness = false
 name = "search"
 harness = false
 
+[[bench]]
+name = "edit_ops"
+harness = false
+
 [dev-dependencies]
 # Testing utilities
 tempfile = "3.10"
@@ -183,3 +187,9 @@ criterion = "0.5"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+# Strip symbol tables and debug info from the shipped binary: smaller file,
+# fewer pages to load at startup. No crash-symbolication loss in practice —
+# the app ships outside a debugger workflow and panics still print a
+# backtrace (frames resolve to addresses; release line info was absent
+# anyway with the default debug = false).
+strip = "symbols"

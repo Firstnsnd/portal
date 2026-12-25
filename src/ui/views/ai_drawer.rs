@@ -2919,13 +2919,37 @@ fn render_diff_body(
             bottom: 6.0,
         })
         .show(ui, |ui| {
+            // Rows are laid out at a fixed height with zero vertical spacing
+            // between them, so the background tint (painted before the text)
+            // lines up exactly with the glyphs and forms continuous bands, not
+            // stripes floating in the gaps between rows.
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
+            let shown = diff.lines.len().min(VIEWER_DIFF_MAX);
+            // Virtualized: only rows inside the viewport are laid out, span-
+            // registered, and painted each frame; the virtual list keeps the
+            // scroll extent identical to laying everything out. The "… more"
+            // tail is the one extra virtual row at the bottom.
+            let tail_row = if diff.lines.len() > shown { 1 } else { 0 };
             egui::ScrollArea::both()
                 .id_salt("ai_diff_viewer_body")
                 .auto_shrink([false, false])
                 .max_width(col_w)
                 .max_height(col_h)
-                .show(ui, |ui| {
-                    render_diff_gutter(ui, theme, lang, diff, VIEWER_DIFF_MAX, composer);
+                .show_rows(ui, row_h, shown + tail_row, |ui, rows| {
+                    render_diff_rows(ui, theme, lang, diff, rows.clone(), composer);
+                    if rows.contains(&shown) {
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "… {} {}",
+                                diff.lines.len() - shown,
+                                lang.t("ai_diff_more")
+                            ))
+                            .color(theme.fg_dim)
+                            .size(tk::FONT_XS),
+                        );
+                    }
                 });
         });
 }
@@ -2993,27 +3017,11 @@ fn diff_file_row(
     row.clicked()
 }
 
-/// Diff body of the viewer: one fixed-height row per line with an old/new
-/// line-number gutter (dim, right-aligned) and the line colored +/−/space;
-/// added/removed lines additionally get a full-row background tint so hunks
-/// scan at a glance. Beyond `max_lines` a "… N more" note replaces the tail.
-///
-/// Every rendered line joins the drawer-wide selection capture (same registry
-/// as the transcript bubbles), so a drag selects diff text and the right-click
-/// menu offers send-to-AI / copy on the selected fragment; "copy all" acts on
-/// the file's complete diff, not just the rendered tail.
-fn render_diff_gutter(
-    ui: &mut egui::Ui,
-    theme: &crate::ui::ThemeColors,
-    lang: crate::ui::Language,
-    diff: &DiffView,
-    max_lines: usize,
-    composer: &mut ComposerSink<'_>,
-) {
-    // The whole file's diff in rendered form (prefix + text per line) — the
-    // menu's whole-surface actions target this, not just the visible tail.
-    let whole = diff
-        .lines
+/// The whole file's diff in rendered form (prefix + text per line), joined by
+/// newlines — the menu's whole-surface actions target this, not just the
+/// rendered tail. Built only on menu-open frames, never on plain frames.
+fn diff_whole_text(diff: &DiffView) -> String {
+    diff.lines
         .iter()
         .map(|l| match l.kind {
             DiffKind::Add => format!("+{}", l.text),
@@ -3021,20 +3029,40 @@ fn render_diff_gutter(
             DiffKind::Context => format!(" {}", l.text),
         })
         .collect::<Vec<_>>()
-        .join("\n");
-    let shown = diff.lines.len().min(max_lines);
-    // Rows are laid out at a fixed height with zero vertical spacing between
-    // them, so the background tint (painted before the text) lines up exactly
-    // with the glyphs and forms continuous bands, not stripes floating in the
-    // gaps between rows.
-    ui.spacing_mut().item_spacing.y = 0.0;
+        .join("\n")
+}
+
+/// Diff rows of the viewer: one fixed-height row per line with an old/new
+/// line-number gutter (dim, right-aligned) and the line colored +/−/space;
+/// added/removed lines additionally get a full-row background tint so hunks
+/// scan at a glance. `rows` selects the rows to render — the scroll area in
+/// [`render_diff_body`] virtualizes the listing and passes only the visible
+/// window (a trailing row past the diff renders the "… more" note).
+///
+/// Every rendered line joins the drawer-wide selection capture (same registry
+/// as the transcript bubbles), so a drag selects diff text and the right-click
+/// menu offers send-to-AI / copy on the selected fragment; "copy all" acts on
+/// the file's complete diff, not just the rendered tail.
+fn render_diff_rows(
+    ui: &mut egui::Ui,
+    theme: &crate::ui::ThemeColors,
+    lang: crate::ui::Language,
+    diff: &DiffView,
+    rows: std::ops::Range<usize>,
+    composer: &mut ComposerSink<'_>,
+) {
+    let shown = diff.lines.len().min(VIEWER_DIFF_MAX);
     let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
     // The tint bands span the CONTENT width — not the clip rect, which
     // ScrollArea::both() pads with the visuals' clip_rect_margin (~3px) on
     // every side and would bleed past the body pane's edge.
     let left = ui.max_rect().left();
     let right = ui.max_rect().right();
-    for line in &diff.lines[..shown] {
+    for i in rows {
+        if i >= shown {
+            continue; // the virtual tail row is rendered by the caller
+        }
+        let line = &diff.lines[i];
         let tint = match line.kind {
             DiffKind::Add => Some(egui::Color32::from_rgba_unmultiplied(
                 theme.green.r(),
@@ -3113,24 +3141,14 @@ fn render_diff_gutter(
                 );
                 crate::ui::views::ai_markdown::paint_frozen_selection(ui, &frozen);
                 resp.context_menu(|ui| {
+                    // Built only while the menu is open — never on plain frames.
+                    let whole = diff_whole_text(diff);
                     message_menu(ui, lang, &whole, composer.id, composer.wanted);
                 });
                 if resp.context_menu_opened() {
                     crate::ui::views::ai_markdown::SelectionCapture::note_menu_open(ui.ctx());
                 }
             },
-        );
-    }
-    if diff.lines.len() > shown {
-        ui.add_space(2.0);
-        ui.label(
-            egui::RichText::new(format!(
-                "… {} {}",
-                diff.lines.len() - shown,
-                lang.t("ai_diff_more")
-            ))
-            .color(theme.fg_dim)
-            .size(tk::FONT_XS),
         );
     }
 }
@@ -5350,6 +5368,52 @@ mod layout_tests {
         assert!(
             rect.width() >= SCREEN_W - EPS,
             "panel must fill the available width, got {rect:?}"
+        );
+    }
+
+    /// Manual frame-cost probe for the heavy AI surfaces (cargo test --bin
+    /// portal probe_frame_times -- --ignored --nocapture). Renders the
+    /// 4 000-line diff viewer for a warmup + measured frame count and prints
+    /// mean/max per-frame wall time, so per-frame regressions from render-path
+    /// changes are visible without a GUI.
+    #[test]
+    #[ignore]
+    fn probe_frame_times_large_diff() {
+        let before: String = (0..2000).map(|i| format!("old {i}\n")).collect();
+        let after: String = (0..2000).map(|i| format!("new {i}\n")).collect();
+        let chat: AiChatHandle = Arc::new(Mutex::new(AiChatState {
+            diff_viewer: Some(DiffViewerState::single(
+                "/tmp/some/very/long/path/to/a.conf",
+                crate::agent::diff::diff_lines(&before, &after),
+                None,
+            )),
+            ..Default::default()
+        }));
+        let ctx = egui::Context::default();
+        const WARMUP: usize = 5;
+        const FRAMES: usize = 30;
+        let mut samples = Vec::with_capacity(FRAMES);
+        for frame in 0..(WARMUP + FRAMES) {
+            let t = std::time::Instant::now();
+            let _ = ctx.run(raw_input(), |ctx| {
+                let _ = render_diff_viewer(
+                    ctx,
+                    &theme(),
+                    crate::ui::Language::English,
+                    &chat,
+                    None,
+                    composer_id(),
+                );
+            });
+            let dt = t.elapsed();
+            if frame >= WARMUP {
+                samples.push(dt);
+            }
+        }
+        let mean = samples.iter().sum::<std::time::Duration>() / samples.len() as u32;
+        let max = samples.iter().max().unwrap();
+        eprintln!(
+            "probe: {FRAMES} frames of the 4000-line diff viewer — mean {mean:?}, max {max:?}"
         );
     }
 

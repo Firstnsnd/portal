@@ -103,47 +103,46 @@ pub struct SelectionCapture {
 }
 
 impl SelectionCapture {
-    fn load(ctx: &egui::Context) -> Self {
-        ctx.data_mut(|d| d.get_temp(capture_id()).unwrap_or_default())
-    }
-
-    fn store(self, ctx: &egui::Context) {
-        ctx.data_mut(|d| d.insert_temp(capture_id(), self));
+    /// Mutate the per-viewport state in place under a single data-lock
+    /// acquisition. Replaces the old load-clone/store cycle, which copied the
+    /// whole registry (every span's galley Arc refcount + text String) once
+    /// per registered span — O(n²) per frame on large transcripts and diffs
+    /// (a 4 000-line diff viewer spent seconds per frame there).
+    fn with_mut<R>(ctx: &egui::Context, f: impl FnOnce(&mut Self) -> R) -> R {
+        ctx.data_mut(|d| {
+            f(d.get_temp_mut_or_insert_with(capture_id(), Default::default))
+        })
     }
 
     /// Clear the per-frame registries. Called once per drawer render, before
     /// any span registers.
     pub fn begin_frame(ctx: &egui::Context) {
-        let mut st = Self::load(ctx);
-        st.spans.clear();
-        st.bubbles.clear();
-        st.open_bubble_from = None;
-        st.menu_open = false;
-        st.store(ctx);
+        Self::with_mut(ctx, |st| {
+            st.spans.clear();
+            st.bubbles.clear();
+            st.open_bubble_from = None;
+            st.menu_open = false;
+        });
     }
 
     /// Report that a transcript context menu is open this frame. Called right
     /// after `Response::context_menu` returns (its state is current then): on
     /// a dismiss press the menu has already closed and must NOT be reported.
     pub fn note_menu_open(ctx: &egui::Context) {
-        let mut st = Self::load(ctx);
-        st.menu_open = true;
-        st.store(ctx);
+        Self::with_mut(ctx, |st| st.menu_open = true);
     }
 
     /// Mark the start of a bubble's span range. Pair with [`Self::close_bubble`].
     pub fn open_bubble(ctx: &egui::Context) {
-        let mut st = Self::load(ctx);
-        st.open_bubble_from = Some(st.spans.len());
-        st.store(ctx);
+        Self::with_mut(ctx, |st| st.open_bubble_from = Some(st.spans.len()));
     }
 
     /// Close the bubble opened by [`Self::open_bubble`], covering `rect`.
     pub fn close_bubble(ctx: &egui::Context, rect: egui::Rect) {
-        let mut st = Self::load(ctx);
-        let from = st.open_bubble_from.take().unwrap_or(st.spans.len());
-        st.bubbles.push((rect, from..st.spans.len()));
-        st.store(ctx);
+        Self::with_mut(ctx, |st| {
+            let from = st.open_bubble_from.take().unwrap_or(st.spans.len());
+            st.bubbles.push((rect, from..st.spans.len()));
+        });
     }
 
     /// Register a selectable span whose galley was laid out exactly the way the
@@ -160,33 +159,36 @@ impl SelectionCapture {
         text: &str,
         block_start: bool,
     ) -> Vec<egui::Rect> {
-        let mut st = Self::load(ctx);
-        let rect = egui::Rect::from_min_size(galley_pos, galley.size());
-        st.spans.push(SpanReg {
-            rect,
-            galley: galley.clone(),
-            galley_pos,
-            text: text.to_owned(),
-            block_start,
-        });
-        let highlight = st.frozen_highlight_rects(ctx, st.spans.len() - 1);
-        st.store(ctx);
-        highlight
+        // Read the pointer state BEFORE taking the data lock: `ctx.input`
+        // acquires the same write lock as `data_mut`, so nesting it inside
+        // `with_mut` self-deadlocks (a probe caught exactly that here).
+        let secondary_down = ctx.input(|i| i.pointer.button_down(egui::PointerButton::Secondary));
+        Self::with_mut(ctx, |st| {
+            let rect = egui::Rect::from_min_size(galley_pos, galley.size());
+            st.spans.push(SpanReg {
+                rect,
+                galley,
+                galley_pos,
+                text: text.to_owned(),
+                block_start,
+            });
+            st.frozen_highlight_rects(secondary_down, st.spans.len() - 1)
+        })
     }
 
     /// Extracted selection text, if any (sticky across frames until a new
     /// selection begins, Escape, a press outside every bubble, or consumption).
     pub fn snapshot(ctx: &egui::Context) -> Option<String> {
-        Self::load(ctx).snapshot
+        Self::with_mut(ctx, |st| st.snapshot.clone())
     }
 
     /// The menu acted on the snapshot — drop it so stale text can't resurface.
     pub fn consume(ctx: &egui::Context) {
-        let mut st = Self::load(ctx);
-        st.anchor = None;
-        st.current = None;
-        st.snapshot = None;
-        st.store(ctx);
+        Self::with_mut(ctx, |st| {
+            st.anchor = None;
+            st.current = None;
+            st.snapshot = None;
+        });
     }
 
     /// Sub-rects of span `idx` covered by the *frozen* selection, when the
@@ -202,10 +204,8 @@ impl SelectionCapture {
     /// press frame before any menu exists) the selected geometry is therefore
     /// recomputed from the frozen anchor/endpoints and returned for the
     /// caller to paint.
-    fn frozen_highlight_rects(&self, ctx: &egui::Context, idx: usize) -> Vec<egui::Rect> {
-        let menu_gesture = self.menu_window
-            || self.menu_open
-            || ctx.input(|i| i.pointer.button_down(egui::PointerButton::Secondary));
+    fn frozen_highlight_rects(&self, secondary_down: bool, idx: usize) -> Vec<egui::Rect> {
+        let menu_gesture = self.menu_window || self.menu_open || secondary_down;
         let (Some(anchor), Some(end)) = (self.anchor, self.current) else {
             return Vec::new();
         };
@@ -259,77 +259,79 @@ impl SelectionCapture {
     /// as a selection gesture used to re-anchor on the clicked span and wipe
     /// the just-dragged snapshot before the menu could read it.
     pub fn end_frame(ctx: &egui::Context) {
-        let mut st = Self::load(ctx);
-        let (pressed, press_origin, primary_down, interact_pos, escape) = ctx.input(|i| {
-            (
-                i.pointer.button_pressed(egui::PointerButton::Primary),
-                i.pointer.press_origin(),
-                i.pointer.primary_down(),
-                i.pointer.interact_pos(),
-                i.key_pressed(egui::Key::Escape),
-            )
-        });
-        // Two popup systems: `Memory::popup` (any_popup_open) covers the
-        // egui Popup API; the transcript's own right-click menus are reported
-        // through `note_menu_open` (they never set Memory::popup).
-        let popup_open = ctx.memory(|m| m.any_popup_open()) || st.menu_open;
-        // The self-highlight window tracks the menu *gesture*, not the menu
-        // itself: it opens when the secondary button goes down (the press
-        // frame, before any menu exists) and stays open while the menu is
-        // up, so the frozen selection stays visibly highlighted throughout.
-        let secondary_down = ctx.input(|i| i.pointer.button_down(egui::PointerButton::Secondary));
-        st.menu_window = st.menu_open || secondary_down;
+        // Pointer/key reads stay outside the data-lock closure: a nested
+        // `ctx.memory` under `data_mut` would self-deadlock on the write lock.
+        let (pressed, press_origin, primary_down, interact_pos, escape, secondary_down) =
+            ctx.input(|i| {
+                (
+                    i.pointer.button_pressed(egui::PointerButton::Primary),
+                    i.pointer.press_origin(),
+                    i.pointer.primary_down(),
+                    i.pointer.interact_pos(),
+                    i.key_pressed(egui::Key::Escape),
+                    i.pointer.button_down(egui::PointerButton::Secondary),
+                )
+            });
+        let any_popup = ctx.memory(|m| m.any_popup_open());
+        Self::with_mut(ctx, |st| {
+            // Two popup systems: `Memory::popup` (any_popup_open) covers the
+            // egui Popup API; the transcript's own right-click menus are
+            // reported through `note_menu_open` (they never set Memory::popup).
+            let popup_open = any_popup || st.menu_open;
+            // The self-highlight window tracks the menu *gesture*, not the
+            // menu itself: it opens when the secondary button goes down (the
+            // press frame, before any menu exists) and stays open while the
+            // menu is up, so the frozen selection stays visibly highlighted
+            // throughout.
+            st.menu_window = st.menu_open || secondary_down;
 
-        if escape {
-            st.anchor = None;
-            st.current = None;
-            st.snapshot = None;
-            st.store(ctx);
-            return;
-        }
+            if escape {
+                st.anchor = None;
+                st.current = None;
+                st.snapshot = None;
+                return;
+            }
 
-        if popup_open {
-            // A context menu (or popup) is open: every press is aimed at the
-            // menu, not at the transcript. Freeze the captured state — a
-            // press on a menu item must not restart the capture, and even
-            // tracking the pointer as a drag endpoint would recompose the
-            // selection against the spans the floating menu happens to
-            // overlap, corrupting the snapshot the menu is about to read.
-            st.store(ctx);
-            return;
-        }
+            if popup_open {
+                // A context menu (or popup) is open: every press is aimed at
+                // the menu, not at the transcript. Freeze the captured state —
+                // a press on a menu item must not restart the capture, and
+                // even tracking the pointer as a drag endpoint would recompose
+                // the selection against the spans the floating menu happens to
+                // overlap, corrupting the snapshot the menu is about to read.
+                return;
+            }
 
-        if pressed {
-            if let Some(p) = press_origin {
-                if let Some(anchor) = st.resolve_anchor(p) {
-                    // A press over a span or a bubble starts a fresh capture
-                    // (and invalidates any previous snapshot, like a click
-                    // clearing a selection); anywhere else it deselects.
-                    st.anchor = Some(anchor);
-                    st.current = Some(p);
-                    st.snapshot = None;
-                } else {
-                    st.anchor = None;
-                    st.current = None;
-                    st.snapshot = None;
+            if pressed {
+                if let Some(p) = press_origin {
+                    if let Some(anchor) = st.resolve_anchor(p) {
+                        // A press over a span or a bubble starts a fresh capture
+                        // (and invalidates any previous snapshot, like a click
+                        // clearing a selection); anywhere else it deselects.
+                        st.anchor = Some(anchor);
+                        st.current = Some(p);
+                        st.snapshot = None;
+                    } else {
+                        st.anchor = None;
+                        st.current = None;
+                        st.snapshot = None;
+                    }
                 }
             }
-        }
 
-        if primary_down {
-            if let Some(p) = interact_pos {
-                st.current = Some(p);
+            if primary_down {
+                if let Some(p) = interact_pos {
+                    st.current = Some(p);
+                }
             }
-        }
 
-        if let (Some(anchor), Some(end)) = (st.anchor, st.current) {
-            match st.compose(anchor, end) {
-                Some(text) if !text.trim().is_empty() => st.snapshot = Some(text),
-                _ => st.snapshot = None,
+            if let (Some(anchor), Some(end)) = (st.anchor, st.current) {
+                match st.compose(anchor, end) {
+                    Some(text) if !text.trim().is_empty() => st.snapshot = Some(text),
+                    _ => st.snapshot = None,
+                }
             }
-        }
-
-        st.store(ctx);
+        });
     }
 
     /// Resolve a *press* position to a `(span, char)` anchor. Direct span hits

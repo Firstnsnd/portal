@@ -360,18 +360,74 @@ impl SftpBrowser {
         self.show_hidden_files = !self.show_hidden_files;
         self.selection.clear();
     }
+}
 
-    /// Get filtered entries (hides dotfiles if show_hidden_files is false).
-    pub fn filtered_entries(&self) -> Vec<SftpEntry> {
-        if self.show_hidden_files {
-            self.entries.clone()
-        } else {
-            self.entries
-                .iter()
-                .filter(|e| !e.name.starts_with('.'))
-                .cloned()
-                .collect()
+/// Indices of the entries the panel should render, in display order.
+///
+/// Selection indices across the whole SFTP view index this *visible* listing
+/// (what the panel rendered), so every consumer maps its selection through
+/// these indices instead of deep-cloning a filtered `Vec<SftpEntry>`.
+///
+/// The name-prefix rule matches the remote browser's dotfile filter. The
+/// local browser applies its per-OS predicate at refresh time, so its stored
+/// entries are already filtered — applying this rule to them is an identity
+/// map in both toggle states, keeping one code path for both sides.
+pub fn visible_indices(entries: &[SftpEntry], show_hidden: bool) -> Vec<u32> {
+    if show_hidden {
+        (0..entries.len()).map(|i| i as u32).collect()
+    } else {
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.name.starts_with('.'))
+            .map(|(i, _)| i as u32)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sftp::types::SftpEntryKind;
+
+    fn entry(name: &str, kind: SftpEntryKind) -> SftpEntry {
+        SftpEntry {
+            name: name.to_string(),
+            kind,
+            size: None,
+            permissions: None,
+            modified: None,
         }
+    }
+
+    #[test]
+    fn visible_indices_skip_dotfiles_when_hidden_off() {
+        let entries = [
+            entry("a.txt", SftpEntryKind::File),
+            entry(".git", SftpEntryKind::Directory),
+            entry("b.txt", SftpEntryKind::File),
+        ];
+        assert_eq!(visible_indices(&entries, false), vec![0, 2]);
+        assert_eq!(visible_indices(&entries, true), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn visible_indices_preserve_display_order() {
+        // Indices are ascending positions in the stored listing — the panel's
+        // row order must not change versus the old filtered clone.
+        let entries = [
+            entry("z", SftpEntryKind::File),
+            entry(".hidden", SftpEntryKind::File),
+            entry("a", SftpEntryKind::File),
+        ];
+        assert_eq!(visible_indices(&entries, false), vec![0, 2]);
+    }
+
+    #[test]
+    fn visible_indices_empty_listing_is_empty() {
+        let entries: [SftpEntry; 0] = [];
+        assert!(visible_indices(&entries, false).is_empty());
+        assert!(visible_indices(&entries, true).is_empty());
     }
 }
 

@@ -5,6 +5,7 @@ pub mod cast;
 mod color;
 mod grid;
 pub mod metrics;
+mod search_index;
 mod session;
 mod types;
 pub mod url;

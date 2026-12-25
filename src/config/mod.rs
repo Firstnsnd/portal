@@ -919,8 +919,13 @@ pub fn save_credentials(path: &Path, credentials: &[Credential]) {
 
 /// Migrate hosts with embedded AuthMethod to credential-based references.
 /// Creates Credential entities, re-keys keychain entries from old→new scheme,
-/// and sets `credential_id` on each host. Idempotent (skips already-migrated hosts).
-pub fn migrate_hosts_to_credentials(hosts: &mut [HostEntry], credentials: &mut Vec<Credential>) {
+/// and sets `credential_id` on each host. Idempotent (skips already-migrated
+/// hosts). Returns whether anything changed, so callers can skip the save on
+/// the normal already-migrated path.
+pub fn migrate_hosts_to_credentials(
+    hosts: &mut [HostEntry],
+    credentials: &mut Vec<Credential>,
+) -> bool {
     let mut changed = false;
 
     for host in hosts.iter_mut() {
@@ -1015,6 +1020,7 @@ pub fn migrate_hosts_to_credentials(hosts: &mut [HostEntry], credentials: &mut V
             credentials.len()
         );
     }
+    changed
 }
 
 // ── Config directory ────────────────────────────────────────────────

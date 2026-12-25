@@ -32,6 +32,17 @@ use crate::ui::views::sftp::{apply_selection_action, render_breadcrumbs, render_
 use crate::ui::views::sftp::{ClipboardRequest, DragPayload, MoveToDirRequest, SelectionAction};
 use crate::ui::widgets;
 
+/// Map a visible-listing index to its entry. Selection indices across the
+/// SFTP view index the *visible* listing (what the panel rendered), so every
+/// consumer resolves entries through [`crate::sftp::visible_indices`] output.
+fn visible_entry<'a>(
+    entries: &'a [crate::sftp::SftpEntry],
+    visible: &[u32],
+    i: usize,
+) -> Option<&'a crate::sftp::SftpEntry> {
+    visible.get(i).and_then(|&vi| entries.get(vi as usize))
+}
+
 /// Render SFTP view for this window
 pub fn render_sftp_view(
     window: &mut AppWindow,
@@ -247,10 +258,14 @@ pub fn render_sftp_view(
                 });
             });
 
-            let filtered_entries = window.local_browser_left.filtered_entries();
+            let visible = crate::sftp::visible_indices(
+                &window.local_browser_left.entries,
+                window.local_browser_left.show_hidden_files,
+            );
             render_file_panel(
                 ui,
-                &filtered_entries,
+                &window.local_browser_left.entries,
+                &visible,
                 &window.local_browser_left.selection,
                 &mut local_left_navigate_to,
                 &mut local_left_selection_action,
@@ -533,18 +548,20 @@ pub fn render_sftp_view(
                             }
                             let _refresh_start_to_set = new_refresh_start;
 
-                            let selection = browser.selection.clone();
-                            let current_path = browser.current_path.clone();
-                            let filtered_entries = browser.filtered_entries();
+                            let visible = crate::sftp::visible_indices(
+                                &browser.entries,
+                                browser.show_hidden_files,
+                            );
                             render_file_panel(
                                 ui,
-                                &filtered_entries,
-                                &selection,
+                                &browser.entries,
+                                &visible,
+                                &browser.selection,
                                 &mut left_remote_navigate_to,
                                 &mut left_remote_selection_action,
                                 false,
                                 SftpPanel::LeftRemote,
-                                &current_path,
+                                &browser.current_path,
                                 cx.theme,
                                 &mut left_remote_ctx_menu_req,
                                 &mut left_remote_open_file_req,
@@ -692,10 +709,14 @@ pub fn render_sftp_view(
                 });
             });
 
-            let filtered_entries = window.local_browser_right.filtered_entries();
+            let visible = crate::sftp::visible_indices(
+                &window.local_browser_right.entries,
+                window.local_browser_right.show_hidden_files,
+            );
             render_file_panel(
                 ui,
-                &filtered_entries,
+                &window.local_browser_right.entries,
+                &visible,
                 &window.local_browser_right.selection,
                 &mut local_right_navigate_to,
                 &mut local_right_selection_action,
@@ -970,18 +991,20 @@ pub fn render_sftp_view(
                                 browser.navigate(&path);
                             }
 
-                            let selection = browser.selection.clone();
-                            let current_path = browser.current_path.clone();
-                            let filtered_entries = browser.filtered_entries();
+                            let visible = crate::sftp::visible_indices(
+                                &browser.entries,
+                                browser.show_hidden_files,
+                            );
                             render_file_panel(
                                 ui,
-                                &filtered_entries,
-                                &selection,
+                                &browser.entries,
+                                &visible,
+                                &browser.selection,
                                 &mut remote_navigate_to,
                                 &mut remote_selection_action,
                                 false,
                                 SftpPanel::RightRemote,
-                                &current_path,
+                                &browser.current_path,
                                 cx.theme,
                                 &mut remote_ctx_menu_req,
                                 &mut remote_open_file_req,
@@ -1069,7 +1092,11 @@ pub fn render_sftp_view(
         }
     }
     if let Some(action) = local_left_selection_action {
-        let count = window.local_browser_left.filtered_entries().len();
+        let count = crate::sftp::visible_indices(
+            &window.local_browser_left.entries,
+            window.local_browser_left.show_hidden_files,
+        )
+        .len();
         apply_selection_action(&mut window.local_browser_left.selection, action, count);
     }
 
@@ -1092,7 +1119,11 @@ pub fn render_sftp_view(
         }
     }
     if let Some(action) = local_right_selection_action {
-        let count = window.local_browser_right.filtered_entries().len();
+        let count = crate::sftp::visible_indices(
+            &window.local_browser_right.entries,
+            window.local_browser_right.show_hidden_files,
+        )
+        .len();
         apply_selection_action(&mut window.local_browser_right.selection, action, count);
     }
 
@@ -1113,7 +1144,13 @@ pub fn render_sftp_view(
             }
         }
         if let Some(action) = left_remote_selection_action {
-            let count = window.sftp_browser_left.as_ref().unwrap().entries.len();
+            let browser = window.sftp_browser_left.as_ref().unwrap();
+            // The panel renders the *visible* listing; selection indices are
+            // positions in it, so SelectAll must cover exactly those rows
+            // (not the stored listing — hidden entries would be unreachable
+            // phantom selections).
+            let count =
+                crate::sftp::visible_indices(&browser.entries, browser.show_hidden_files).len();
             apply_selection_action(
                 &mut window.sftp_browser_left.as_mut().unwrap().selection,
                 action,
@@ -1136,7 +1173,11 @@ pub fn render_sftp_view(
             }
         }
         if let Some(action) = remote_selection_action {
-            let count = window.sftp_browser.as_ref().unwrap().entries.len();
+            let browser = window.sftp_browser.as_ref().unwrap();
+            // Visible count, not the stored listing: hidden entries must not
+            // become unreachable phantom selections (see left remote above).
+            let count =
+                crate::sftp::visible_indices(&browser.entries, browser.show_hidden_files).len();
             apply_selection_action(
                 &mut window.sftp_browser.as_mut().unwrap().selection,
                 action,
@@ -1381,13 +1422,18 @@ pub fn render_sftp_view(
 
     // ── Handle delete key requests ──
     if local_left_delete_request {
-        let filtered = window.local_browser_left.filtered_entries();
-        let names: Vec<String> = window
-            .local_browser_left
+        let browser = &window.local_browser_left;
+        let visible = crate::sftp::visible_indices(&browser.entries, browser.show_hidden_files);
+        let names: Vec<String> = browser
             .selection
             .selected
             .iter()
-            .filter_map(|&i| filtered.get(i).map(|e| e.name.clone()))
+            .filter_map(|&i| {
+                visible
+                    .get(i)
+                    .and_then(|&vi| browser.entries.get(vi as usize))
+                    .map(|e| e.name.clone())
+            })
             .collect();
         if !names.is_empty() {
             window.sftp_confirm_delete = Some(SftpConfirmDelete {
@@ -1398,12 +1444,17 @@ pub fn render_sftp_view(
     }
     if remote_delete_request {
         if let Some(ref mut browser) = window.sftp_browser {
-            let filtered = browser.filtered_entries();
+            let visible = crate::sftp::visible_indices(&browser.entries, browser.show_hidden_files);
             let names: Vec<String> = browser
                 .selection
                 .selected
                 .iter()
-                .filter_map(|&i| filtered.get(i).map(|e| e.name.clone()))
+                .filter_map(|&i| {
+                    visible
+                        .get(i)
+                        .and_then(|&vi| browser.entries.get(vi as usize))
+                        .map(|e| e.name.clone())
+                })
                 .collect();
             if !names.is_empty() {
                 window.sftp_confirm_delete = Some(SftpConfirmDelete {
@@ -1415,12 +1466,17 @@ pub fn render_sftp_view(
     }
     if left_remote_delete_request {
         if let Some(ref mut browser) = window.sftp_browser_left {
-            let filtered = browser.filtered_entries();
+            let visible = crate::sftp::visible_indices(&browser.entries, browser.show_hidden_files);
             let names: Vec<String> = browser
                 .selection
                 .selected
                 .iter()
-                .filter_map(|&i| filtered.get(i).map(|e| e.name.clone()))
+                .filter_map(|&i| {
+                    visible
+                        .get(i)
+                        .and_then(|&vi| browser.entries.get(vi as usize))
+                        .map(|e| e.name.clone())
+                })
                 .collect();
             if !names.is_empty() {
                 window.sftp_confirm_delete = Some(SftpConfirmDelete {
@@ -1519,22 +1575,22 @@ pub fn render_sftp_view(
         } else {
             vec![]
         };
-        let filtered = window.local_browser_left.filtered_entries();
+        let visible = crate::sftp::visible_indices(
+            &window.local_browser_left.entries,
+            window.local_browser_left.show_hidden_files,
+        );
+        let entries = &window.local_browser_left.entries;
         let names: Vec<String> = indices
             .iter()
-            .filter_map(|&i| filtered.get(i).map(|e| e.name.clone()))
+            .filter_map(|&i| visible_entry(entries, &visible, i).map(|e| e.name.clone()))
             .collect();
         let all_dirs = !indices.is_empty()
-            && indices.iter().all(|&i| {
-                filtered
-                    .get(i)
-                    .is_some_and(|e| e.kind == SftpEntryKind::Directory)
-            });
-        let any_dirs = indices.iter().any(|&i| {
-            filtered
-                .get(i)
-                .is_some_and(|e| e.kind == SftpEntryKind::Directory)
-        });
+            && indices
+                .iter()
+                .all(|&i| visible_entry(entries, &visible, i).is_some_and(|e| e.kind == SftpEntryKind::Directory));
+        let any_dirs = indices
+            .iter()
+            .any(|&i| visible_entry(entries, &visible, i).is_some_and(|e| e.kind == SftpEntryKind::Directory));
         window.sftp_context_menu = Some(SftpContextMenu {
             pos,
             panel: SftpPanel::LeftLocal,
@@ -1561,22 +1617,22 @@ pub fn render_sftp_view(
         } else {
             vec![]
         };
-        let filtered = window.local_browser_right.filtered_entries();
+        let visible = crate::sftp::visible_indices(
+            &window.local_browser_right.entries,
+            window.local_browser_right.show_hidden_files,
+        );
+        let entries = &window.local_browser_right.entries;
         let names: Vec<String> = indices
             .iter()
-            .filter_map(|&i| filtered.get(i).map(|e| e.name.clone()))
+            .filter_map(|&i| visible_entry(entries, &visible, i).map(|e| e.name.clone()))
             .collect();
         let all_dirs = !indices.is_empty()
-            && indices.iter().all(|&i| {
-                filtered
-                    .get(i)
-                    .is_some_and(|e| e.kind == SftpEntryKind::Directory)
-            });
-        let any_dirs = indices.iter().any(|&i| {
-            filtered
-                .get(i)
-                .is_some_and(|e| e.kind == SftpEntryKind::Directory)
-        });
+            && indices
+                .iter()
+                .all(|&i| visible_entry(entries, &visible, i).is_some_and(|e| e.kind == SftpEntryKind::Directory));
+        let any_dirs = indices
+            .iter()
+            .any(|&i| visible_entry(entries, &visible, i).is_some_and(|e| e.kind == SftpEntryKind::Directory));
         window.sftp_context_menu = Some(SftpContextMenu {
             pos,
             panel: SftpPanel::RightLocal,
@@ -1598,22 +1654,24 @@ pub fn render_sftp_view(
             } else {
                 vec![]
             };
-            let filtered = browser.filtered_entries();
+            let visible = crate::sftp::visible_indices(&browser.entries, browser.show_hidden_files);
             let names: Vec<String> = indices
                 .iter()
-                .filter_map(|&i| filtered.get(i).map(|e| e.name.clone()))
+                .filter_map(|&i| visible_entry(&browser.entries, &visible, i).map(|e| e.name.clone()))
                 .collect();
             let all_dirs = !indices.is_empty()
-                && indices.iter().all(|&i| {
-                    filtered
-                        .get(i)
+                && indices
+                    .iter()
+                    .all(|&i| {
+                        visible_entry(&browser.entries, &visible, i)
+                            .is_some_and(|e| e.kind == SftpEntryKind::Directory)
+                    });
+            let any_dirs = indices
+                .iter()
+                .any(|&i| {
+                    visible_entry(&browser.entries, &visible, i)
                         .is_some_and(|e| e.kind == SftpEntryKind::Directory)
                 });
-            let any_dirs = indices.iter().any(|&i| {
-                filtered
-                    .get(i)
-                    .is_some_and(|e| e.kind == SftpEntryKind::Directory)
-            });
             window.sftp_context_menu = Some(SftpContextMenu {
                 pos,
                 panel: SftpPanel::RightRemote,
@@ -1636,22 +1694,24 @@ pub fn render_sftp_view(
             } else {
                 vec![]
             };
-            let filtered = browser.filtered_entries();
+            let visible = crate::sftp::visible_indices(&browser.entries, browser.show_hidden_files);
             let names: Vec<String> = indices
                 .iter()
-                .filter_map(|&i| filtered.get(i).map(|e| e.name.clone()))
+                .filter_map(|&i| visible_entry(&browser.entries, &visible, i).map(|e| e.name.clone()))
                 .collect();
             let all_dirs = !indices.is_empty()
-                && indices.iter().all(|&i| {
-                    filtered
-                        .get(i)
+                && indices
+                    .iter()
+                    .all(|&i| {
+                        visible_entry(&browser.entries, &visible, i)
+                            .is_some_and(|e| e.kind == SftpEntryKind::Directory)
+                    });
+            let any_dirs = indices
+                .iter()
+                .any(|&i| {
+                    visible_entry(&browser.entries, &visible, i)
                         .is_some_and(|e| e.kind == SftpEntryKind::Directory)
                 });
-            let any_dirs = indices.iter().any(|&i| {
-                filtered
-                    .get(i)
-                    .is_some_and(|e| e.kind == SftpEntryKind::Directory)
-            });
             window.sftp_context_menu = Some(SftpContextMenu {
                 pos,
                 panel: SftpPanel::LeftRemote,
@@ -1889,37 +1949,47 @@ pub fn render_sftp_view(
     // Each panel routes through the editor occupying its own half — the old
     // path hardcoded the left/right browsers and opened the wrong file.
     if let Some(idx) = local_left_open_file_req {
-        let filtered = window.local_browser_left.filtered_entries();
-        if let Some(entry) = filtered.get(idx) {
+        let visible = crate::sftp::visible_indices(
+            &window.local_browser_left.entries,
+            window.local_browser_left.show_hidden_files,
+        );
+        if let Some(entry) = visible_entry(&window.local_browser_left.entries, &visible, idx) {
             if entry.kind != SftpEntryKind::Directory {
-                open_editor_in_side(window, SftpPanel::LeftLocal, &entry.name.clone());
+                let name = entry.name.clone();
+                open_editor_in_side(window, SftpPanel::LeftLocal, &name);
             }
         }
     }
     if let Some(idx) = local_right_open_file_req {
-        let filtered = window.local_browser_right.filtered_entries();
-        if let Some(entry) = filtered.get(idx) {
+        let visible = crate::sftp::visible_indices(
+            &window.local_browser_right.entries,
+            window.local_browser_right.show_hidden_files,
+        );
+        if let Some(entry) = visible_entry(&window.local_browser_right.entries, &visible, idx) {
             if entry.kind != SftpEntryKind::Directory {
-                open_editor_in_side(window, SftpPanel::RightLocal, &entry.name.clone());
+                let name = entry.name.clone();
+                open_editor_in_side(window, SftpPanel::RightLocal, &name);
             }
         }
     }
     if let Some(idx) = remote_open_file_req {
         if let Some(ref mut browser) = window.sftp_browser {
-            let filtered = browser.filtered_entries();
-            if let Some(entry) = filtered.get(idx) {
+            let visible = crate::sftp::visible_indices(&browser.entries, browser.show_hidden_files);
+            if let Some(entry) = visible_entry(&browser.entries, &visible, idx) {
                 if entry.kind != SftpEntryKind::Directory {
-                    open_editor_in_side(window, SftpPanel::RightRemote, &entry.name.clone());
+                    let name = entry.name.clone();
+                    open_editor_in_side(window, SftpPanel::RightRemote, &name);
                 }
             }
         }
     }
     if let Some(idx) = left_remote_open_file_req {
         if let Some(ref mut browser) = window.sftp_browser_left {
-            let filtered = browser.filtered_entries();
-            if let Some(entry) = filtered.get(idx) {
+            let visible = crate::sftp::visible_indices(&browser.entries, browser.show_hidden_files);
+            if let Some(entry) = visible_entry(&browser.entries, &visible, idx) {
                 if entry.kind != SftpEntryKind::Directory {
-                    open_editor_in_side(window, SftpPanel::LeftRemote, &entry.name.clone());
+                    let name = entry.name.clone();
+                    open_editor_in_side(window, SftpPanel::LeftRemote, &name);
                 }
             }
         }

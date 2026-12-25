@@ -241,7 +241,9 @@ impl PortalApp {
         });
 
         if changed {
-            self.save_settings_to_disk();
+            // Debounced: a slider drag sets `changed` every frame, and a
+            // per-frame fsync'd write would hammer the disk for the drag.
+            self.mark_settings_dirty();
         }
     }
 
@@ -492,15 +494,11 @@ impl PortalApp {
             }
             let mut count = 0usize;
             let mut total: u64 = 0;
-            if let Ok(entries) = std::fs::read_dir(&dir) {
-                for e in entries.flatten() {
-                    if e.path().extension().and_then(|x| x.to_str()) == Some("cast") {
-                        if let Ok(m) = e.metadata() {
-                            count += 1;
-                            total += m.len();
-                        }
-                    }
-                }
+            // Shared, TTL-cached scan with the replay page (read_dir + header
+            // peeks are file I/O — not per-frame work).
+            for r in crate::ui::views::replay_view::cached_recordings(ui.ctx()).iter() {
+                count += 1;
+                total += r.size_bytes();
             }
             ui.label(
                 egui::RichText::new(format!(

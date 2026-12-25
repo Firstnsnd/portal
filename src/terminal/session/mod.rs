@@ -96,7 +96,7 @@ pub(crate) fn feed_chunk(
         grid: &mut grid,
         attrs,
     };
-    for &byte in &display {
+    for &byte in display.iter() {
         parser.advance(&mut handler, byte);
     }
     // One bump per chunk (not per byte): the renderer's visible-rows cache

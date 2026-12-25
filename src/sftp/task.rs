@@ -11,6 +11,13 @@ use crate::sftp::types::{
 };
 use crate::ssh::AuthPromptBridge;
 
+/// Download-side remote READ chunk. A larger read means fewer stop-and-wait
+/// round trips per byte on high-RTT links; a server that caps the response
+/// simply short-reads, which the transfer loops already handle. Upload-side
+/// buffers intentionally stay at 64 KiB — the pipelining/upload-chunking
+/// decision (2026-10-30 rollback) is untouched.
+const DOWNLOAD_READ_CHUNK: usize = 256 * 1024;
+
 /// Open an SFTP subsystem channel on an EXISTING, already-authenticated SSH
 /// connection (a terminal pane's own session) — no second connection, no
 /// re-auth, and a 2FA session stays untouched. The AI agent's remote file
@@ -269,7 +276,14 @@ async fn sftp_task_inner(
             }
             Some(SftpCommand::ListDir(path)) => {
                 const OP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-                let canonical =
+                // Absolute paths skip the realpath round trip: every listing
+                // used to pay one extra network RTT to canonicalize a path
+                // the UI/agent already produced as absolute. Relative paths
+                // (".", "~") still canonicalize. A broken symlink fails
+                // realpath anyway, so the fallback path is unchanged.
+                let canonical = if path.starts_with('/') {
+                    path.clone()
+                } else {
                     match tokio::time::timeout(OP_TIMEOUT, sftp.canonicalize(&path)).await {
                         Ok(Ok(p)) => p,
                         Ok(Err(_)) => path.clone(),
@@ -278,7 +292,8 @@ async fn sftp_task_inner(
                             let _ = resp_tx.send(SftpResponse::Disconnected);
                             break;
                         }
-                    };
+                    }
+                };
                 match tokio::time::timeout(OP_TIMEOUT, list_dir(&sftp, &canonical, &resp_tx)).await
                 {
                     Ok(Ok(())) => {}
@@ -858,7 +873,7 @@ pub async fn download_file(
     // instead of waiting for the first 100ms-throttled update.
     let _ = resp_tx.send(SftpResponse::Progress(progress.clone()));
 
-    let mut buffer = vec![0u8; 65536];
+    let mut buffer = vec![0u8; DOWNLOAD_READ_CHUNK];
     let mut last_progress_time = std::time::Instant::now();
 
     loop {
@@ -1243,7 +1258,7 @@ async fn download_file_for_dir(
         .await
         .map_err(|e| format!("Cannot create local file: {}", e))?;
 
-    let mut buffer = vec![0u8; 65536];
+    let mut buffer = vec![0u8; DOWNLOAD_READ_CHUNK];
     let mut transferred = 0u64;
     let mut last_progress_time = std::time::Instant::now();
 
