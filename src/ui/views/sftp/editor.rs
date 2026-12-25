@@ -289,23 +289,35 @@ pub fn render_embedded_editor(
                 ui.label(egui::RichText::new(cx.language.t("loading")).color(cx.theme.fg_dim));
             });
         } else if has_error {
-            egui::Frame {
-                fill: cx.theme.bg_primary,
-                inner_margin: egui::Margin::same(20.0),
-                ..Default::default()
-            }
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let _ = icons::show(ui, Icon::TriangleAlert, IconStyle::INLINE, cx.theme.red);
-                    ui.add_space(6.0);
+            // Centered like the loading state, with the message in an
+            // explicitly-bounded child Ui. egui wraps labels at the child's
+            // available width; a `ui.horizontal` never wraps, so the old
+            // error row painted a long SFTP failure straight out of the
+            // editor half and over its neighbors. The inner rect both caps
+            // the text run (readability on wide halves) and centers every
+            // child deterministically — `vertical_centered` + `set_max_width`
+            // mis-positions wrapped galleys in egui 0.29.
+            let body = ui.available_rect_before_wrap();
+            let wrap_w = (body.width() - 40.0).min(460.0).max(120.0);
+            let inner = egui::Rect::from_min_max(
+                egui::pos2(body.center().x - wrap_w / 2.0, body.min.y),
+                egui::pos2(body.center().x + wrap_w / 2.0, body.max.y),
+            );
+            ui.allocate_new_ui(
+                egui::UiBuilder::new()
+                    .max_rect(inner)
+                    .layout(egui::Layout::top_down(egui::Align::Center)),
+                |ui| {
+                    ui.add_space(60.0);
+                    let _ =
+                        icons::show(ui, Icon::TriangleAlert, IconStyle::INLINE, cx.theme.red);
+                    ui.add_space(8.0);
                     ui.label(
                         egui::RichText::new(&editor.error)
                             .color(cx.theme.red)
                             .size(12.0),
                     );
-                });
-                ui.add_space(16.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(16.0);
                     if ui
                         .add(
                             egui::Button::new(
@@ -321,8 +333,8 @@ pub fn render_embedded_editor(
                     {
                         out.close = true;
                     }
-                });
-            });
+                },
+            );
         } else {
             let body = ui.available_rect_before_wrap();
             let gutter_w = 44.0_f32.min(body.width() * 0.25).max(24.0);
@@ -745,6 +757,110 @@ mod tests {
             rect.height() >= 660.0,
             "height fill must survive long content (got {})",
             rect.height()
+        );
+    }
+
+    /// Headless render proof for the OPEN-FAILED state: the message renders
+    /// centered and WRAPPED, so every painted text galley stays inside the
+    /// editor's own half. The old layout drew the error in a `ui.horizontal`
+    /// (which never wraps), so a long SFTP failure message painted straight
+    /// out of the editor and over the neighboring panel.
+    #[test]
+    fn error_state_message_wraps_inside_the_half() {
+        use crate::config::{ConnectionRecord, Credential, HostEntry, Snippet};
+        use crate::llm::types::LlmConfig;
+        use crate::ui::i18n::Language;
+        use crate::ui::pane_view::WindowContext;
+        use crate::ui::theme::ThemePreset;
+
+        let mut hosts = Vec::<HostEntry>::new();
+        let mut credentials = Vec::<Credential>::new();
+        let mut snippets = Vec::<Snippet>::new();
+        let mut history = Vec::<ConnectionRecord>::new();
+        let hosts_file = std::path::PathBuf::from("/tmp/portal-test-hosts.json");
+        let theme = ThemePreset::TokyoNight.colors();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let llm_config = LlmConfig::default();
+        let host_sftp_support = std::collections::HashMap::new();
+        let cx = WindowContext::new(
+            &mut hosts,
+            &mut credentials,
+            &mut snippets,
+            &mut history,
+            &hosts_file,
+            &hosts_file,
+            &theme,
+            Language::English,
+            &runtime,
+            13.0,
+            &llm_config,
+            &host_sftp_support,
+        );
+
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        // A path-including SFTP-style failure, long enough to overflow a
+        // 600-px half if it is ever laid out without wrapping again.
+        let long_error = format!(
+            "SFTP read failed: permission denied (status 3): {}",
+            "/srv/deep/nested/path/".repeat(30)
+        );
+        let half_max_x = 1200.0 / 2.0 - 1.0;
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none())
+                .show(ctx, |ui| {
+                    let full = ui.available_rect_before_wrap();
+                    let half_rect = egui::Rect::from_min_size(
+                        full.min,
+                        egui::vec2(full.width() / 2.0 - 1.0, full.height()),
+                    );
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(half_rect), |ui| {
+                        let mut editor = SftpEmbeddedEditor {
+                            panel: SftpPanel::LeftLocal,
+                            file_path: "/tmp/nope.txt".to_string(),
+                            file_name: "nope.txt".to_string(),
+                            directory: "/tmp".to_string(),
+                            content: String::new(),
+                            original_content: String::new(),
+                            loading: false,
+                            error: long_error.clone(),
+                            confirm_close: false,
+                        };
+                        render_embedded_editor(&mut editor, "left", ui, &cx);
+                    });
+                });
+        });
+
+        // Every painted TEXT galley (title strip + error message) must sit
+        // inside the editor's half; anything wider means the message escaped
+        // its panel again.
+        let mut saw_text = false;
+        let mut worst = 0.0_f32;
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                saw_text = true;
+                // A galley's `pos` is only its top-left corner when the
+                // LayoutJob's halign is LEFT; for halign CENTER (what
+                // vertical_centered gives a Label) the pos is the row's
+                // center anchor and `galley.rect` spans [-w/2, +w/2]
+                // (epaint: "Align::Center: rect.center() == 0.0"). The
+                // painted bounds are therefore galley.rect translated by
+                // pos — pos..pos+size would miss the left half.
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                worst = worst.max(rect.max.x);
+            }
+        }
+        assert!(saw_text, "the error state must paint its message");
+        assert!(
+            worst <= half_max_x,
+            "error text must wrap inside the editor half (want ≤{half_max_x}, got {worst})"
         );
     }
 }
