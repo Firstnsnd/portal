@@ -278,6 +278,16 @@ pub async fn connect_via_jump(
 /// without this the session would stall in Connecting forever.
 const EXEC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Whether an agent-SFTP open error is final, i.e. no retry can change the
+/// outcome: the server rejected the `sftp` subsystem itself (`open_agent_sftp`
+/// maps that to "SFTP subsystem request failed: …"). Everything else —
+/// timeouts, channel-open refusals (MaxSessions), SFTP session setup errors —
+/// is transient, and the connect-time task keeps retrying until the channel
+/// opens or the connection dies.
+fn agent_sftp_error_is_final(err: &str) -> bool {
+    err.contains("subsystem request failed")
+}
+
 /// Execute a one-off command over an open SSH handle and return stdout.
 async fn exec_command(
     handle: &Arc<russh::client::Handle<SshClient>>,
@@ -975,27 +985,65 @@ impl SshSession {
 
         // 5b-bis. Agent file channel: open the SFTP subsystem on THIS
         // connection (no re-auth) so the AI agent's file tools target the
-        // pane's own host. Best-effort — a server without the subsystem
-        // (or a slow one) simply leaves the slot empty and the agent's
-        // remote calls report "no remote session connected" instead of
-        // silently falling back to the local machine.
+        // pane's own host. Best-effort with retries: a slow server or a
+        // transient channel-open refusal (e.g. MaxSessions) must not leave
+        // the agent without a file endpoint for the whole session, so
+        // transient failures are retried every 5 s until the channel opens
+        // or the connection dies (the `alive` check also kills the loop on
+        // teardown). A definitive subsystem rejection stops the loop — the
+        // server simply does not offer sftp-server and no retry can change
+        // that; the slot stays empty and the agent's remote calls report
+        // "no remote session connected" instead of silently falling back to
+        // the local machine.
         let agent_slot = Arc::clone(&agent_sftp);
         let agent_handle = Arc::clone(&handle);
+        let agent_alive = Arc::clone(&alive);
         tokio::spawn(async move {
-            let opened = tokio::time::timeout(EXEC_TIMEOUT, async {
-                crate::sftp::open_agent_sftp(&agent_handle).await
-            })
-            .await;
-            match opened {
-                Ok(Ok(sftp)) => {
-                    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-                    tokio::spawn(crate::sftp::agent_sftp_dispatcher(sftp, rx));
-                    if let Ok(mut slot) = agent_slot.lock() {
-                        *slot = Some(tx);
+            let mut attempts = 0u32;
+            loop {
+                let opened = tokio::time::timeout(EXEC_TIMEOUT, async {
+                    crate::sftp::open_agent_sftp(&agent_handle).await
+                })
+                .await;
+                match opened {
+                    Ok(Ok(sftp)) => {
+                        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                        tokio::spawn(crate::sftp::agent_sftp_dispatcher(sftp, rx));
+                        if let Ok(mut slot) = agent_slot.lock() {
+                            *slot = Some(tx);
+                        }
+                        return;
+                    }
+                    Ok(Err(e)) if agent_sftp_error_is_final(&e) => {
+                        log::info!("Agent SFTP channel unavailable: {e}");
+                        return;
+                    }
+                    // Transient: retry until it opens or the session ends.
+                    // First failure logs at info, repeats at debug so a
+                    // flapping server cannot spam the log.
+                    Ok(Err(e)) => {
+                        if attempts == 0 {
+                            log::info!("Agent SFTP channel open failed ({e}); retrying every 5s");
+                        } else {
+                            log::debug!("Agent SFTP channel open failed ({e}); retrying");
+                        }
+                    }
+                    Err(_) => {
+                        if attempts == 0 {
+                            log::info!("Agent SFTP channel open timed out; retrying every 5s");
+                        } else {
+                            log::debug!("Agent SFTP channel open timed out; retrying");
+                        }
                     }
                 }
-                Ok(Err(e)) => log::info!("Agent SFTP channel unavailable: {e}"),
-                Err(_) => log::info!("Agent SFTP channel open timed out"),
+                if !agent_alive.load(Ordering::Relaxed) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                if !agent_alive.load(Ordering::Relaxed) {
+                    return;
+                }
+                attempts += 1;
             }
         });
         tokio::spawn(async move {
@@ -1668,7 +1716,7 @@ pub fn remove_known_hosts_key(host: &str, port: u16) -> Result<usize, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_remote_shell;
+    use super::{agent_sftp_error_is_final, resolve_remote_shell};
 
     #[test]
     fn prefers_shell_var_when_set() {
@@ -1715,5 +1763,24 @@ mod tests {
     fn both_empty_resolves_none() {
         assert_eq!(resolve_remote_shell("", ""), None);
         assert_eq!(resolve_remote_shell("   ", "\n\t"), None);
+    }
+
+    #[test]
+    fn agent_sftp_subsystem_rejection_is_final() {
+        // open_agent_sftp maps the server's subsystem refusal to this string;
+        // retrying a server without sftp-server cannot succeed.
+        assert!(agent_sftp_error_is_final(
+            "SFTP subsystem request failed: unknown subsystem"
+        ));
+    }
+
+    #[test]
+    fn agent_sftp_transient_errors_are_retryable() {
+        // Channel-open refusals (MaxSessions), timeouts surfacing as session
+        // setup failures — all worth retrying.
+        assert!(!agent_sftp_error_is_final("Channel open failed: dismissed"));
+        assert!(!agent_sftp_error_is_final(
+            "SFTP session failed: disconnected"
+        ));
     }
 }

@@ -41,7 +41,11 @@ conversation must not change capabilities mid-turn.
   remote host through an SFTP channel opened **on that very connection**
   (no second connection, no re-auth — a 2FA session is untouched; the
   channel opens when the session connects and closes with it), a local pane
-  targets the machine Portal runs on. The `scope` argument is **optional**:
+  targets the machine Portal runs on. The channel open retries transient
+  failures (slow server, momentary channel refusal) every 5 s for the
+  session's lifetime; a server that definitively rejects the `sftp`
+  subsystem is not retried, and the agent's remote calls then report "no
+  remote session connected". The `scope` argument is **optional**:
   omitted (the normal case) means the focused pane's host; pass `local` or
   `remote` only to explicitly cross over. A remote-targeted call with no
   channel available fails with "no remote session connected" — it never
