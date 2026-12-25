@@ -5,6 +5,7 @@
 
 use crate::sftp::{FileSelection, SftpEntry, SftpEntryKind};
 use crate::ui::i18n::Language;
+use crate::ui::icons::{entry_icon, paint_folder_wash, paint_left_centered, IconStyle};
 use crate::ui::theme::ThemeColors;
 use crate::ui::types::sftp_types::SftpPanel;
 use crate::ui::views::sftp::format::{format_file_size, format_modified, format_permissions};
@@ -408,19 +409,20 @@ pub fn render_file_panel(
                         ui.painter().rect_filled(focus_rect, 0.0, theme.accent);
                     }
 
-                    // Icon
-                    let icon = match entry.kind {
-                        SftpEntryKind::Directory => "\u{1F4C1}",
-                        SftpEntryKind::Symlink => "\u{1F517}",
-                        _ => "\u{1F4C4}",
-                    };
-                    ui.painter().text(
-                        egui::pos2(rect.min.x + 8.0, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        icon,
-                        egui::FontId::proportional(11.0),
-                        theme.fg_dim,
-                    );
+                    // Icon — Lucide row glyph; directories get the spec's
+                    // translucent accent wash behind the stroke icon.
+                    let icon =
+                        entry_icon(&entry.name, is_dir, entry.kind == SftpEntryKind::Symlink);
+                    let icon_pos = egui::pos2(rect.min.x + 8.0, rect.center().y);
+                    let icon_color = if is_dir { theme.accent } else { theme.fg_dim };
+                    if is_dir {
+                        paint_folder_wash(
+                            ui.painter(),
+                            IconStyle::ROW.left_centered_rect(icon_pos),
+                            theme,
+                        );
+                    }
+                    paint_left_centered(ui.painter(), icon_pos, icon, IconStyle::ROW, icon_color);
 
                     // Name (truncated to not overlap with permissions/size)
                     let name_color = if is_dir {

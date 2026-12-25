@@ -14,11 +14,13 @@ use eframe::egui::epaint::PathStroke;
 
 use crate::ssh::port_forward::ForwardState;
 use crate::terminal::metrics::MetricsSnapshot;
+use crate::ui::icons::{self, Icon, IconStyle};
 use crate::ui::pane::AppWindow;
 use crate::ui::pane_view::WindowContext;
 use crate::ui::theme::ThemeColors;
 use crate::ui::tokens;
 use crate::ui::types::session::{SessionKind, TerminalSession};
+use crate::ui::widgets;
 
 // ── Reusable bodies ───────────────────────────────────────────────
 
@@ -64,8 +66,8 @@ pub fn render_metrics_body(ui: &mut egui::Ui, session: &TerminalSession, theme: 
         theme,
         &snap.net_rx_history,
         &snap.net_tx_history,
-        &format!("\u{2193}{}", rate(m.net_rx_bytes_per_sec)),
-        &format!("\u{2191}{}", rate(m.net_tx_bytes_per_sec)),
+        &rate(m.net_rx_bytes_per_sec),
+        &rate(m.net_tx_bytes_per_sec),
     );
     row(
         ui,
@@ -84,20 +86,9 @@ pub fn render_tools_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut
     egui::SidePanel::right("tools_drawer")
         .default_width(300.0)
         .resizable(false)
-        .frame(egui::Frame {
-            fill: theme.bg_elevated,
-            inner_margin: egui::Margin::ZERO,
-            rounding: egui::Rounding::ZERO,
-            shadow: egui::epaint::Shadow {
-                offset: egui::vec2(-4.0, 0.0),
-                blur: 20.0,
-                spread: 0.0,
-                color: egui::Color32::from_black_alpha(20),
-            },
-            stroke: egui::Stroke::NONE,
-            ..Default::default()
-        })
+        .frame(crate::ui::widgets::flat_drawer_frame(theme.bg_elevated))
         .show(ctx, |ui| {
+            crate::ui::widgets::drawer_seam(ui, theme);
             let active = window.active_tab;
 
             // Header: title + close
@@ -117,16 +108,15 @@ pub fn render_tools_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut
                                 .strong(),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("\u{2715}")
-                                            .color(theme.fg_dim)
-                                            .size(14.0),
-                                    )
-                                    .frame(false),
-                                )
-                                .clicked()
+                            if widgets::icon_button(
+                                ui,
+                                theme,
+                                Icon::X,
+                                IconStyle::TAB,
+                                theme.fg_dim,
+                                Some(theme.fg_primary),
+                            )
+                            .clicked()
                             {
                                 if let Some(t) = window.tabs.get_mut(active) {
                                     t.tools_drawer_open = false;
@@ -417,13 +407,11 @@ fn render_tunnels_tab(
                 .size(12.0)
                 .monospace(),
         );
-        // Row 2: status + button
+        // Row 2: status dot + button
         ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!("\u{25CF}  {}", status))
-                    .size(11.0)
-                    .color(status_color),
-            );
+            let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
+            icons::status_dot(ui.painter(), dot_rect.center(), 2.5, status_color);
+            ui.label(egui::RichText::new(status).size(11.0).color(status_color));
             ui.add_space(8.0);
             if in_use_elsewhere {
                 // port taken by another session — no button
@@ -501,6 +489,8 @@ fn network_row(
                 .size(11.0),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Each arrow icon must land LEFT of its rate text in this
+            // right-to-left row, so the label is added before the icon.
             ui.label(
                 egui::RichText::new(rx_label)
                     .color(theme.accent)
@@ -508,6 +498,7 @@ fn network_row(
                     .strong()
                     .family(egui::FontFamily::Monospace),
             );
+            let _ = icons::show(ui, Icon::ArrowDown, IconStyle::INLINE, theme.accent);
             ui.add_space(6.0);
             ui.label(
                 egui::RichText::new(tx_label)
@@ -516,6 +507,7 @@ fn network_row(
                     .strong()
                     .family(egui::FontFamily::Monospace),
             );
+            let _ = icons::show(ui, Icon::ArrowUp, IconStyle::INLINE, theme.green);
         });
     });
     ui.add_space(6.0);

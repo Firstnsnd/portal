@@ -4,9 +4,11 @@
 
 use crate::ssh::SshConnectionState;
 use crate::ui::i18n::Language;
+use crate::ui::icons::{self, Icon, IconStyle};
 use crate::ui::pane::{Tab, TabDragState};
 use crate::ui::theme::ThemeColors;
 use crate::ui::types::session::SessionKind;
+use crate::ui::widgets;
 use eframe::egui;
 
 /// Bar title for the tab's focused session. SSH shows `user@host` — the
@@ -125,12 +127,15 @@ pub fn render_tab_bar(
                 theme.fg_dim
             };
             ui.add_space(8.0);
-            if ui
-                .add(
-                    egui::Button::new(egui::RichText::new("\u{22EF}").color(btn_color).size(16.0))
-                        .frame(false),
-                )
-                .clicked()
+            if widgets::icon_button(
+                ui,
+                theme,
+                Icon::Ellipsis,
+                IconStyle::TOOLBAR,
+                btn_color,
+                None,
+            )
+            .clicked()
             {
                 action = TabBarAction::ToggleToolsDrawer;
             }
@@ -209,7 +214,8 @@ fn render_tabs_inner(
             let tab_fill = if is_active {
                 theme.bg_elevated
             } else if is_broadcasting {
-                theme.broadcast_bg
+                // Accent wash — the old opaque purple was off-palette.
+                theme.accent_alpha(20)
             } else {
                 egui::Color32::TRANSPARENT
             };
@@ -242,11 +248,15 @@ fn render_tabs_inner(
                             },
                         })
                         .unwrap_or(theme.fg_dim);
-                    ui.label(egui::RichText::new("●").color(dot_color).size(8.0));
+                    // Status stays a small solid dot per the icon spec —
+                    // state indicators never become stroke icons.
+                    let (dot_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                    icons::status_dot(ui.painter(), dot_rect.center(), 4.0, dot_color);
 
                     // Broadcast indicator
                     if is_broadcasting {
-                        ui.label(egui::RichText::new("◉").color(theme.accent).size(11.0));
+                        let _ = icons::show(ui, Icon::Radio, IconStyle::TAB, theme.accent);
                     }
 
                     // Tab title
@@ -264,11 +274,13 @@ fn render_tabs_inner(
 
                     // Close button
                     if tabs.len() > 1 {
-                        let close_resp = ui.add(
-                            egui::Button::new(
-                                egui::RichText::new("×").color(theme.fg_dim).size(14.0),
-                            )
-                            .frame(false),
+                        let close_resp = widgets::icon_button(
+                            ui,
+                            theme,
+                            Icon::X,
+                            IconStyle::TAB,
+                            theme.fg_dim,
+                            Some(theme.fg_primary),
                         );
                         close_btn_rect = Some(close_resp.rect);
                     }
@@ -468,12 +480,15 @@ fn render_tabs_inner(
 
         // New tab button
         ui.add_space(4.0);
-        if ui
-            .add(
-                egui::Button::new(egui::RichText::new("+").color(theme.fg_dim).size(16.0))
-                    .frame(false),
-            )
-            .clicked()
+        if widgets::icon_button(
+            ui,
+            theme,
+            Icon::Plus,
+            IconStyle::TOOLBAR,
+            theme.fg_dim,
+            Some(theme.fg_primary),
+        )
+        .clicked()
         {
             result = TabBarAction::NewTab;
         }

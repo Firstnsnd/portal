@@ -8,6 +8,8 @@ use eframe::egui;
 use crate::sftp::drag_out::{begin_file_promise_drag, PromiseSpec};
 use crate::sftp::drop_planner::{plan_os_drop, DropSide};
 use crate::sftp::{SftpConnectionState, SftpEntryKind};
+use crate::ui::icons;
+use crate::ui::icons::{entry_icon, Icon, IconStyle};
 use crate::ui::pane::AppWindow;
 use crate::ui::pane_view::{ViewActions, WindowContext};
 use crate::ui::tokens::{self, DIALOG_WIDTH_SM};
@@ -56,13 +58,13 @@ pub fn render_sftp_view(
         egui::vec2(panel_w, available.height()),
     );
 
-    // Draw vertical divider as subtle shadow
-    let shadow_rect = egui::Rect::from_min_size(
+    // Draw the vertical divider as a 1px hairline
+    let divider_rect = egui::Rect::from_min_size(
         egui::pos2(divider_x, available.min.y),
-        egui::vec2(2.0, available.height()),
+        egui::vec2(1.0, available.height()),
     );
     ui.painter()
-        .rect_filled(shadow_rect, 0.0, cx.theme.hover_shadow);
+        .rect_filled(divider_rect, 0.0, cx.theme.divider);
 
     let mut local_left_navigate_to: Option<String> = None;
     let mut local_left_selection_action: Option<SelectionAction> = None;
@@ -188,10 +190,7 @@ pub fn render_sftp_view(
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     // Back button
-                    if ui
-                        .add(egui::Button::new(
-                            egui::RichText::new("\u{2190}").color(cx.theme.accent).size(13.0),
-                        ).frame(false))
+                    if widgets::icon_button(ui, cx.theme, Icon::ArrowLeft, IconStyle::TOOLBAR, cx.theme.accent, None)
                         .on_hover_text(cx.language.t("back"))
                         .clicked()
                     {
@@ -205,10 +204,7 @@ pub fn render_sftp_view(
                     // Refresh + switch to remote button (right-aligned)
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Switch to remote button
-                        if ui
-                            .add(egui::Button::new(
-                                egui::RichText::new("\u{2195}").color(cx.theme.accent).size(13.0),
-                            ).frame(false))
+                        if widgets::icon_button(ui, cx.theme, Icon::ArrowDownUp, IconStyle::TOOLBAR, cx.theme.accent, None)
                             .on_hover_text(cx.language.t("switch_to_remote"))
                             .clicked()
                         {
@@ -221,12 +217,12 @@ pub fn render_sftp_view(
                         } else {
                             cx.language.t("show_hidden_files")
                         };
-                        if ui
-                            .add(egui::Button::new(
-                                egui::RichText::new(if window.local_browser_left.show_hidden_files { "\u{1F440}" } else { "\u{1F441}" })
-                                    .color(if window.local_browser_left.show_hidden_files { cx.theme.accent } else { cx.theme.fg_dim })
-                                    .size(13.0)
-                            ).frame(false))
+                        let (eye, eye_color) = if window.local_browser_left.show_hidden_files {
+                            (Icon::Eye, cx.theme.accent)
+                        } else {
+                            (Icon::EyeOff, cx.theme.fg_dim)
+                        };
+                        if widgets::icon_button(ui, cx.theme, eye, IconStyle::TOOLBAR, eye_color, None)
                             .on_hover_text(toggle_text)
                             .clicked()
                         {
@@ -240,10 +236,7 @@ pub fn render_sftp_view(
                             ui.ctx().request_repaint();
                         } else {
                             window.sftp_local_left_refresh_start = None;
-                            if ui
-                                .add(egui::Button::new(
-                                    egui::RichText::new("\u{21BB}").color(cx.theme.accent).size(13.0),
-                                ).frame(false))
+                            if widgets::icon_button(ui, cx.theme, Icon::RefreshCw, IconStyle::TOOLBAR, cx.theme.accent, None)
                                 .clicked()
                             {
                                 window.sftp_local_left_refresh_start = Some(std::time::Instant::now());
@@ -311,11 +304,11 @@ pub fn render_sftp_view(
                         if resp.hovered() {
                             ui.painter().rect_filled(rect, 0.0, cx.theme.hover_bg);
                         }
-                        ui.painter().text(
+                        icons::paint_left_centered(
+                            ui.painter(),
                             egui::pos2(rect.min.x + 16.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            "\u{1F4C2}",
-                            egui::FontId::proportional(14.0),
+                            Icon::FolderOpen,
+                            IconStyle::NAV,
                             cx.theme.accent,
                         );
                         ui.painter().text(
@@ -349,11 +342,11 @@ pub fn render_sftp_view(
                             if resp.hovered() {
                                 ui.painter().rect_filled(rect, 0.0, cx.theme.hover_bg);
                             }
-                            ui.painter().text(
+                            icons::paint_left_centered(
+                                ui.painter(),
                                 egui::pos2(rect.min.x + 16.0, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                "\u{2195}",
-                                egui::FontId::proportional(14.0),
+                                Icon::Server,
+                                IconStyle::NAV,
                                 cx.theme.accent,
                             );
                             ui.painter().text(
@@ -484,10 +477,7 @@ pub fn render_sftp_view(
                             }
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    if ui
-                                        .add(egui::Button::new(
-                                            egui::RichText::new("\u{2190}").color(cx.theme.accent).size(13.0),
-                                        ).frame(false))
+                                    if widgets::icon_button(ui, cx.theme, Icon::ArrowLeft, IconStyle::TOOLBAR, cx.theme.accent, None)
                                         .on_hover_text(cx.language.t("back"))
                                         .clicked()
                                     {
@@ -499,10 +489,7 @@ pub fn render_sftp_view(
                                     let current_path_clone = browser.current_path.clone();
                                     render_breadcrumbs(ui, &current_path_clone, &mut left_remote_navigate_to, false, cx.theme);
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui
-                                            .add(egui::Button::new(
-                                                egui::RichText::new("\u{2715}").color(cx.theme.red).size(13.0),
-                                            ).frame(false))
+                                        if widgets::icon_button(ui, cx.theme, Icon::Unplug, IconStyle::TOOLBAR, cx.theme.red, None)
                                             .on_hover_text(cx.language.t("disconnect"))
                                             .clicked()
                                         {
@@ -514,12 +501,12 @@ pub fn render_sftp_view(
                                         } else {
                                             cx.language.t("show_hidden_files")
                                         };
-                                        if ui
-                                            .add(egui::Button::new(
-                                                egui::RichText::new(if browser.show_hidden_files { "\u{1F440}" } else { "\u{1F441}" })
-                                                    .color(if browser.show_hidden_files { cx.theme.accent } else { cx.theme.fg_dim })
-                                                    .size(13.0)
-                                            ).frame(false))
+                                        let (eye, eye_color) = if browser.show_hidden_files {
+                                            (Icon::Eye, cx.theme.accent)
+                                        } else {
+                                            (Icon::EyeOff, cx.theme.fg_dim)
+                                        };
+                                        if widgets::icon_button(ui, cx.theme, eye, IconStyle::TOOLBAR, eye_color, None)
                                             .on_hover_text(toggle_text)
                                             .clicked()
                                         {
@@ -528,10 +515,7 @@ pub fn render_sftp_view(
                                         ui.add_space(8.0);
                                         if is_refreshing {
                                             ui.spinner();
-                                        } else if ui
-                                            .add(egui::Button::new(
-                                                egui::RichText::new("\u{21BB}").color(cx.theme.accent).size(13.0),
-                                            ).frame(false))
+                                        } else if widgets::icon_button(ui, cx.theme, Icon::RefreshCw, IconStyle::TOOLBAR, cx.theme.accent, None)
                                             .clicked()
                                         {
                                             left_remote_refresh_request = true;
@@ -655,10 +639,7 @@ pub fn render_sftp_view(
             }
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(egui::Button::new(
-                            egui::RichText::new("\u{2190}").color(cx.theme.accent).size(13.0),
-                        ).frame(false))
+                    if widgets::icon_button(ui, cx.theme, Icon::ArrowLeft, IconStyle::TOOLBAR, cx.theme.accent, None)
                         .on_hover_text(cx.language.t("back"))
                         .clicked()
                     {
@@ -669,10 +650,7 @@ pub fn render_sftp_view(
                     ui.add_space(4.0);
                     render_breadcrumbs(ui, &window.local_browser_right.current_path, &mut local_right_navigate_to, true, cx.theme);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(egui::Button::new(
-                                egui::RichText::new("\u{2195}").color(cx.theme.accent).size(13.0),
-                            ).frame(false))
+                        if widgets::icon_button(ui, cx.theme, Icon::ArrowDownUp, IconStyle::TOOLBAR, cx.theme.accent, None)
                             .on_hover_text(cx.language.t("switch_to_remote"))
                             .clicked()
                         {
@@ -684,12 +662,12 @@ pub fn render_sftp_view(
                         } else {
                             cx.language.t("show_hidden_files")
                         };
-                        if ui
-                            .add(egui::Button::new(
-                                egui::RichText::new(if window.local_browser_right.show_hidden_files { "\u{1F440}" } else { "\u{1F441}" })
-                                    .color(if window.local_browser_right.show_hidden_files { cx.theme.accent } else { cx.theme.fg_dim })
-                                    .size(13.0)
-                            ).frame(false))
+                        let (eye, eye_color) = if window.local_browser_right.show_hidden_files {
+                            (Icon::Eye, cx.theme.accent)
+                        } else {
+                            (Icon::EyeOff, cx.theme.fg_dim)
+                        };
+                        if widgets::icon_button(ui, cx.theme, eye, IconStyle::TOOLBAR, eye_color, None)
                             .on_hover_text(toggle_text)
                             .clicked()
                         {
@@ -703,10 +681,7 @@ pub fn render_sftp_view(
                             ui.ctx().request_repaint();
                         } else {
                             window.sftp_local_right_refresh_start = None;
-                            if ui
-                                .add(egui::Button::new(
-                                    egui::RichText::new("\u{21BB}").color(cx.theme.accent).size(13.0),
-                                ).frame(false))
+                            if widgets::icon_button(ui, cx.theme, Icon::RefreshCw, IconStyle::TOOLBAR, cx.theme.accent, None)
                                 .clicked()
                             {
                                 window.sftp_local_right_refresh_start = Some(std::time::Instant::now());
@@ -772,11 +747,11 @@ pub fn render_sftp_view(
                         if resp.hovered() {
                             ui.painter().rect_filled(rect, 0.0, cx.theme.hover_bg);
                         }
-                        ui.painter().text(
+                        icons::paint_left_centered(
+                            ui.painter(),
                             egui::pos2(rect.min.x + 16.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            "\u{1F4C2}",
-                            egui::FontId::proportional(14.0),
+                            Icon::FolderOpen,
+                            IconStyle::NAV,
                             cx.theme.accent,
                         );
                         ui.painter().text(
@@ -809,11 +784,11 @@ pub fn render_sftp_view(
                             if resp.hovered() {
                                 ui.painter().rect_filled(rect, 0.0, cx.theme.hover_bg);
                             }
-                            ui.painter().text(
+                            icons::paint_left_centered(
+                                ui.painter(),
                                 egui::pos2(rect.min.x + 16.0, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                "\u{2195}",
-                                egui::FontId::proportional(14.0),
+                                Icon::Server,
+                                IconStyle::NAV,
                                 cx.theme.accent,
                             );
                             ui.painter().text(
@@ -940,10 +915,7 @@ pub fn render_sftp_view(
                             }
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    if ui
-                                        .add(egui::Button::new(
-                                            egui::RichText::new("\u{2190}").color(cx.theme.accent).size(13.0),
-                                        ).frame(false))
+                                    if widgets::icon_button(ui, cx.theme, Icon::ArrowLeft, IconStyle::TOOLBAR, cx.theme.accent, None)
                                         .on_hover_text(cx.language.t("back"))
                                         .clicked()
                                     {
@@ -955,10 +927,7 @@ pub fn render_sftp_view(
                                     let current_path_clone = browser.current_path.clone();
                                     render_breadcrumbs(ui, &current_path_clone, &mut remote_navigate_to, false, cx.theme);
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui
-                                            .add(egui::Button::new(
-                                                egui::RichText::new("\u{2715}").color(cx.theme.red).size(13.0),
-                                            ).frame(false))
+                                        if widgets::icon_button(ui, cx.theme, Icon::Unplug, IconStyle::TOOLBAR, cx.theme.red, None)
                                             .on_hover_text(cx.language.t("disconnect"))
                                             .clicked()
                                         {
@@ -970,12 +939,12 @@ pub fn render_sftp_view(
                                         } else {
                                             cx.language.t("show_hidden_files")
                                         };
-                                        if ui
-                                            .add(egui::Button::new(
-                                                egui::RichText::new(if browser.show_hidden_files { "\u{1F440}" } else { "\u{1F441}" })
-                                                    .color(if browser.show_hidden_files { cx.theme.accent } else { cx.theme.fg_dim })
-                                                    .size(13.0)
-                                            ).frame(false))
+                                        let (eye, eye_color) = if browser.show_hidden_files {
+                                            (Icon::Eye, cx.theme.accent)
+                                        } else {
+                                            (Icon::EyeOff, cx.theme.fg_dim)
+                                        };
+                                        if widgets::icon_button(ui, cx.theme, eye, IconStyle::TOOLBAR, eye_color, None)
                                             .on_hover_text(toggle_text)
                                             .clicked()
                                         {
@@ -987,10 +956,7 @@ pub fn render_sftp_view(
                                         if is_refreshing {
                                             ui.spinner();
                                             ui.ctx().request_repaint();
-                                        } else if ui
-                                            .add(egui::Button::new(
-                                                egui::RichText::new("\u{21BB}").color(cx.theme.accent).size(13.0),
-                                            ).frame(false))
+                                        } else if widgets::icon_button(ui, cx.theme, Icon::RefreshCw, IconStyle::TOOLBAR, cx.theme.accent, None)
                                             .clicked()
                                         {
                                             remote_refresh_request = true;
@@ -1242,13 +1208,9 @@ pub fn render_sftp_view(
                 }
             }
             if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
-                let ghost_text = if payload.entries.len() == 1 {
-                    let e = &payload.entries[0];
-                    if e.is_dir {
-                        format!("\u{1F4C1} {}", e.entry_name)
-                    } else {
-                        format!("\u{1F4C4} {}", e.entry_name)
-                    }
+                let ghost_entry = payload.entries.first();
+                let ghost_text = if let Some(e) = ghost_entry {
+                    e.entry_name.clone()
                 } else {
                     cx.language
                         .tf("n_items", &payload.entries.len().to_string())
@@ -1265,11 +1227,22 @@ pub fn render_sftp_view(
                             ..Default::default()
                         }
                         .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(ghost_text)
-                                    .color(cx.theme.fg_primary)
-                                    .size(12.0),
-                            );
+                            ui.horizontal(|ui| {
+                                if let Some(e) = ghost_entry {
+                                    let icon = entry_icon(&e.entry_name, e.is_dir, false);
+                                    let _ = icons::show(
+                                        ui,
+                                        icon,
+                                        IconStyle::INLINE,
+                                        cx.theme.fg_primary,
+                                    );
+                                }
+                                ui.label(
+                                    egui::RichText::new(&ghost_text)
+                                        .color(cx.theme.fg_primary)
+                                        .size(12.0),
+                                );
+                            });
                         });
                     });
             }
@@ -1305,30 +1278,50 @@ pub fn render_sftp_view(
                         egui::Stroke::new(2.0, cx.theme.accent),
                     );
 
-                    // "⤓ Drop to Upload" badge at the top of the target panel
-                    let badge_text = format!("\u{2913} {}", cx.language.t("drop_to_upload"));
+                    // "Drop to Upload" badge (Upload glyph + text) at the top
+                    // of the target panel
+                    let badge_text = cx.language.t("drop_to_upload").to_string();
                     let galley = ui.painter().layout_no_wrap(
                         badge_text,
                         egui::FontId::proportional(tokens::FONT_SM),
                         cx.theme.accent,
                     );
+                    let icon_side = IconStyle::INLINE.size;
+                    let content_w = icon_side + tokens::SPACE_XS + galley.size().x;
                     let padding = egui::vec2(tokens::SPACE_MD, tokens::SPACE_XS);
                     let badge_rect = egui::Rect::from_min_size(
                         egui::pos2(
-                            panel_rect.center().x - (galley.size().x + padding.x * 2.0) / 2.0,
+                            panel_rect.center().x - (content_w + padding.x * 2.0) / 2.0,
                             panel_rect.top() + tokens::SPACE_LG,
                         ),
-                        galley.size() + padding * 2.0,
+                        egui::vec2(content_w, galley.size().y) + padding * 2.0,
                     );
-                    ui.painter()
-                        .rect_filled(badge_rect, tokens::RADIUS_SM, cx.theme.bg_elevated);
+                    ui.painter().rect_filled(
+                        badge_rect,
+                        crate::ui::widgets::pill_rounding(badge_rect),
+                        cx.theme.bg_elevated,
+                    );
                     ui.painter().rect_stroke(
                         badge_rect,
-                        tokens::RADIUS_SM,
+                        crate::ui::widgets::pill_rounding(badge_rect),
                         egui::Stroke::new(1.0, cx.theme.accent),
                     );
-                    ui.painter()
-                        .galley(badge_rect.min + padding, galley, cx.theme.fg_primary);
+                    icons::paint_centered(
+                        ui.painter(),
+                        egui::pos2(
+                            badge_rect.min.x + padding.x + icon_side * 0.5,
+                            badge_rect.center().y,
+                        ),
+                        Icon::Upload,
+                        IconStyle::INLINE,
+                        cx.theme.accent,
+                    );
+                    ui.painter().galley(
+                        badge_rect.min
+                            + egui::vec2(padding.x + icon_side + tokens::SPACE_XS, padding.y),
+                        galley,
+                        cx.theme.fg_primary,
+                    );
                 }
             }
         }
@@ -1692,14 +1685,9 @@ pub fn render_sftp_view(
                 egui::Frame {
                     fill: cx.theme.bg_elevated,
                     inner_margin: egui::Margin::symmetric(6.0, 4.0),
-                    rounding: egui::Rounding::same(6.0),
+                    rounding: egui::Rounding::same(crate::ui::tokens::RADIUS_CONTROL),
                     stroke: egui::Stroke::new(1.0, cx.theme.border),
-                    shadow: egui::epaint::Shadow {
-                        offset: egui::vec2(2.0, 2.0),
-                        blur: 8.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(40),
-                    },
+                    shadow: crate::ui::widgets::DIALOG_SHADOW,
                     ..Default::default()
                 }
                 .show(ui, |ui| {
@@ -1994,6 +1982,11 @@ pub fn render_sftp_dialogs(window: &mut AppWindow, ui: &mut egui::Ui, cx: &mut W
     let mut close_rename = false;
     if let Some(ref mut dialog) = window.sftp_rename_dialog {
         let mut open = true;
+        widgets::modal_overlay(
+            ui.ctx(),
+            egui::Id::new("modal_overlay").with("sftp_rename"),
+            cx.theme,
+        );
         egui::Window::new(cx.language.t("rename"))
             .open(&mut open)
             .collapsible(false)
@@ -2005,11 +1998,7 @@ pub fn render_sftp_dialogs(window: &mut AppWindow, ui: &mut egui::Ui, cx: &mut W
             .frame(widgets::dialog_frame(cx.theme))
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("\u{270F}")
-                            .size(18.0)
-                            .color(cx.theme.accent),
-                    );
+                    let _ = icons::show(ui, Icon::Pencil, IconStyle::DIALOG, cx.theme.accent);
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new(cx.language.t("rename"))
@@ -2142,6 +2131,11 @@ pub fn render_sftp_dialogs(window: &mut AppWindow, ui: &mut egui::Ui, cx: &mut W
     let mut close_new_folder = false;
     if let Some(ref mut dialog) = window.sftp_new_folder_dialog {
         let mut open = true;
+        widgets::modal_overlay(
+            ui.ctx(),
+            egui::Id::new("modal_overlay").with("sftp_new_folder"),
+            cx.theme,
+        );
         egui::Window::new(cx.language.t("new_folder"))
             .open(&mut open)
             .collapsible(false)
@@ -2153,11 +2147,7 @@ pub fn render_sftp_dialogs(window: &mut AppWindow, ui: &mut egui::Ui, cx: &mut W
             .frame(widgets::dialog_frame(cx.theme))
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("\u{1F4C1}")
-                            .size(18.0)
-                            .color(cx.theme.accent),
-                    );
+                    let _ = icons::show(ui, Icon::FolderPlus, IconStyle::DIALOG, cx.theme.accent);
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new(cx.language.t("new_folder"))
@@ -2262,6 +2252,11 @@ pub fn render_sftp_dialogs(window: &mut AppWindow, ui: &mut egui::Ui, cx: &mut W
     let mut close_new_file = false;
     if let Some(ref mut dialog) = window.sftp_new_file_dialog {
         let mut open = true;
+        widgets::modal_overlay(
+            ui.ctx(),
+            egui::Id::new("modal_overlay").with("sftp_new_file"),
+            cx.theme,
+        );
         egui::Window::new(cx.language.t("new_file"))
             .open(&mut open)
             .collapsible(false)
@@ -2273,11 +2268,7 @@ pub fn render_sftp_dialogs(window: &mut AppWindow, ui: &mut egui::Ui, cx: &mut W
             .frame(widgets::dialog_frame(cx.theme))
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("\u{1F4C4}")
-                            .size(18.0)
-                            .color(cx.theme.accent),
-                    );
+                    let _ = icons::show(ui, Icon::FilePlus, IconStyle::DIALOG, cx.theme.accent);
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new(cx.language.t("new_file"))
@@ -2399,6 +2390,11 @@ pub fn render_sftp_dialogs(window: &mut AppWindow, ui: &mut egui::Ui, cx: &mut W
         let names = dialog.names.clone();
         let panel = dialog.panel;
         let mut open = true;
+        widgets::modal_overlay(
+            ui.ctx(),
+            egui::Id::new("modal_overlay").with("sftp_delete_file"),
+            cx.theme,
+        );
         egui::Window::new(cx.language.t("delete_file"))
             .open(&mut open)
             .collapsible(false)
@@ -2410,11 +2406,7 @@ pub fn render_sftp_dialogs(window: &mut AppWindow, ui: &mut egui::Ui, cx: &mut W
             .frame(widgets::dialog_frame(cx.theme))
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("\u{26A0}")
-                            .size(18.0)
-                            .color(cx.theme.red),
-                    );
+                    let _ = icons::show(ui, Icon::TriangleAlert, IconStyle::DIALOG, cx.theme.red);
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new(cx.language.t("delete_file"))
@@ -2478,6 +2470,11 @@ pub fn render_sftp_dialogs(window: &mut AppWindow, ui: &mut egui::Ui, cx: &mut W
     let mut close_error = false;
     if let Some(ref dialog) = window.sftp_error_dialog {
         let mut open = true;
+        widgets::modal_overlay(
+            ui.ctx(),
+            egui::Id::new("modal_overlay").with("sftp_confirm"),
+            cx.theme,
+        );
         egui::Window::new(dialog.title.clone())
             .open(&mut open)
             .collapsible(false)
@@ -2490,7 +2487,7 @@ pub fn render_sftp_dialogs(window: &mut AppWindow, ui: &mut egui::Ui, cx: &mut W
             .show(ui.ctx(), |ui| {
                 ui.vertical_centered(|ui| {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("❌").size(24.0));
+                        let _ = icons::show(ui, Icon::CircleX, IconStyle::DIALOG_LG, cx.theme.red);
                         ui.add_space(10.0);
                         ui.label(
                             egui::RichText::new(&dialog.title)

@@ -5,6 +5,7 @@
 use eframe::egui;
 
 use crate::ui::i18n::Language;
+use crate::ui::icons::{Icon, IconStyle};
 use crate::ui::theme::ThemeColors;
 use crate::ui::types::dialogs::AppView;
 
@@ -44,7 +45,7 @@ pub fn show_nav_panel(
 
             if nav_button(
                 ui,
-                "☰",
+                Icon::Server,
                 language.t("hosts"),
                 current_view == AppView::Hosts,
                 theme,
@@ -53,7 +54,7 @@ pub fn show_nav_panel(
             }
             if nav_button(
                 ui,
-                ">_",
+                Icon::Terminal,
                 language.t("terminal"),
                 current_view == AppView::Terminal,
                 theme,
@@ -62,7 +63,7 @@ pub fn show_nav_panel(
             }
             if nav_button(
                 ui,
-                "\u{2195}",
+                Icon::FolderTree,
                 language.t("sftp"),
                 current_view == AppView::Sftp,
                 theme,
@@ -71,7 +72,7 @@ pub fn show_nav_panel(
             }
             if nav_button(
                 ui,
-                "\u{1f511}",
+                Icon::KeyRound,
                 language.t("keychain"),
                 current_view == AppView::Keychain,
                 theme,
@@ -80,7 +81,7 @@ pub fn show_nav_panel(
             }
             if nav_button(
                 ui,
-                "\u{1f559}",
+                Icon::History,
                 language.t("connection_history"),
                 current_view == AppView::History,
                 theme,
@@ -89,7 +90,7 @@ pub fn show_nav_panel(
             }
             if nav_button(
                 ui,
-                "\u{2318}",
+                Icon::Zap,
                 language.t("snippets"),
                 current_view == AppView::Snippets,
                 theme,
@@ -98,7 +99,7 @@ pub fn show_nav_panel(
             }
             if nav_button(
                 ui,
-                "\u{25b6}",
+                Icon::Play,
                 language.t("replay"),
                 current_view == AppView::Replay,
                 theme,
@@ -154,11 +155,11 @@ pub fn show_nav_panel(
                             theme.fg_dim
                         };
 
-                        ui.painter().text(
+                        crate::ui::icons::paint_left_centered(
+                            ui.painter(),
                             egui::pos2(rect.min.x + 16.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            "⚙",
-                            egui::FontId::proportional(14.0),
+                            Icon::Settings,
+                            IconStyle::NAV,
                             icon_color,
                         );
                         ui.painter().text(
@@ -251,7 +252,7 @@ pub fn release_download_url() -> String {
 /// Navigation button for the left panel.
 fn nav_button(
     ui: &mut egui::Ui,
-    icon: &str,
+    icon: Icon,
     label: &str,
     is_active: bool,
     theme: &ThemeColors,
@@ -289,11 +290,11 @@ fn nav_button(
         theme.fg_dim
     };
 
-    ui.painter().text(
+    crate::ui::icons::paint_left_centered(
+        ui.painter(),
         egui::pos2(rect.min.x + 16.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
         icon,
-        egui::FontId::proportional(14.0),
+        IconStyle::NAV,
         icon_color,
     );
 

@@ -39,6 +39,7 @@
 
 pub mod fonts;
 pub mod i18n;
+pub mod icons;
 pub mod input;
 pub mod pane;
 pub mod pane_view;

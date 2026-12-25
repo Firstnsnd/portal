@@ -7,6 +7,7 @@ use eframe::egui;
 // These types are defined in pane_view.rs
 use crate::config::Snippet;
 use crate::ui::i18n::Language;
+use crate::ui::icons::{self, Icon, IconStyle};
 use crate::ui::pane::AppWindow;
 use crate::ui::pane_view::{ViewActions, WindowContext};
 use crate::ui::theme::ThemeColors;
@@ -155,11 +156,7 @@ pub fn render_snippets_view(
                     if filtered_snippets.is_empty() {
                         ui.add_space(SPACE_2XL);
                         ui.vertical_centered(|ui| {
-                            ui.label(
-                                egui::RichText::new("\u{26A1}")
-                                    .size(SPACE_2XL)
-                                    .color(cx.theme.fg_dim),
-                            );
+                            let _ = icons::show(ui, Icon::Zap, IconStyle::EMPTY, cx.theme.fg_dim);
                             ui.add_space(SPACE_MD);
                             ui.label(
                                 egui::RichText::new(cx.language.t("no_snippets"))
@@ -200,23 +197,13 @@ pub fn render_snippets_view(
                                     );
                                 let hovered = resp.hovered();
 
-                                if hovered {
-                                    ui.painter().rect_filled(
-                                        egui::Rect::from_min_max(
-                                            egui::pos2(rect.min.x, rect.max.y - 1.0),
-                                            rect.max,
-                                        ),
-                                        0.0,
-                                        cx.theme.hover_shadow,
-                                    );
-                                    ui.painter().rect_filled(rect, 0.0, cx.theme.hover_bg);
-                                }
+                                widgets::row_hover(ui, rect, hovered, cx.theme);
 
-                                ui.painter().text(
+                                icons::paint_left_centered(
+                                    ui.painter(),
                                     egui::pos2(rect.min.x + 24.0, rect.min.y + 18.0),
-                                    egui::Align2::LEFT_CENTER,
-                                    "\u{26A1}",
-                                    egui::FontId::proportional(12.0),
+                                    Icon::Zap,
+                                    IconStyle::ROW,
                                     cx.theme.accent,
                                 );
                                 ui.painter().text(
@@ -301,6 +288,11 @@ pub fn render_snippets_view(
             .map(|s| s.name.clone())
             .unwrap_or_default();
         let mut open = true;
+        widgets::modal_overlay(
+            ctx,
+            egui::Id::new("modal_overlay").with("delete_snippet"),
+            cx.theme,
+        );
         egui::Window::new(cx.language.t("delete"))
             .open(&mut open)
             .collapsible(false)
@@ -311,11 +303,7 @@ pub fn render_snippets_view(
             .frame(widgets::dialog_frame(cx.theme))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("\u{26A0}")
-                            .size(18.0)
-                            .color(cx.theme.red),
-                    );
+                    let _ = icons::show(ui, Icon::TriangleAlert, IconStyle::DIALOG, cx.theme.red);
                     ui.add_space(SPACE_XS);
                     ui.label(
                         egui::RichText::new(cx.language.t("delete"))
@@ -384,12 +372,9 @@ pub fn render_snippet_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &m
 
     egui::SidePanel::right("snippet_drawer")
         .default_width(400.0)
-        .frame(egui::Frame {
-            fill: cx.theme.bg_elevated,
-            inner_margin: egui::Margin::ZERO,
-            ..Default::default()
-        })
+        .frame(widgets::flat_drawer_frame(cx.theme.bg_elevated))
         .show(ctx, |ui| {
+            widgets::drawer_seam(ui, cx.theme);
             // Header
             egui::TopBottomPanel::top("snippet_drawer_header")
                 .exact_height(56.0)
@@ -418,29 +403,31 @@ pub fn render_snippet_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &m
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             // Close button
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("×").size(20.0).color(cx.theme.fg_dim),
-                                    )
-                                    .frame(false),
-                                )
-                                .clicked()
+                            if widgets::icon_button(
+                                ui,
+                                cx.theme,
+                                Icon::X,
+                                IconStyle::DIALOG,
+                                cx.theme.fg_dim,
+                                Some(cx.theme.fg_primary),
+                            )
+                            .clicked()
                             {
                                 window.snippet_view_state.open = false;
                                 window.snippet_view_state.editing = None;
                             }
                             // Delete button (edit mode only)
                             if is_editing
-                                && ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new("\u{1F5D1}").size(FONT_BASE),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .on_hover_text(cx.language.t("delete"))
-                                    .clicked()
+                                && widgets::icon_button(
+                                    ui,
+                                    cx.theme,
+                                    Icon::Trash2,
+                                    IconStyle::INLINE,
+                                    cx.theme.fg_dim,
+                                    Some(cx.theme.red),
+                                )
+                                .on_hover_text(cx.language.t("delete"))
+                                .clicked()
                             {
                                 window.snippet_view_state.confirm_delete =
                                     window.snippet_view_state.editing.clone();
@@ -498,10 +485,11 @@ pub fn render_snippet_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &m
                             if !window.snippet_view_state.error.is_empty() {
                                 ui.add_space(widgets::SPACING_FIELD);
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new("\u{26A0}")
-                                            .size(14.0)
-                                            .color(cx.theme.red),
+                                    let _ = icons::show(
+                                        ui,
+                                        Icon::TriangleAlert,
+                                        IconStyle::INLINE,
+                                        cx.theme.red,
                                     );
                                     ui.add_space(4.0);
                                     ui.label(
@@ -610,11 +598,7 @@ pub fn render_snippet_list(
             if snippets.is_empty() {
                 ui.add_space(SPACE_2XL);
                 ui.vertical_centered(|ui| {
-                    ui.label(
-                        egui::RichText::new("\u{26A1}")
-                            .size(SPACE_2XL)
-                            .color(theme.fg_dim),
-                    );
+                    let _ = icons::show(ui, Icon::Zap, IconStyle::EMPTY, theme.fg_dim);
                     ui.add_space(SPACE_MD);
                     ui.label(
                         egui::RichText::new(language.t("no_snippets"))
@@ -647,19 +631,7 @@ pub fn render_snippet_list(
                         let width = ui.available_width();
                         let (rect, resp) =
                             ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::click());
-                        if resp.hovered() {
-                            // Same hover treatment as the hosts/snippets lists:
-                            // square hover_bg fill with a 1px bottom shadow line.
-                            ui.painter().rect_filled(
-                                egui::Rect::from_min_max(
-                                    egui::pos2(rect.min.x, rect.max.y - 1.0),
-                                    rect.max,
-                                ),
-                                0.0,
-                                theme.hover_shadow,
-                            );
-                            ui.painter().rect_filled(rect, 0.0, theme.hover_bg);
-                        }
+                        widgets::row_hover(ui, rect, resp.hovered(), theme);
                         ui.painter().text(
                             egui::pos2(rect.min.x + 12.0, rect.min.y + 16.0),
                             egui::Align2::LEFT_CENTER,

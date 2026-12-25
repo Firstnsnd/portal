@@ -1,3 +1,4 @@
+use super::icons::{self, Icon, IconStyle};
 use super::theme::ThemeColors;
 use eframe::egui;
 
@@ -22,7 +23,7 @@ pub const SPACING_INLINE: f32 = 8.0; // Between inline fields
 
 /// Input dimensions
 pub const INPUT_HEIGHT: f32 = 20.0; // Standard input height (compact)
-pub const INPUT_ROUNDING: f32 = 6.0; // Standard border radius
+pub const INPUT_ROUNDING: f32 = crate::ui::tokens::RADIUS_CONTROL; // Standard border radius
 pub const INPUT_PADDING_X: f32 = 8.0;
 pub const INPUT_PADDING_Y: f32 = 3.0;
 
@@ -48,7 +49,7 @@ pub fn primary_button<'a>(text: &'a str, theme: &'a ThemeColors) -> egui::Button
             .size(13.0),
     )
     .fill(theme.accent)
-    .rounding(6.0)
+    .rounding(crate::ui::tokens::RADIUS_CONTROL)
     .min_size(egui::vec2(80.0, 32.0))
 }
 
@@ -56,7 +57,7 @@ pub fn primary_button<'a>(text: &'a str, theme: &'a ThemeColors) -> egui::Button
 pub fn secondary_button<'a>(text: &'a str, theme: &'a ThemeColors) -> egui::Button<'a> {
     egui::Button::new(egui::RichText::new(text).color(theme.fg_dim).size(13.0))
         .fill(theme.bg_elevated)
-        .rounding(6.0)
+        .rounding(crate::ui::tokens::RADIUS_CONTROL)
         .min_size(egui::vec2(80.0, 32.0))
 }
 
@@ -68,7 +69,7 @@ pub fn danger_button<'a>(text: &'a str, theme: &'a ThemeColors) -> egui::Button<
             .size(13.0),
     )
     .fill(theme.red)
-    .rounding(6.0)
+    .rounding(crate::ui::tokens::RADIUS_CONTROL)
     .min_size(egui::vec2(80.0, 32.0))
 }
 
@@ -78,24 +79,142 @@ pub fn text_button(text: &str, color: egui::Color32) -> egui::Button<'_> {
 }
 
 // ============================================================================
+// Icon Buttons (Lucide vector icons — see src/ui/icons)
+// ============================================================================
+
+/// Frameless clickable icon (tab close, drawer close, row actions). Unlike
+/// [`primary_button`], which returns a builder, this must paint the glyph
+/// itself, so it takes `&mut Ui` and hands back the `Response` — the same
+/// shape as [`dropdown_item`]. Allocates at least a 16px click target even
+/// for smaller styles; hover paints a flat `hover_bg` wash and, if
+/// `hover_color` is given, recolors the glyph.
+pub fn icon_button(
+    ui: &mut egui::Ui,
+    theme: &ThemeColors,
+    icon: Icon,
+    style: IconStyle,
+    color: egui::Color32,
+    hover_color: Option<egui::Color32>,
+) -> egui::Response {
+    let side = style.size.max(16.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+    let painted = if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, crate::ui::tokens::RADIUS_CONTROL, theme.hover_bg);
+        hover_color.unwrap_or(color)
+    } else {
+        color
+    };
+    icons::paint_in_rect(ui.painter(), rect, icon, style, painted);
+    resp
+}
+
+/// Frameless icon + label button — the replacement for glyph-prefixed text
+/// buttons like `"+ New Host"`. Clickable across both the icon and the
+/// label.
+pub fn icon_text_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    style: IconStyle,
+    text: &str,
+    color: egui::Color32,
+) -> egui::Response {
+    let mut icon_resp = None;
+    let label_resp = ui
+        .horizontal(|ui| {
+            icon_resp = Some(icons::show(ui, icon, style, color));
+            ui.label(egui::RichText::new(text).color(color).size(FONT_SIZE_LABEL))
+        })
+        .inner;
+    match icon_resp {
+        Some(icon) => icon.union(label_resp),
+        None => label_resp,
+    }
+}
+
+// ============================================================================
 // Dialog Frame
 // ============================================================================
 
-/// Standard dialog/modal frame with shadow.
+/// The one light shadow for floating surfaces — dialogs, popovers, menus —
+/// deliberately identical to the toast shadow so they converge. Drawers and
+/// panels are flat instead (see [`drawer_seam`]).
+pub const DIALOG_SHADOW: egui::epaint::Shadow = egui::epaint::Shadow {
+    offset: egui::Vec2::new(0.0, 4.0),
+    blur: 12.0,
+    spread: 0.0,
+    color: egui::Color32::from_black_alpha(40),
+};
+
+/// Standard dialog/modal frame with the light shared shadow.
 pub fn dialog_frame(theme: &ThemeColors) -> egui::Frame {
     egui::Frame {
         fill: theme.bg_secondary,
-        rounding: egui::Rounding::same(crate::ui::tokens::DIALOG_ROUNDING),
+        rounding: egui::Rounding::same(crate::ui::tokens::RADIUS_SURFACE),
         inner_margin: egui::Margin::same(20.0),
         stroke: egui::Stroke::new(1.0, theme.border),
-        shadow: egui::epaint::Shadow {
-            offset: egui::vec2(0.0, 4.0),
-            blur: 20.0,
-            spread: 2.0,
-            color: egui::Color32::from_black_alpha(80),
-        },
+        shadow: DIALOG_SHADOW,
         ..Default::default()
     }
+}
+
+/// Completely flat drawer/panel frame: no shadow, no rounding, no stroke, no
+/// margin. Pair with [`drawer_seam`] for the 1px content-facing hairline.
+pub fn flat_drawer_frame(fill: egui::Color32) -> egui::Frame {
+    egui::Frame {
+        fill,
+        inner_margin: egui::Margin::ZERO,
+        ..Default::default()
+    }
+}
+
+/// 1px hairline on a drawer's content-facing (left) edge. Drawers are flat
+/// (see [`flat_drawer_frame`]); this seam is what separates them from the
+/// content behind instead of a shadow. Call first thing inside the panel's
+/// `show` closure.
+pub fn drawer_seam(ui: &mut egui::Ui, theme: &ThemeColors) {
+    let max = ui.max_rect();
+    let rect = egui::Rect::from_min_size(max.left_top(), egui::vec2(1.0, max.height()));
+    ui.painter().rect_filled(rect, 0.0, theme.border);
+}
+
+/// Flat hover treatment for list rows: a plain `hover_bg` wash, nothing else.
+/// (The old idiom — a 1px bottom `hover_shadow` strip — is retired.)
+pub fn row_hover(ui: &mut egui::Ui, rect: egui::Rect, hovered: bool, theme: &ThemeColors) {
+    if hovered {
+        ui.painter().rect_filled(rect, 0.0, theme.hover_bg);
+    }
+}
+
+/// Full-pill rounding for badges: half the badge's height.
+pub fn pill_rounding(rect: egui::Rect) -> f32 {
+    rect.height() * 0.5
+}
+
+/// Dim the whole screen behind a modal dialog. The overlay is an
+/// interactable, non-movable Area in `Order::PanelResizeLine` — egui's slot
+/// between panels and windows: above every panel, below every dialog no
+/// matter the dialog's own order. Clicks land on the overlay (the response
+/// is deliberately ignored — an outside click must never dismiss a dialog
+/// or trigger its default action) and never reach the panels below. Do NOT
+/// "simplify" the order: `Middle` would let the overlay's `move_to_top`
+/// jump above the dialog on the first click and permanently block it, and
+/// `Foreground` would hide the default-order dialogs outright.
+pub fn modal_overlay(ctx: &egui::Context, id: egui::Id, theme: &ThemeColors) {
+    let screen = ctx.screen_rect();
+    egui::Area::new(id)
+        .order(egui::Order::PanelResizeLine)
+        .fixed_pos(screen.left_top())
+        .default_size(screen.size())
+        .movable(false)
+        // Backdrops dim instantly; also, egui's fade-in starts at opacity 0,
+        // which headless single-frame tests (RawInput.time never advances)
+        // would otherwise capture as nothing painted at all.
+        .fade_in(false)
+        .show(ctx, |ui| {
+            ui.painter().rect_filled(screen, 0.0, theme.overlay_bg);
+            ui.allocate_rect(screen, egui::Sense::click());
+        });
 }
 
 /// Style a dropdown/combobox popup for consistent appearance.
@@ -174,6 +293,24 @@ pub fn form_label(ui: &mut egui::Ui, text: &str, required: bool, theme: &ThemeCo
     });
 }
 
+/// Focus/hover ring shared by every input wrapper: egui draws the frame
+/// before the inner TextEdit's focus state is known, so the ring is painted
+/// over the border after the fact — same geometry, swapped color.
+fn input_focus_ring(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    inner: &egui::Response,
+    theme: &ThemeColors,
+) {
+    if inner.has_focus() || inner.hovered() {
+        ui.painter().rect_stroke(
+            rect,
+            INPUT_ROUNDING,
+            egui::Stroke::new(1.0, theme.focus_ring),
+        );
+    }
+}
+
 /// Standard text input field
 pub fn text_input(
     ui: &mut egui::Ui,
@@ -181,7 +318,7 @@ pub fn text_input(
     hint: &str,
     theme: &ThemeColors,
 ) -> egui::Response {
-    egui::Frame::none()
+    let frame = egui::Frame::none()
         .fill(theme.bg_secondary)
         .stroke(egui::Stroke::new(1.0, theme.input_border))
         .rounding(INPUT_ROUNDING)
@@ -194,8 +331,9 @@ pub fn text_input(
                     .hint_text(hint_text_style(hint, theme))
                     .frame(false),
             )
-        })
-        .inner
+        });
+    input_focus_ring(ui, frame.response.rect, &frame.inner, theme);
+    frame.inner
 }
 
 /// Password input field
@@ -205,7 +343,7 @@ pub fn password_input(
     hint: &str,
     theme: &ThemeColors,
 ) -> egui::Response {
-    egui::Frame::none()
+    let frame = egui::Frame::none()
         .fill(theme.bg_secondary)
         .stroke(egui::Stroke::new(1.0, theme.input_border))
         .rounding(INPUT_ROUNDING)
@@ -219,8 +357,9 @@ pub fn password_input(
                     .hint_text(hint_text_style(hint, theme))
                     .frame(false),
             )
-        })
-        .inner
+        });
+    input_focus_ring(ui, frame.response.rect, &frame.inner, theme);
+    frame.inner
 }
 
 /// Multiline text area
@@ -231,19 +370,25 @@ pub fn text_area(
     height: f32,
     theme: &ThemeColors,
 ) {
-    egui::Frame::none()
+    let mut inner = None;
+    let frame = egui::Frame::none()
         .fill(theme.bg_secondary)
         .stroke(egui::Stroke::new(1.0, theme.input_border))
         .rounding(INPUT_ROUNDING)
         .inner_margin(egui::Margin::symmetric(INPUT_PADDING_X, INPUT_PADDING_Y))
         .show(ui, |ui| {
-            ui.add_sized(
-                [ui.available_width(), height],
-                egui::TextEdit::multiline(content)
-                    .hint_text(hint_text_style(hint, theme))
-                    .frame(false),
+            inner = Some(
+                ui.add_sized(
+                    [ui.available_width(), height],
+                    egui::TextEdit::multiline(content)
+                        .hint_text(hint_text_style(hint, theme))
+                        .frame(false),
+                ),
             );
         });
+    if let Some(inner) = inner.as_ref() {
+        input_focus_ring(ui, frame.response.rect, inner, theme);
+    }
 }
 
 /// Fixed-width input for inline use
@@ -254,19 +399,25 @@ pub fn fixed_input(
     width: f32,
     theme: &ThemeColors,
 ) {
-    egui::Frame::none()
+    let mut inner = None;
+    let frame = egui::Frame::none()
         .fill(theme.bg_secondary)
         .stroke(egui::Stroke::new(1.0, theme.input_border))
         .rounding(INPUT_ROUNDING)
         .inner_margin(egui::Margin::symmetric(INPUT_PADDING_X, INPUT_PADDING_Y))
         .show(ui, |ui| {
-            ui.add_sized(
-                [width, INPUT_HEIGHT],
-                egui::TextEdit::singleline(content)
-                    .hint_text(hint_text_style(hint, theme))
-                    .frame(false),
+            inner = Some(
+                ui.add_sized(
+                    [width, INPUT_HEIGHT],
+                    egui::TextEdit::singleline(content)
+                        .hint_text(hint_text_style(hint, theme))
+                        .frame(false),
+                ),
             );
         });
+    if let Some(inner) = inner.as_ref() {
+        input_focus_ring(ui, frame.response.rect, inner, theme);
+    }
 }
 
 /// Fixed-width password input for inline use
@@ -277,20 +428,26 @@ pub fn fixed_password_input(
     width: f32,
     theme: &ThemeColors,
 ) {
-    egui::Frame::none()
+    let mut inner = None;
+    let frame = egui::Frame::none()
         .fill(theme.bg_secondary)
         .stroke(egui::Stroke::new(1.0, theme.input_border))
         .rounding(INPUT_ROUNDING)
         .inner_margin(egui::Margin::symmetric(INPUT_PADDING_X, INPUT_PADDING_Y))
         .show(ui, |ui| {
-            ui.add_sized(
-                [width, INPUT_HEIGHT],
-                egui::TextEdit::singleline(content)
-                    .password(true)
-                    .hint_text(hint_text_style(hint, theme))
-                    .frame(false),
+            inner = Some(
+                ui.add_sized(
+                    [width, INPUT_HEIGHT],
+                    egui::TextEdit::singleline(content)
+                        .password(true)
+                        .hint_text(hint_text_style(hint, theme))
+                        .frame(false),
+                ),
             );
         });
+    if let Some(inner) = inner.as_ref() {
+        input_focus_ring(ui, frame.response.rect, inner, theme);
+    }
 }
 
 // ============================================================================
@@ -434,4 +591,238 @@ pub fn section_header(text: &str, theme: &ThemeColors) -> egui::RichText {
 /// Form field label (alias for compatibility)
 pub fn field_label(text: &str, theme: &ThemeColors) -> egui::RichText {
     egui::RichText::new(text).color(theme.fg_dim).size(12.0)
+}
+
+#[cfg(test)]
+mod visual_tests {
+    use super::*;
+    use crate::ui::theme::ThemePreset;
+
+    fn test_theme() -> ThemeColors {
+        ThemePreset::TokyoNight.colors()
+    }
+
+    #[test]
+    fn dialog_frame_uses_light_surface_style() {
+        let theme = test_theme();
+        let frame = dialog_frame(&theme);
+        assert_eq!(
+            frame.shadow, DIALOG_SHADOW,
+            "dialogs share the one light shadow"
+        );
+        assert_eq!(
+            frame.rounding,
+            egui::Rounding::same(crate::ui::tokens::RADIUS_SURFACE),
+            "dialogs use the surface rounding token"
+        );
+    }
+
+    #[test]
+    fn flat_drawer_frame_is_completely_flat() {
+        let frame = flat_drawer_frame(egui::Color32::BLACK);
+        assert_eq!(
+            frame.shadow,
+            egui::epaint::Shadow::NONE,
+            "drawers carry no shadow"
+        );
+        assert_eq!(frame.rounding, egui::Rounding::ZERO);
+        assert_eq!(frame.stroke, egui::Stroke::NONE);
+        assert_eq!(frame.inner_margin, egui::Margin::ZERO);
+    }
+
+    #[test]
+    fn row_hover_paints_flat_wash_no_strip() {
+        let theme = test_theme();
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(320.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let row = egui::Rect::from_min_size(egui::pos2(8.0, 16.0), egui::vec2(300.0, 52.0));
+        let out = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none())
+                .show(ctx, |ui| {
+                    row_hover(ui, row, true, &theme);
+                });
+        });
+        let mut washes = 0usize;
+        let mut strips = 0usize;
+        for cs in &out.shapes {
+            if let egui::Shape::Rect(r) = &cs.shape {
+                if r.fill == theme.hover_bg && r.rect == row {
+                    washes += 1;
+                }
+                // Any ≤1.5px-tall rect inside the row band is the retired
+                // bottom-strip idiom.
+                if r.rect.height() <= 1.5 && row.intersects(r.rect) {
+                    strips += 1;
+                }
+            }
+        }
+        assert_eq!(washes, 1, "exactly one full-row hover_bg wash");
+        assert_eq!(strips, 0, "no bottom shadow strip inside the row band");
+    }
+
+    /// A focused input wrapper repaints its border with the focus-ring
+    /// color (shadcn inputs highlight on focus; the static border didn't).
+    #[test]
+    fn input_wrapper_shows_focus_ring() {
+        let theme = test_theme();
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(320.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut content = String::new();
+        // Frame 1: render and grab focus on the inner TextEdit.
+        let _ = ctx.run(raw.clone(), |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none())
+                .show(ctx, |ui| {
+                    let resp = text_input(ui, &mut content, "hint", &theme);
+                    resp.request_focus();
+                });
+        });
+        // Frame 2: while focused, the wrapper must repaint a focus_ring stroke.
+        let out = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none())
+                .show(ctx, |ui| {
+                    let _ = text_input(ui, &mut content, "hint", &theme);
+                });
+        });
+        let ring = out.shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Rect(r)
+                    if r.stroke.width > 0.0 && r.stroke.color == theme.focus_ring
+            )
+        });
+        assert!(
+            ring,
+            "a focused input wrapper must repaint its border with focus_ring"
+        );
+    }
+
+    #[test]
+    fn pill_rounding_is_half_height() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(56.0, 18.0));
+        assert_eq!(pill_rounding(rect), 9.0);
+    }
+
+    #[test]
+    fn modal_overlay_paints_full_screen_backdrop() {
+        let theme = test_theme();
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        // Frame 1 is the Area's sizing pass (egui paints new areas
+        // invisibly while measuring); frame 2 actually paints.
+        let _ = ctx.run(raw.clone(), |ctx| {
+            modal_overlay(ctx, egui::Id::new("overlay"), &theme);
+        });
+        let out = ctx.run(raw, |ctx| {
+            modal_overlay(ctx, egui::Id::new("overlay"), &theme);
+        });
+        let painted = out.shapes.iter().any(|cs| {
+            matches!(&cs.shape,
+                egui::Shape::Rect(r)
+                    if r.fill == theme.overlay_bg
+                        && r.rect.width() >= screen.width()
+                        && r.rect.height() >= screen.height()
+            )
+        });
+        assert!(
+            painted,
+            "the overlay paints a full-screen overlay_bg backdrop"
+        );
+    }
+
+    /// The overlay must block pointer hits on the panels below it while
+    /// leaving the dialog itself clickable. This catches BOTH failure modes:
+    /// an overlay that doesn't block (background flag set) and one whose
+    /// layer order eats the dialog's clicks (dialog flag unset).
+    #[test]
+    fn modal_overlay_blocks_background_clicks_but_not_the_dialog() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let theme = test_theme();
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let background_clicked = std::sync::Arc::new(AtomicBool::new(false));
+        let dialog_clicked = std::sync::Arc::new(AtomicBool::new(false));
+        let dialog_btn_rect = std::sync::Arc::new(std::sync::Mutex::new(None::<egui::Rect>));
+
+        let draw = |ctx: &egui::Context| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none())
+                .show(ctx, |ui| {
+                    let bg_rect =
+                        egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(60.0, 30.0));
+                    if ui.allocate_rect(bg_rect, egui::Sense::click()).clicked() {
+                        background_clicked.store(true, Ordering::Relaxed);
+                    }
+                });
+            modal_overlay(ctx, egui::Id::new("overlay"), &theme);
+            egui::Window::new("dialog")
+                .fixed_pos(egui::pos2(140.0, 100.0))
+                .show(ctx, |ui| {
+                    let resp = ui.button("OK");
+                    *dialog_btn_rect.lock().unwrap() = Some(resp.rect);
+                    if resp.clicked() {
+                        dialog_clicked.store(true, Ordering::Relaxed);
+                    }
+                });
+        };
+
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        // Frame 1: register everything (hit-testing uses the previous pass).
+        // Frame 2: settle — a Window does not honor fixed_pos on its first
+        // pass, so the button rect used for clicking comes from THIS frame.
+        let _ = ctx.run(raw.clone(), draw);
+        let _ = ctx.run(raw.clone(), draw);
+        let btn = dialog_btn_rect
+            .lock()
+            .unwrap()
+            .expect("the dialog button rendered");
+
+        let press_at = |ctx: &egui::Context, pos: egui::Pos2, pressed: bool| {
+            let mut raw = raw.clone();
+            raw.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            let _ = ctx.run(raw, draw);
+        };
+        let bg_center = egui::pos2(50.0, 35.0);
+        press_at(&ctx, bg_center, true);
+        press_at(&ctx, bg_center, false);
+        assert!(
+            !background_clicked.load(Ordering::Relaxed),
+            "the overlay must swallow background clicks"
+        );
+
+        let btn_center = btn.center();
+        press_at(&ctx, btn_center, true);
+        press_at(&ctx, btn_center, false);
+        assert!(
+            dialog_clicked.load(Ordering::Relaxed),
+            "the overlay must leave the dialog itself clickable"
+        );
+    }
 }

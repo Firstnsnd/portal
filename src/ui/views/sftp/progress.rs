@@ -104,11 +104,11 @@ pub fn render_transfer_progress(
     } else {
         theme.fg_dim
     };
-    ui.painter().text(
-        stop_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "\u{25A0}",
-        egui::FontId::proportional(14.0),
+    // Stop stays a solid filled square — it's a fill semantic (like a media
+    // stop button), not a stroke icon.
+    ui.painter().rect_filled(
+        stop_rect.shrink(3.0),
+        crate::ui::tokens::RADIUS_SM,
         stop_color,
     );
     let should_cancel = stop_resp

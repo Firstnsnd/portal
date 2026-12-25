@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 // These types are defined in pane_view.rs
 use crate::config::HostEntry;
 use crate::ssh::test_connection;
+use crate::ui::icons::{self, Icon, IconStyle};
 use crate::ui::pane::AppWindow;
 use crate::ui::pane_view::{ViewActions, WindowContext};
 use crate::ui::tokens::*;
@@ -62,12 +63,14 @@ pub fn render_hosts_view(
                         .strong(),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(widgets::text_button(
-                            cx.language.t("new_host"),
-                            cx.theme.accent,
-                        ))
-                        .clicked()
+                    if widgets::icon_text_button(
+                        ui,
+                        Icon::Plus,
+                        IconStyle::PRIMARY,
+                        cx.language.t("new_host"),
+                        cx.theme.accent,
+                    )
+                    .clicked()
                     {
                         window.add_host_dialog.open_new();
                     }
@@ -212,22 +215,14 @@ pub fn render_hosts_view(
                         let width = ui.available_width();
                         let (rect, resp) =
                             ui.allocate_exact_size(egui::vec2(width, 36.0), egui::Sense::click());
-                        if resp.hovered() {
-                            ui.painter().rect_filled(
-                                egui::Rect::from_min_max(
-                                    egui::pos2(rect.min.x, rect.max.y - 1.0),
-                                    rect.max,
-                                ),
-                                0.0,
-                                cx.theme.hover_shadow,
-                            );
-                            ui.painter().rect_filled(rect, 0.0, cx.theme.hover_bg);
-                        }
-                        ui.painter().text(
+                        widgets::row_hover(ui, rect, resp.hovered(), cx.theme);
+                        // Local machine row — HardDrive (this is the machine
+                        // itself, distinct from the nav's Terminal glyph).
+                        icons::paint_left_centered(
+                            ui.painter(),
                             egui::pos2(rect.min.x + 24.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            ">_",
-                            egui::FontId::proportional(12.0),
+                            Icon::HardDrive,
+                            IconStyle::INLINE,
                             cx.theme.green,
                         );
                         ui.painter().text(
@@ -282,17 +277,7 @@ pub fn render_hosts_view(
                         let (rect, resp) =
                             ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::click());
                         let hovered = resp.hovered();
-                        if hovered {
-                            ui.painter().rect_filled(
-                                egui::Rect::from_min_max(
-                                    egui::pos2(rect.min.x, rect.max.y - 1.0),
-                                    rect.max,
-                                ),
-                                0.0,
-                                cx.theme.hover_shadow,
-                            );
-                            ui.painter().rect_filled(rect, 0.0, cx.theme.hover_bg);
-                        }
+                        widgets::row_hover(ui, rect, hovered, cx.theme);
                         ui.painter().text(
                             egui::pos2(rect.min.x + 24.0, rect.min.y + 18.0),
                             egui::Align2::LEFT_CENTER,
@@ -371,7 +356,7 @@ pub fn render_hosts_view(
                             };
                             ui.painter().rect(
                                 btn_rect,
-                                4.0,
+                                crate::ui::tokens::RADIUS_CONTROL,
                                 btn_bg,
                                 egui::Stroke::new(1.0, cx.theme.accent),
                             );
@@ -416,17 +401,7 @@ pub fn render_hosts_view(
                                 egui::Sense::click(),
                             );
                             let hovered = resp.hovered();
-                            if hovered {
-                                ui.painter().rect_filled(
-                                    egui::Rect::from_min_max(
-                                        egui::pos2(rect.min.x, rect.max.y - 1.0),
-                                        rect.max,
-                                    ),
-                                    0.0,
-                                    cx.theme.hover_shadow,
-                                );
-                                ui.painter().rect_filled(rect, 0.0, cx.theme.hover_bg);
-                            }
+                            widgets::row_hover(ui, rect, hovered, cx.theme);
                             ui.painter().text(
                                 egui::pos2(rect.min.x + 24.0, rect.min.y + 18.0),
                                 egui::Align2::LEFT_CENTER,
@@ -511,7 +486,7 @@ pub fn render_hosts_view(
                                 };
                                 ui.painter().rect(
                                     btn_rect,
-                                    4.0,
+                                    crate::ui::tokens::RADIUS_CONTROL,
                                     btn_bg,
                                     egui::Stroke::new(1.0, cx.theme.accent),
                                 );
@@ -546,6 +521,11 @@ pub fn render_hosts_view(
             .map(|h| h.name.clone())
             .unwrap_or_default();
         let mut open = true;
+        widgets::modal_overlay(
+            ctx,
+            egui::Id::new("modal_overlay").with("delete_host"),
+            cx.theme,
+        );
         egui::Window::new(cx.language.t("delete_host"))
             .open(&mut open)
             .collapsible(false)
@@ -556,11 +536,7 @@ pub fn render_hosts_view(
             .frame(widgets::dialog_frame(cx.theme))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("\u{26A0}")
-                            .size(18.0)
-                            .color(cx.theme.red),
-                    );
+                    let _ = icons::show(ui, Icon::TriangleAlert, IconStyle::DIALOG, cx.theme.red);
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new(cx.language.t("delete_host"))
@@ -658,20 +634,9 @@ pub fn render_add_host_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &
 
     egui::SidePanel::right("add_host_drawer")
         .default_width(widgets::DRAWER_WIDTH)
-        .frame(egui::Frame {
-            fill: cx.theme.bg_secondary,
-            inner_margin: egui::Margin::ZERO,
-            rounding: egui::Rounding::ZERO,
-            shadow: egui::epaint::Shadow {
-                offset: egui::vec2(-4.0, 0.0),
-                blur: 20.0,
-                spread: 0.0,
-                color: egui::Color32::from_black_alpha(20),
-            },
-            stroke: egui::Stroke::NONE,
-            ..Default::default()
-        })
+        .frame(widgets::flat_drawer_frame(cx.theme.bg_secondary))
         .show(ctx, |ui| {
+            widgets::drawer_seam(ui, cx.theme);
             // Header
             egui::Frame::none()
                 .inner_margin(egui::Margin::symmetric(widgets::FORM_LEFT_MARGIN, 16.0))
@@ -687,28 +652,30 @@ pub fn render_add_host_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             // Close button
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("×").size(20.0).color(cx.theme.fg_dim),
-                                    )
-                                    .frame(false),
-                                )
-                                .clicked()
+                            if widgets::icon_button(
+                                ui,
+                                cx.theme,
+                                Icon::X,
+                                IconStyle::DIALOG,
+                                cx.theme.fg_dim,
+                                Some(cx.theme.fg_primary),
+                            )
+                            .clicked()
                             {
                                 window.add_host_dialog.reset();
                             }
                             // Delete button (edit mode only)
                             if window.add_host_dialog.edit_index.is_some()
-                                && ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new("\u{1F5D1}").size(FONT_BASE),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .on_hover_text(cx.language.t("delete"))
-                                    .clicked()
+                                && widgets::icon_button(
+                                    ui,
+                                    cx.theme,
+                                    Icon::Trash2,
+                                    IconStyle::INLINE,
+                                    cx.theme.fg_dim,
+                                    Some(cx.theme.red),
+                                )
+                                .on_hover_text(cx.language.t("delete"))
+                                .clicked()
                             {
                                 window.confirm_delete_host = window.add_host_dialog.edit_index;
                                 window.add_host_dialog.open = false;
@@ -859,7 +826,7 @@ pub fn render_add_host_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &
                                         egui::RichText::new(*text).size(12.0).color(text_color),
                                     )
                                     .fill(bg_color)
-                                    .rounding(4.0)
+                                    .rounding(crate::ui::tokens::RADIUS_CONTROL)
                                     .stroke(egui::Stroke::new(
                                         1.0,
                                         if is_selected {
@@ -1052,13 +1019,22 @@ pub fn render_add_host_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &
                                         }
 
                                         if window.add_host_dialog.key_in_keychain {
-                                            ui.label(
-                                                egui::RichText::new(
-                                                    cx.language.t("key_stored_in_keychain"),
-                                                )
-                                                .color(cx.theme.green)
-                                                .size(11.0),
-                                            );
+                                            ui.horizontal(|ui| {
+                                                let _ = icons::show(
+                                                    ui,
+                                                    Icon::KeyRound,
+                                                    IconStyle::INLINE,
+                                                    cx.theme.green,
+                                                );
+                                                ui.add_space(crate::ui::tokens::SPACE_XS);
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        cx.language.t("key_stored_in_keychain"),
+                                                    )
+                                                    .color(cx.theme.green)
+                                                    .size(11.0),
+                                                );
+                                            });
                                         }
                                         ui.add_space(widgets::SPACING_FIELD);
                                         widgets::form_field_password(
@@ -1153,16 +1129,15 @@ pub fn render_add_host_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        egui::RichText::new("×")
-                                                            .size(14.0)
-                                                            .color(cx.theme.fg_dim),
-                                                    )
-                                                    .frame(false),
-                                                )
-                                                .clicked()
+                                            if widgets::icon_button(
+                                                ui,
+                                                cx.theme,
+                                                Icon::X,
+                                                IconStyle::INLINE,
+                                                cx.theme.fg_dim,
+                                                Some(cx.theme.fg_primary),
+                                            )
+                                            .clicked()
                                             {
                                                 remove_forward_idx = Some(fi);
                                             }
@@ -1211,7 +1186,7 @@ pub fn render_add_host_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &
                                             egui::RichText::new(label).size(12.0).color(color),
                                         )
                                         .fill(bg)
-                                        .rounding(4.0)
+                                        .rounding(crate::ui::tokens::RADIUS_CONTROL)
                                         .stroke(
                                             egui::Stroke::new(
                                                 1.0,
@@ -1359,7 +1334,7 @@ pub fn render_add_host_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &
                                             egui::RichText::new(label).size(12.0).color(color),
                                         )
                                         .fill(bg)
-                                        .rounding(4.0)
+                                        .rounding(crate::ui::tokens::RADIUS_CONTROL)
                                         .stroke(
                                             egui::Stroke::new(
                                                 1.0,
@@ -1445,19 +1420,35 @@ pub fn render_add_host_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &
                                 }
                                 TestConnState::Success(msg) => {
                                     ui.add_space(widgets::SPACING_FIELD);
-                                    ui.label(
-                                        egui::RichText::new(format!("✓ {}", msg))
-                                            .color(cx.theme.green)
-                                            .size(12.0),
-                                    );
+                                    ui.horizontal(|ui| {
+                                        let _ = icons::show(
+                                            ui,
+                                            Icon::CircleCheck,
+                                            IconStyle::INLINE,
+                                            cx.theme.green,
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(msg.clone())
+                                                .color(cx.theme.green)
+                                                .size(12.0),
+                                        );
+                                    });
                                 }
                                 TestConnState::Failed(msg) => {
                                     ui.add_space(widgets::SPACING_FIELD);
-                                    ui.label(
-                                        egui::RichText::new(format!("✗ {}", msg))
-                                            .color(cx.theme.red)
-                                            .size(12.0),
-                                    );
+                                    ui.horizontal(|ui| {
+                                        let _ = icons::show(
+                                            ui,
+                                            Icon::CircleX,
+                                            IconStyle::INLINE,
+                                            cx.theme.red,
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(msg.clone())
+                                                .color(cx.theme.red)
+                                                .size(12.0),
+                                        );
+                                    });
                                 }
                             }
                         });
@@ -1900,9 +1891,10 @@ pub fn render_add_host_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &
     }
 }
 
-/// Paint a small "↪ N" badge after the host name showing how many of the
-/// host's configured port forwards are currently active (green) vs configured
-/// but inactive (dim). No-op when the host has no forwards configured.
+/// Paint a small Waypoints-icon + count badge after the host name showing how
+/// many of the host's configured port forwards are currently active (green) vs
+/// configured but inactive (dim). No-op when the host has no forwards
+/// configured.
 fn forward_badge(
     ui: &egui::Ui,
     window: &AppWindow,
@@ -1933,9 +1925,19 @@ fn forward_badge(
     } else {
         theme.fg_dim
     };
-    let text = format!("\u{21AA}{}", active);
-    ui.painter().text(
+    let icon_side = IconStyle::INLINE.size;
+    let gap = 4.0;
+    icons::paint_left_centered(
+        ui.painter(),
         egui::pos2(x, y),
+        Icon::Waypoints,
+        IconStyle::INLINE,
+        color,
+    );
+    let text = format!("{}", active);
+    let text_x = x + icon_side + gap;
+    ui.painter().text(
+        egui::pos2(text_x, y),
         egui::Align2::LEFT_CENTER,
         &text,
         egui::FontId::proportional(10.0),
@@ -1945,7 +1947,9 @@ fn forward_badge(
         f.layout_no_wrap(text, egui::FontId::proportional(10.0), egui::Color32::WHITE)
             .rect
             .width()
-    }) + 8.0
+    }) + icon_side
+        + gap
+        + 8.0
 }
 
 /// "No SFTP" marker after the host name when the connect-time probe found
@@ -1974,7 +1978,7 @@ fn sftp_badge(ui: &egui::Ui, cx: &WindowContext, host: &HostEntry, x: f32, y: f3
     }) + 8.0
 }
 
-/// Lock glyph after the host name when the host is protected (connecting,
+/// Lock icon after the host name when the host is protected (connecting,
 /// editing, or viewing it requires local owner verification).
 fn protected_badge(
     ui: &egui::Ui,
@@ -1986,17 +1990,17 @@ fn protected_badge(
     if !host.protected {
         return;
     }
-    ui.painter().text(
+    icons::paint_left_centered(
+        ui.painter(),
         egui::pos2(x, y),
-        egui::Align2::LEFT_CENTER,
-        "\u{1F512}",
-        egui::FontId::proportional(10.0),
+        Icon::Lock,
+        IconStyle::INLINE,
         theme.warning,
     );
 }
 
-/// Paint a "\u{25cf} REC" badge at the row's right edge when the host is
-/// configured to auto-record its sessions.
+/// Paint a red status dot + "REC" badge at the row's right edge when the host
+/// is configured to auto-record its sessions.
 fn record_badge(
     ui: &egui::Ui,
     host: &HostEntry,
@@ -2006,11 +2010,28 @@ fn record_badge(
     if !host.auto_record {
         return;
     }
+    let cy = rect.min.y + 18.0;
+    let text_right = rect.max.x - 76.0;
     ui.painter().text(
-        egui::pos2(rect.max.x - 76.0, rect.min.y + 18.0),
+        egui::pos2(text_right, cy),
         egui::Align2::RIGHT_CENTER,
-        "\u{25cf} REC",
+        "REC",
         egui::FontId::proportional(9.0),
+        theme.red,
+    );
+    let rec_w = ui.fonts(|f| {
+        f.layout_no_wrap(
+            "REC".to_string(),
+            egui::FontId::proportional(9.0),
+            egui::Color32::WHITE,
+        )
+        .rect
+        .width()
+    });
+    icons::status_dot(
+        ui.painter(),
+        egui::pos2(text_right - rec_w - 6.5, cy),
+        2.5,
         theme.red,
     );
 }

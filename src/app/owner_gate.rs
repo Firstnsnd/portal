@@ -611,6 +611,11 @@ impl super::PortalApp {
         {
             let theme = &self.theme;
             let gate = &mut self.windows[window_idx].owner_gate;
+            widgets::modal_overlay(
+                ctx,
+                egui::Id::new("modal_overlay").with("owner_gate"),
+                theme,
+            );
             egui::Window::new("owner_gate")
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .title_bar(false)

@@ -6,6 +6,7 @@ use eframe::egui;
 
 // These types are defined in pane_view.rs
 use crate::config::CredentialType;
+use crate::ui::icons::{self, Icon, IconStyle};
 use crate::ui::pane::AppWindow;
 use crate::ui::pane_view::{ViewActions, WindowContext};
 use crate::ui::tokens::*;
@@ -39,12 +40,14 @@ pub fn render_keychain_view(
                         .strong(),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(widgets::text_button(
-                            cx.language.t("new_credential"),
-                            cx.theme.accent,
-                        ))
-                        .clicked()
+                    if widgets::icon_text_button(
+                        ui,
+                        Icon::Plus,
+                        IconStyle::PRIMARY,
+                        cx.language.t("new_credential"),
+                        cx.theme.accent,
+                    )
+                    .clicked()
                     {
                         new_credential_requested = true;
                     }
@@ -66,11 +69,8 @@ pub fn render_keychain_view(
                     if cx.credentials.is_empty() {
                         ui.add_space(SPACE_2XL);
                         ui.vertical_centered(|ui| {
-                            ui.label(
-                                egui::RichText::new("\u{1f511}")
-                                    .size(SPACE_2XL)
-                                    .color(cx.theme.fg_dim),
-                            );
+                            let _ =
+                                icons::show(ui, Icon::KeyRound, IconStyle::EMPTY, cx.theme.fg_dim);
                             ui.add_space(SPACE_MD);
                             ui.label(
                                 egui::RichText::new(cx.language.t("keychain_empty"))
@@ -147,11 +147,11 @@ pub fn render_keychain_view(
                                 ui.painter().rect_filled(rect, 0.0, cx.theme.hover_bg);
                             }
 
-                            ui.painter().text(
+                            icons::paint_left_centered(
+                                ui.painter(),
                                 egui::pos2(rect.min.x + 24.0, rect.min.y + 18.0),
-                                egui::Align2::LEFT_CENTER,
-                                "\u{1f511}",
-                                egui::FontId::proportional(12.0),
+                                Icon::KeyRound,
+                                IconStyle::ROW,
                                 cx.theme.accent,
                             );
 
@@ -190,7 +190,7 @@ pub fn render_keychain_view(
                             );
                             ui.painter().rect(
                                 type_rect,
-                                RADIUS_SM,
+                                crate::ui::widgets::pill_rounding(type_rect),
                                 egui::Color32::TRANSPARENT,
                                 egui::Stroke::new(1.0, cx.theme.border),
                             );
@@ -218,8 +218,11 @@ pub fn render_keychain_view(
                                     egui::pos2(badge_x + badge_w / 2.0, rect.center().y),
                                     egui::vec2(badge_w, type_h),
                                 );
-                                ui.painter()
-                                    .rect_filled(badge_rect, RADIUS_SM, cx.theme.badge_bg);
+                                ui.painter().rect_filled(
+                                    badge_rect,
+                                    crate::ui::widgets::pill_rounding(badge_rect),
+                                    cx.theme.badge_bg,
+                                );
                                 ui.painter().galley(
                                     egui::pos2(
                                         badge_rect.center().x - badge_galley.size().x / 2.0,
@@ -259,6 +262,11 @@ pub fn render_keychain_view(
             .map(|h| h.name.clone())
             .collect();
         let mut open = true;
+        widgets::modal_overlay(
+            ctx,
+            egui::Id::new("modal_overlay").with("delete_credential"),
+            cx.theme,
+        );
         egui::Window::new("delete_credential")
             .open(&mut open)
             .collapsible(false)
@@ -269,11 +277,7 @@ pub fn render_keychain_view(
             .frame(widgets::dialog_frame(cx.theme))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("\u{26A0}")
-                            .size(18.0)
-                            .color(cx.theme.red),
-                    );
+                    let _ = icons::show(ui, Icon::TriangleAlert, IconStyle::DIALOG, cx.theme.red);
                     ui.add_space(SPACE_XS);
                     ui.label(
                         egui::RichText::new(cx.language.t("delete_credential"))
@@ -361,12 +365,9 @@ pub fn render_credential_drawer(
 
     egui::SidePanel::right("credential_drawer")
         .default_width(400.0)
-        .frame(egui::Frame {
-            fill: cx.theme.bg_elevated,
-            inner_margin: egui::Margin::ZERO,
-            ..Default::default()
-        })
+        .frame(widgets::flat_drawer_frame(cx.theme.bg_elevated))
         .show(ctx, |ui| {
+            widgets::drawer_seam(ui, cx.theme);
             // Header
             egui::TopBottomPanel::top("credential_drawer_header")
                 .exact_height(56.0)
@@ -383,20 +384,32 @@ pub fn render_credential_drawer(
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             // Close button
-                            if ui.add(
-                                egui::Button::new(egui::RichText::new("×").size(20.0).color(cx.theme.fg_dim))
-                                    .frame(false)
-                            ).clicked() {
+                            if widgets::icon_button(
+                                ui,
+                                cx.theme,
+                                Icon::X,
+                                IconStyle::DIALOG,
+                                cx.theme.fg_dim,
+                                Some(cx.theme.fg_primary),
+                            )
+                            .clicked()
+                            {
                                 window.credential_dialog.open = false;
                                 window.credential_dialog.edit_id = None;
                             }
                             // Delete button (edit mode only)
                             if is_editing
-                                && ui.add(
-                                    egui::Button::new(egui::RichText::new("\u{1F5D1}").size(FONT_BASE))
-                                        .frame(false)
-                                ).on_hover_text(cx.language.t("delete"))
-                                .clicked() {
+                                && widgets::icon_button(
+                                    ui,
+                                    cx.theme,
+                                    Icon::Trash2,
+                                    IconStyle::INLINE,
+                                    cx.theme.fg_dim,
+                                    Some(cx.theme.red),
+                                )
+                                .on_hover_text(cx.language.t("delete"))
+                                .clicked()
+                            {
                                     window.credential_dialog.confirm_delete = window.credential_dialog.edit_id.clone();
                                     window.credential_dialog.open = false;
                                 }
@@ -561,7 +574,12 @@ pub fn render_credential_drawer(
                             if !window.credential_dialog.error.is_empty() {
                                 ui.add_space(widgets::SPACING_FIELD);
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("\u{26A0}").size(14.0).color(cx.theme.red));
+                                    let _ = icons::show(
+                                        ui,
+                                        Icon::TriangleAlert,
+                                        IconStyle::INLINE,
+                                        cx.theme.red,
+                                    );
                                     ui.add_space(4.0);
                                     ui.label(egui::RichText::new(&window.credential_dialog.error).color(cx.theme.red).size(12.0));
                                 });

@@ -14,12 +14,14 @@ use crate::agent::types::{
     TranscriptEntry,
 };
 use crate::llm::types::{ChatMessage, ChatRole, ExecutionEnvironment};
+use crate::ui::icons::{self, Icon, IconStyle};
 use crate::ui::pane::AppWindow;
 use crate::ui::pane_view::WindowContext;
 use crate::ui::state::ai_chat::{
     begin_ai_turn, AgentContext, AiChatHandle, AiChatState, DiffViewerFile, DiffViewerState,
 };
 use crate::ui::tokens as tk;
+use crate::ui::widgets;
 
 /// Radius (px) of the draggable orb.
 pub const ORB_RADIUS: f32 = 15.0;
@@ -235,6 +237,7 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
         .resizable(false)
         .frame(drawer_frame(theme))
         .show(ctx, |ui| {
+            crate::ui::widgets::drawer_seam(ui, theme);
             draw_header(ui, theme, lang, &llm_config, &handle);
             ui.separator();
 
@@ -394,19 +397,9 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
 // ── Sub-renderers ────────────────────────────────────────────────────────────
 
 fn drawer_frame(theme: &crate::ui::ThemeColors) -> egui::Frame {
-    egui::Frame {
-        fill: theme.bg_elevated,
-        inner_margin: egui::Margin::ZERO,
-        rounding: egui::Rounding::ZERO,
-        shadow: egui::epaint::Shadow {
-            offset: egui::vec2(-6.0, 0.0),
-            blur: 24.0,
-            spread: 2.0,
-            color: egui::Color32::from_black_alpha(40),
-        },
-        stroke: egui::Stroke::NONE,
-        ..Default::default()
-    }
+    // Flat (no shadow) — the 1px seam painted at the panel's left edge does
+    // the separating.
+    crate::ui::widgets::flat_drawer_frame(theme.bg_elevated)
 }
 
 fn draw_header(
@@ -452,16 +445,15 @@ fn draw_header(
                     });
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new("\u{2715}")
-                                    .color(theme.fg_dim)
-                                    .size(15.0),
-                            )
-                            .frame(false),
-                        )
-                        .clicked()
+                    if widgets::icon_button(
+                        ui,
+                        theme,
+                        Icon::X,
+                        IconStyle::TAB,
+                        theme.fg_dim,
+                        Some(theme.fg_primary),
+                    )
+                    .clicked()
                     {
                         if let Ok(mut st) = handle.lock() {
                             st.open = false;
@@ -490,7 +482,7 @@ fn draw_header(
             ui.horizontal(|ui| {
                 egui::Frame::none()
                     .fill(theme.input_bg)
-                    .rounding(egui::Rounding::same(8.0))
+                    .rounding(egui::Rounding::same(tk::RADIUS_SURFACE))
                     .inner_margin(egui::Margin::symmetric(2.0, 2.0))
                     .show(ui, |ui| {
                         let mut chat_btn =
@@ -558,7 +550,7 @@ fn seg_button(
             enabled,
             egui::Button::new(text.color(theme.button_text))
                 .fill(theme.accent)
-                .rounding(egui::Rounding::same(6.0)),
+                .rounding(egui::Rounding::same(tk::RADIUS_CONTROL)),
         )
     } else {
         ui.add_enabled(
@@ -649,11 +641,7 @@ fn draw_thinking_bubble(ui: &mut egui::Ui, theme: &crate::ui::theme::ThemeColors
             .show(ui, |ui| {
                 bubble_frame(theme.bg_secondary).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("\u{2726}")
-                                .color(theme.accent)
-                                .size(tk::FONT_XS),
-                        );
+                        let _ = icons::show(ui, Icon::Sparkles, IconStyle::INLINE, theme.accent);
                         ui.add_space(4.0);
                         // Three accent dots bouncing vertically in a staggered
                         // wave — each shifts up/down on a sine, offset per index.
@@ -727,12 +715,12 @@ fn draw_bubble(
     } else {
         theme.bg_secondary
     };
-    // Assistant bubbles carry a small role label; user bubbles stay minimal.
-    let label = if is_user { "" } else { "\u{2726}" };
+    // Assistant bubbles carry a small role icon; user bubbles stay minimal.
+    let role_icon = if is_user { None } else { Some(Icon::Sparkles) };
 
     // Measure the content's natural (unwrapped) width so a short message
     // shrink-wraps its bubble instead of filling the row.
-    let content_w = measure_bubble_content(ui, msg, label);
+    let content_w = measure_bubble_content(ui, msg, role_icon);
 
     // The bubble frame adds 14px padding on each side. Content wraps at the
     // bubble's *inner* width, not the measured unwrapped width: for a long
@@ -774,12 +762,8 @@ fn draw_bubble(
                         // would right-align and leave a ragged left edge).
                         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.set_max_width(wrap_w);
-                            if !label.is_empty() {
-                                ui.label(
-                                    egui::RichText::new(label)
-                                        .color(theme.accent)
-                                        .size(tk::FONT_XS),
-                                );
+                            if let Some(icon) = role_icon {
+                                let _ = icons::show(ui, icon, IconStyle::INLINE, theme.accent);
                                 ui.add_space(2.0);
                             }
                             if msg.role == ChatRole::Assistant {
@@ -828,23 +812,19 @@ fn draw_bubble(
 
 /// Measure the natural (unwrapped) width of a bubble's content: the widest
 /// line a body renders at the given font, used to shrink-wrap the bubble frame
-/// for short messages. Returns the width in points, before any frame padding.
-fn measure_bubble_content(ui: &mut egui::Ui, msg: &ChatMessage, label: &str) -> f32 {
+/// for short messages. The optional role icon contributes its fixed square
+/// size. Returns the width in points, before any frame padding.
+fn measure_bubble_content(ui: &mut egui::Ui, msg: &ChatMessage, role_icon: Option<Icon>) -> f32 {
     let font_id = egui::FontId::proportional(tk::FONT_BASE);
     let galley =
         ui.fonts(|f| f.layout_no_wrap(msg.content.to_owned(), font_id, egui::Color32::WHITE));
     let body_w = galley.size().x;
-    let label_w = if label.is_empty() {
-        0.0
+    let icon_w = if role_icon.is_some() {
+        IconStyle::INLINE.size
     } else {
-        let id = egui::FontId::proportional(tk::FONT_XS);
-        ui.fonts(|f| {
-            f.layout_no_wrap(label.to_owned(), id, egui::Color32::WHITE)
-                .size()
-                .x
-        })
+        0.0
     };
-    body_w.max(label_w)
+    body_w.max(icon_w)
 }
 
 /// Render a sent (user) message the way ChatGPT / Claude render their own
@@ -1069,9 +1049,9 @@ fn bubble_frame(fill: egui::Color32) -> egui::Frame {
             bottom: 10.0,
         },
         rounding: egui::Rounding {
-            nw: 10.0,
-            ne: 10.0,
-            sw: 10.0,
+            nw: tk::RADIUS_SURFACE,
+            ne: tk::RADIUS_SURFACE,
+            sw: tk::RADIUS_SURFACE,
             se: 2.0,
         },
         stroke: egui::Stroke::NONE,
@@ -1118,7 +1098,7 @@ fn draw_composer(
             // Input box on a rounded `input_bg` background.
             egui::Frame::none()
                 .fill(theme.input_bg)
-                .rounding(egui::Rounding::same(10.0))
+                .rounding(egui::Rounding::same(tk::RADIUS_CONTROL))
                 .stroke(egui::Stroke::new(1.0, theme.input_border))
                 .inner_margin(egui::Margin::symmetric(10.0, 8.0))
                 .show(ui, |ui| {
@@ -1272,7 +1252,7 @@ fn draw_composer(
                                 .strong(),
                             )
                             .fill(theme.accent)
-                            .rounding(8.0)
+                            .rounding(tk::RADIUS_CONTROL)
                             .min_size(egui::vec2(88.0, 30.0)),
                         );
                         send_clicked = btn.clicked();
@@ -1289,7 +1269,7 @@ fn draw_composer(
                                     )
                                     .fill(theme.input_bg)
                                     .stroke(egui::Stroke::new(1.0, theme.input_border))
-                                    .rounding(8.0)
+                                    .rounding(tk::RADIUS_CONTROL)
                                     .min_size(egui::vec2(72.0, 30.0)),
                                 )
                                 .clicked()
@@ -1347,6 +1327,11 @@ fn render_run_confirm(
     let mut confirmed = false;
     let mut cancelled = false;
 
+    crate::ui::widgets::modal_overlay(
+        ctx,
+        egui::Id::new("modal_overlay").with("ai_run_confirm"),
+        theme,
+    );
     egui::Window::new("ai_run_confirm")
         // Above the full-diff viewer (a Middle-order Area created later in
         // the frame would otherwise paint over this modal).
@@ -1543,11 +1528,7 @@ fn draw_drawer_empty_state(
 ) {
     ui.add_space(16.0);
     ui.vertical_centered(|ui| {
-        ui.label(
-            egui::RichText::new("\u{2726}")
-                .color(theme.accent_alpha(140))
-                .size(28.0),
-        );
+        let _ = icons::show(ui, Icon::Sparkles, IconStyle::EMPTY, theme.accent);
         ui.add_space(6.0);
         ui.label(
             egui::RichText::new(lang.t("ai_drawer_empty"))
@@ -1973,6 +1954,11 @@ fn render_agent_approval(
     // Unique id per pending call so successive approvals in one session
     // don't inherit each other's scroll/memory state.
     let window_id = egui::Id::new("ai_agent_approval").with(pending.call_id());
+    crate::ui::widgets::modal_overlay(
+        ctx,
+        egui::Id::new("modal_overlay").with("ai_agent_approval"),
+        theme,
+    );
     egui::Window::new(egui::WidgetText::from(""))
         // Above the full-diff viewer: the approval stays reachable while the
         // viewer is open (a Middle-order Area created later in the frame
@@ -2400,17 +2386,16 @@ fn render_diff_viewer(
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    egui::RichText::new("\u{2715}")
-                                                        .color(theme.fg_dim)
-                                                        .size(15.0),
-                                                )
-                                                .frame(false),
-                                            )
-                                            .on_hover_text(lang.t("ai_diff_close"))
-                                            .clicked()
+                                        if widgets::icon_button(
+                                            ui,
+                                            theme,
+                                            Icon::X,
+                                            IconStyle::TAB,
+                                            theme.fg_dim,
+                                            Some(theme.fg_primary),
+                                        )
+                                        .on_hover_text(lang.t("ai_diff_close"))
+                                        .clicked()
                                         {
                                             close = true;
                                         }
@@ -2506,16 +2491,15 @@ fn render_diff_viewer(
                                 // Switcher strip: ‹ k/n › moves through the files (the
                                 // path and stats stay in the header above).
                                 ui.horizontal(|ui| {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                egui::RichText::new("\u{2039}")
-                                                    .color(theme.fg_primary)
-                                                    .size(tk::FONT_BASE),
-                                            )
-                                            .frame(false),
-                                        )
-                                        .clicked()
+                                    if widgets::icon_button(
+                                        ui,
+                                        theme,
+                                        Icon::ChevronLeft,
+                                        IconStyle::INLINE,
+                                        theme.fg_primary,
+                                        None,
+                                    )
+                                    .clicked()
                                     {
                                         picked = Some((selected + files.len() - 1) % files.len());
                                     }
@@ -2528,16 +2512,15 @@ fn render_diff_viewer(
                                         .color(theme.fg_dim)
                                         .size(tk::FONT_XS),
                                     );
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                egui::RichText::new("\u{203A}")
-                                                    .color(theme.fg_primary)
-                                                    .size(tk::FONT_BASE),
-                                            )
-                                            .frame(false),
-                                        )
-                                        .clicked()
+                                    if widgets::icon_button(
+                                        ui,
+                                        theme,
+                                        Icon::ChevronRight,
+                                        IconStyle::INLINE,
+                                        theme.fg_primary,
+                                        None,
+                                    )
+                                    .clicked()
                                     {
                                         picked = Some((selected + 1) % files.len());
                                     }
@@ -2671,10 +2654,13 @@ fn diff_file_row(
         egui::Id::new("ai_diff_viewer_file_row").with(idx),
         egui::Sense::click(),
     );
+    // Same washes as every other selectable list: flat accent tint when
+    // selected, flat hover_bg otherwise (the old 70/30 pair was far stronger
+    // than the rest of the app).
     let bg = if selected {
-        theme.accent_alpha(70)
-    } else if row.hovered() {
         theme.accent_alpha(30)
+    } else if row.hovered() {
+        theme.hover_bg
     } else {
         egui::Color32::TRANSPARENT
     };
@@ -2930,11 +2916,11 @@ pub fn render_orb(
                 egui::Color32::TRANSPARENT,
                 egui::Stroke::new(2.0, theme.button_text),
             );
-            ui.painter().text(
+            icons::paint_centered(
+                ui.painter(),
                 c,
-                egui::Align2::CENTER_CENTER,
-                "\u{2726}",
-                egui::FontId::proportional(15.0),
+                Icon::Sparkles,
+                IconStyle::INLINE,
                 theme.button_text,
             );
 
@@ -3248,8 +3234,8 @@ mod layout_tests {
             ..Default::default()
         };
         // Frame 1: layout only. Find where the bubble's TEXT actually is by
-        // scanning fg_primary-colored mesh vertices (glyphs; the ✦ role label
-        // is accent-colored and excluded), so the simulated drag starts ON a
+        // scanning fg_primary-colored mesh vertices (glyphs; the role icon is
+        // accent-colored and excluded), so the simulated drag starts ON a
         // selectable label instead of on the bubble padding.
         let out = ctx.run(base.clone(), |ctx| {
             egui::SidePanel::right("drawer")
@@ -4129,6 +4115,95 @@ mod layout_tests {
             "confirm window is {} px wide (cap {})",
             rect.width(),
             confirm_max_width(SCREEN_W)
+        );
+    }
+
+    /// The run-confirmation modal dims the whole screen behind it (the
+    /// modal-overlay backdrop), so background panes can't be clicked while
+    /// the decision is pending.
+    #[test]
+    fn run_confirm_draws_modal_backdrop() {
+        let handle: crate::ui::state::ai_chat::AiChatHandle =
+            std::sync::Arc::new(std::sync::Mutex::new(AiChatState {
+                confirm_run: Some("echo hi".into()),
+                ..Default::default()
+            }));
+        let ctx = egui::Context::default();
+        let theme = theme();
+        // Frame 1 measures the fresh overlay Area; frame 2 paints it.
+        let _ = ctx.run(raw_input(), |ctx| {
+            render_run_confirm(ctx, &theme, crate::ui::Language::English, &handle);
+        });
+        let out = ctx.run(raw_input(), |ctx| {
+            render_run_confirm(ctx, &theme, crate::ui::Language::English, &handle);
+        });
+        let painted = out.shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Rect(r) if r.fill == theme.overlay_bg
+            )
+        });
+        assert!(
+            painted,
+            "the run-confirm modal must draw the overlay_bg backdrop"
+        );
+    }
+
+    /// Diff-viewer file rows use the app-wide washes: selected =
+    /// accent_alpha(30), hovered = hover_bg (the old 70/30 accent washes
+    /// were much stronger than every other list).
+    #[test]
+    fn diff_viewer_selected_row_uses_standard_accent_wash() {
+        let ctx = egui::Context::default();
+        let theme = theme();
+        // Cell so the draw closure stays Fn and can drive both frames.
+        let row1_rect = std::cell::Cell::new(None::<egui::Rect>);
+        let draw = |ctx: &egui::Context| {
+            egui::SidePanel::right("drawer")
+                .exact_width(300.0)
+                .show(ctx, |ui| {
+                    let _ = diff_file_row(ui, &theme, "/tmp/a.conf", 1, 2, true, 0);
+                    let _ = diff_file_row(ui, &theme, "/tmp/b.conf", 0, 0, false, 1);
+                    if let Some(r) = ui
+                        .ctx()
+                        .read_response(egui::Id::new("ai_diff_viewer_file_row").with(1))
+                    {
+                        row1_rect.set(Some(r.rect));
+                    }
+                });
+        };
+        // Frame 1: render and locate the unselected row.
+        let _ = ctx.run(raw_input(), |ctx| draw(ctx));
+        let row1 = row1_rect.get().expect("the unselected row rendered");
+        // Frame 2: hover the unselected row — it must wash with hover_bg,
+        // and the only accent wash on screen is the selected row's.
+        let mut raw = raw_input();
+        raw.events.push(egui::Event::PointerMoved(row1.center()));
+        let out = ctx.run(raw, |ctx| draw(ctx));
+        let mut selected_washes = 0;
+        let mut stale_strong = false;
+        let mut hover_washes = 0;
+        for cs in &out.shapes {
+            if let egui::Shape::Rect(r) = &cs.shape {
+                if r.fill == theme.accent_alpha(30) {
+                    selected_washes += 1;
+                }
+                if r.fill == theme.accent_alpha(70) {
+                    stale_strong = true;
+                }
+                if r.fill == theme.hover_bg {
+                    hover_washes += 1;
+                }
+            }
+        }
+        assert_eq!(
+            selected_washes, 1,
+            "the selected row washes with accent_alpha(30)"
+        );
+        assert!(!stale_strong, "the old accent_alpha(70) wash is retired");
+        assert!(
+            hover_washes >= 1,
+            "a hovered unselected row washes with hover_bg"
         );
     }
 
@@ -5023,6 +5098,78 @@ mod layout_tests {
             (rect.right() - (SCREEN_W - 460.0)).abs() <= EPS,
             "panel must end at the AI drawer's left edge, got {rect:?}"
         );
+    }
+
+    /// The chat bubble chrome uses the surface rounding token, keeping the
+    /// small chat-tail corner on the bottom-right.
+    #[test]
+    fn bubble_frame_uses_surface_rounding_with_chat_tail() {
+        let r = bubble_frame(egui::Color32::GRAY).rounding;
+        assert_eq!(
+            r,
+            egui::Rounding {
+                nw: crate::ui::tokens::RADIUS_SURFACE,
+                ne: crate::ui::tokens::RADIUS_SURFACE,
+                sw: crate::ui::tokens::RADIUS_SURFACE,
+                se: 2.0,
+            },
+            "bubbles use the surface token; the chat tail stays bottom-right"
+        );
+    }
+
+    /// The composer's input box is a control, not a surface: it uses the
+    /// 6px control rounding token (the old 10px value drifted from every
+    /// other input in the app).
+    #[test]
+    fn composer_input_uses_control_rounding() {
+        let ctx = egui::Context::default();
+        let theme = theme();
+        let composer_id = egui::Id::new("test_composer");
+        let chat: AiChatHandle = Arc::new(Mutex::new(AiChatState::default()));
+        let mut composer = String::new();
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut do_send = None;
+            let mut text = std::mem::take(&mut composer);
+            let out = ctx.run(raw_input(), |ctx| {
+                egui::SidePanel::right("drawer")
+                    .exact_width(460.0)
+                    .show(ctx, |ui| {
+                        draw_composer(
+                            ui,
+                            &theme,
+                            crate::ui::Language::English,
+                            ComposerArgs {
+                                chat: &chat,
+                                composer_text: &mut text,
+                                do_send: &mut do_send,
+                                composer_id,
+                            },
+                        );
+                    });
+            });
+            composer = text;
+            shapes = out.shapes;
+        }
+        let mut round6 = false;
+        let mut round10 = false;
+        for cs in &shapes {
+            if let egui::Shape::Rect(r) = &cs.shape {
+                if r.fill == theme.input_bg {
+                    if r.rounding == egui::Rounding::same(crate::ui::tokens::RADIUS_CONTROL) {
+                        round6 = true;
+                    }
+                    if r.rounding == egui::Rounding::same(10.0) {
+                        round10 = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            round6,
+            "the composer input must use the control rounding token"
+        );
+        assert!(!round10, "the old 10px composer rounding is retired");
     }
 
     /// The composer's Up/Down recall the sent history, shell-style: Up from

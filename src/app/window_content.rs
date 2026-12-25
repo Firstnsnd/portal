@@ -11,6 +11,7 @@ use eframe::egui;
 use crate::config;
 use crate::config::ShortcutAction;
 use crate::ssh::{NotificationLevel, SshConnectionState};
+use crate::ui::icons::{self, Icon, IconStyle};
 use crate::ui::pane::{PaneAction, PaneNode, SplitDirection, Tab};
 use crate::ui::pane_view::{ViewActions, WindowContext};
 use crate::ui::state::ai_chat::{begin_ai_turn, AgentContext};
@@ -276,12 +277,16 @@ impl PortalApp {
                                 // shadcn/ui toast: bg_elevated, thin border, subtle shadow, rounded
                                 let (icon, icon_color, border_tint) = match notification.level {
                                     NotificationLevel::Info => {
-                                        ("\u{2139}", theme.accent, theme.accent)
+                                        (Some(Icon::Info), theme.accent, theme.accent)
                                     }
-                                    NotificationLevel::Warning => {
-                                        ("\u{26A0}", self.theme.warning, self.theme.warning)
+                                    NotificationLevel::Warning => (
+                                        Some(Icon::TriangleAlert),
+                                        self.theme.warning,
+                                        self.theme.warning,
+                                    ),
+                                    NotificationLevel::Error => {
+                                        (Some(Icon::CircleX), theme.red, theme.red)
                                     }
-                                    NotificationLevel::Error => ("\u{274C}", theme.red, theme.red),
                                 };
 
                                 let border_color = egui::Color32::from_rgba_unmultiplied(
@@ -308,9 +313,14 @@ impl PortalApp {
                                 frame.show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         // Icon
-                                        ui.label(
-                                            egui::RichText::new(icon).size(15.0).color(icon_color),
-                                        );
+                                        if let Some(icon) = icon {
+                                            let _ = icons::show(
+                                                ui,
+                                                icon,
+                                                IconStyle::TOOLBAR,
+                                                icon_color,
+                                            );
+                                        }
                                         ui.add_space(6.0);
 
                                         // Message
@@ -330,14 +340,13 @@ impl PortalApp {
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                let close_resp = ui.add(
-                                                    egui::Button::new(
-                                                        egui::RichText::new("\u{00D7}")
-                                                            .size(16.0)
-                                                            .color(theme.fg_dim),
-                                                    )
-                                                    .frame(false)
-                                                    .rounding(egui::Rounding::same(4.0)),
+                                                let close_resp = widgets::icon_button(
+                                                    ui,
+                                                    theme,
+                                                    Icon::X,
+                                                    IconStyle::TAB,
+                                                    theme.fg_dim,
+                                                    Some(theme.fg_primary),
                                                 );
                                                 if close_resp.clicked() {
                                                     to_remove.push(i);
@@ -622,6 +631,11 @@ impl PortalApp {
         // 重试 while access is still denied just refreshes this text.
         let access_error = super::tab_management::cwd_access_error(&dialog.path);
         let mut action: Option<bool> = None; // Some(true) = retry, Some(false) = dismiss
+        crate::ui::widgets::modal_overlay(
+            ctx,
+            egui::Id::new("modal_overlay").with("cwd_permission"),
+            &self.theme,
+        );
         egui::Window::new("cwd_permission")
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .title_bar(false)
@@ -731,6 +745,11 @@ impl PortalApp {
                     return;
                 }
                 let mut act = None;
+                crate::ui::widgets::modal_overlay(
+                    ctx,
+                    egui::Id::new("modal_overlay").with("update_available"),
+                    &self.theme,
+                );
                 egui::Window::new("update_available")
                     .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
                     .title_bar(false)
@@ -788,6 +807,11 @@ impl PortalApp {
                 received,
                 total,
             } => {
+                crate::ui::widgets::modal_overlay(
+                    ctx,
+                    egui::Id::new("modal_overlay").with("update_downloading"),
+                    &self.theme,
+                );
                 egui::Window::new("update_downloading")
                     .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
                     .title_bar(false)
@@ -832,6 +856,11 @@ impl PortalApp {
             }
             UpdateState::Ready { version, path } => {
                 let mut act = None;
+                crate::ui::widgets::modal_overlay(
+                    ctx,
+                    egui::Id::new("modal_overlay").with("update_ready"),
+                    &self.theme,
+                );
                 egui::Window::new("update_ready")
                     .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
                     .title_bar(false)
@@ -891,6 +920,11 @@ impl PortalApp {
             }
             UpdateState::Error(e) => {
                 let mut close = false;
+                crate::ui::widgets::modal_overlay(
+                    ctx,
+                    egui::Id::new("modal_overlay").with("update_error"),
+                    &self.theme,
+                );
                 egui::Window::new("update_error")
                     .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
                     .title_bar(false)
@@ -1709,12 +1743,25 @@ impl PortalApp {
                 .zmodem_download_dialog
                 .take()
                 .unwrap_or_default();
-            egui::Window::new(egui::RichText::new(t_download).heading())
+            crate::ui::widgets::modal_overlay(
+                ctx,
+                egui::Id::new("modal_overlay").with("zmodem_download"),
+                &self.theme,
+            );
+            egui::Window::new(t_download.clone())
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .title_bar(false)
+                .frame(crate::ui::widgets::dialog_frame(&self.theme))
                 .show(ctx, |ui| {
+                    ui.label(
+                        egui::RichText::new(&t_download)
+                            .heading()
+                            .color(self.theme.fg_primary),
+                    );
+                    ui.add_space(8.0);
                     ui.label(t_remote_path);
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut buffer)
@@ -1727,10 +1774,22 @@ impl PortalApp {
                     field.request_focus();
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button(self.language.t("save")).clicked() {
+                        if ui
+                            .add(crate::ui::widgets::primary_button(
+                                self.language.t("save"),
+                                &self.theme,
+                            ))
+                            .clicked()
+                        {
                             submitted = true;
                         }
-                        if ui.button(t_cancel).clicked() {
+                        if ui
+                            .add(crate::ui::widgets::secondary_button(
+                                t_cancel.as_str(),
+                                &self.theme,
+                            ))
+                            .clicked()
+                        {
                             cancel_clicked = true;
                         }
                     });

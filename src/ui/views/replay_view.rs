@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use crate::terminal::cast::{self, CastHeader, CastRecording, EventKind};
 use crate::terminal::{CellAttrs, TerminalGrid, VteHandler, DEFAULT_BG};
 use crate::ui::i18n::Language;
+use crate::ui::icons::{self, Icon, IconStyle};
 use crate::ui::theme::ThemeColors;
 use crate::ui::tokens::*;
 use crate::ui::widgets;
@@ -374,7 +375,7 @@ pub fn render_replay_view(
                         let btn =
                             egui::Button::new(egui::RichText::new(label).size(12.0).color(color))
                                 .fill(bg)
-                                .rounding(4.0)
+                                .rounding(crate::ui::tokens::RADIUS_CONTROL)
                                 .stroke(egui::Stroke::new(
                                     1.0,
                                     if selected {
@@ -390,16 +391,15 @@ pub fn render_replay_view(
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Back to the library (rightmost).
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("\u{2715}")
-                                        .size(12.0)
-                                        .color(theme.fg_dim),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
+                        if widgets::icon_button(
+                            ui,
+                            theme,
+                            Icon::X,
+                            IconStyle::INLINE,
+                            theme.fg_dim,
+                            Some(theme.fg_primary),
+                        )
+                        .clicked()
                         {
                             close_clicked = true;
                         }
@@ -433,7 +433,7 @@ pub fn render_replay_view(
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if select_mode {
-                            // \u{2713} marks the armed (two-step) delete.
+                            // Check icon marks the armed (two-step) delete.
                             if ui
                                 .add(widgets::text_button(language.t("cancel"), theme.fg_dim))
                                 .clicked()
@@ -442,20 +442,24 @@ pub fn render_replay_view(
                             }
                             ui.add_space(SPACE_SM);
                             let n = selection.len();
-                            let label = if batch_armed {
-                                format!("\u{2713} {}", language.t("replay_delete_selected"))
-                            } else if n > 0 {
-                                format!("{} ({})", language.t("replay_delete_selected"), n)
-                            } else {
-                                language.t("replay_delete_selected").to_string()
-                            };
-                            if ui
-                                .add(widgets::text_button(
-                                    &label,
-                                    if batch_armed { theme.red } else { theme.accent },
-                                ))
+                            let armed_clicked = if batch_armed {
+                                widgets::icon_text_button(
+                                    ui,
+                                    Icon::Check,
+                                    IconStyle::INLINE,
+                                    language.t("replay_delete_selected"),
+                                    theme.red,
+                                )
                                 .clicked()
-                            {
+                            } else {
+                                let label = if n > 0 {
+                                    format!("{} ({})", language.t("replay_delete_selected"), n)
+                                } else {
+                                    language.t("replay_delete_selected").to_string()
+                                };
+                                ui.add(widgets::text_button(&label, theme.accent)).clicked()
+                            };
+                            if armed_clicked {
                                 if batch_armed && n > 0 {
                                     delete_selected = true;
                                 } else if n > 0 {
@@ -515,11 +519,8 @@ pub fn render_replay_view(
                             ui.centered_and_justified(|ui| {
                                 ui.vertical_centered(|ui| {
                                     ui.add_space(SPACE_2XL);
-                                    ui.label(
-                                        egui::RichText::new("\u{25b6}")
-                                            .size(36.0)
-                                            .color(theme.fg_dim),
-                                    );
+                                    let _ =
+                                        icons::show(ui, Icon::Play, IconStyle::EMPTY, theme.fg_dim);
                                     ui.add_space(SPACE_SM);
                                     ui.label(
                                         egui::RichText::new(language.t("replay_no_recordings"))
@@ -648,17 +649,7 @@ pub fn render_replay_view(
                             if ticked {
                                 ui.painter().rect_filled(rect, 0.0, theme.accent_alpha(15));
                             }
-                            if resp.hovered() {
-                                ui.painter().rect_filled(
-                                    egui::Rect::from_min_max(
-                                        egui::pos2(rect.min.x, rect.max.y - 1.0),
-                                        rect.max,
-                                    ),
-                                    0.0,
-                                    theme.hover_shadow,
-                                );
-                                ui.painter().rect_filled(rect, 0.0, theme.hover_bg);
-                            }
+                            crate::ui::widgets::row_hover(ui, rect, resp.hovered(), theme);
                             // Leading slot: the ✓-checkbox takes over the ▶
                             // glyph in batch mode, at the hosts-page offsets.
                             if select_mode {
@@ -682,11 +673,11 @@ pub fn render_replay_view(
                                     );
                                 }
                             } else {
-                                ui.painter().text(
+                                icons::paint_left_centered(
+                                    ui.painter(),
                                     egui::pos2(rect.min.x + 24.0, rect.min.y + 18.0),
-                                    egui::Align2::LEFT_CENTER,
-                                    "\u{25b6}",
-                                    egui::FontId::proportional(FONT_MD),
+                                    Icon::Play,
+                                    IconStyle::ROW,
                                     theme.accent,
                                 );
                             }
@@ -758,9 +749,9 @@ pub fn render_replay_view(
                             // ── Row actions: reveal / delete ─────────────
                             // Hover shows two bordered chips at the right edge
                             // (hosts-page button style): ↗ reveal, ✕ delete
-                            // (two-step — the armed row fills red behind ✓ and
-                            // keeps a dim ✕ as the cancel). Clicks inside these
-                            // zones never open the player.
+                            // (two-step — the armed row fills red behind a
+                            // Check and keeps a dim X as the cancel). Clicks
+                            // inside these zones never open the player.
                             let reveal_zone = egui::Rect::from_min_max(
                                 egui::pos2(rect.max.x - 68.0, rect.min.y),
                                 egui::pos2(rect.max.x - 36.0, rect.max.y),
@@ -776,18 +767,18 @@ pub fn render_replay_view(
                                 let confirm = chip_rect(reveal_zone);
                                 ui.painter()
                                     .rect(confirm, 4.0, theme.red, egui::Stroke::NONE);
-                                ui.painter().text(
+                                icons::paint_centered(
+                                    ui.painter(),
                                     confirm.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    "\u{2713}",
-                                    egui::FontId::proportional(FONT_MD),
+                                    Icon::Check,
+                                    IconStyle::INLINE,
                                     theme.bg_primary,
                                 );
-                                ui.painter().text(
+                                icons::paint_centered(
+                                    ui.painter(),
                                     chip_rect(delete_zone).center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    "\u{2715}",
-                                    egui::FontId::proportional(FONT_SM),
+                                    Icon::X,
+                                    IconStyle::INLINE,
                                     theme.fg_dim,
                                 );
                                 zone_tooltip(
@@ -808,7 +799,7 @@ pub fn render_replay_view(
                                 let over_del = pointer.is_some_and(|p| delete_zone.contains(p));
                                 let chip =
                                     |zone: egui::Rect,
-                                     glyph: &str,
+                                     icon: Icon,
                                      glyph_color: egui::Color32,
                                      ring: egui::Color32,
                                      fill: egui::Color32| {
@@ -819,17 +810,17 @@ pub fn render_replay_view(
                                             fill,
                                             egui::Stroke::new(1.0, ring),
                                         );
-                                        ui.painter().text(
+                                        icons::paint_centered(
+                                            ui.painter(),
                                             r.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            glyph,
-                                            egui::FontId::proportional(FONT_MD),
+                                            icon,
+                                            IconStyle::INLINE,
                                             glyph_color,
                                         );
                                     };
                                 chip(
                                     reveal_zone,
-                                    "\u{2197}",
+                                    Icon::ArrowUpRight,
                                     if over_rev { theme.accent } else { theme.fg_dim },
                                     if over_rev { theme.accent } else { theme.border },
                                     if over_rev {
@@ -840,7 +831,7 @@ pub fn render_replay_view(
                                 );
                                 chip(
                                     delete_zone,
-                                    "\u{2715}",
+                                    Icon::X,
                                     if over_del { theme.red } else { theme.fg_dim },
                                     if over_del { theme.red } else { theme.border },
                                     if over_del {
@@ -1061,7 +1052,7 @@ fn host_chip(
     ui.add(
         egui::Button::new(egui::RichText::new(label).size(FONT_SM).color(color))
             .fill(bg)
-            .rounding(4.0)
+            .rounding(crate::ui::tokens::RADIUS_CONTROL)
             .stroke(egui::Stroke::new(
                 1.0,
                 if selected {

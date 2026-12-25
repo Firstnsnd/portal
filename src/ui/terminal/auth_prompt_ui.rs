@@ -81,18 +81,13 @@ pub fn render_auth_prompt_window(
     let mut action = AuthPromptUiAction::None;
     let mut submitted = false;
 
+    crate::ui::widgets::modal_overlay(ctx, egui::Id::new("modal_overlay").with("ssh_2fa"), theme);
     egui::Window::new(language.t("ssh_2fa_title"))
         .id(base_id)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .frame(egui::Frame {
-            fill: theme.bg_elevated,
-            inner_margin: egui::Margin::symmetric(20.0, 16.0),
-            stroke: egui::Stroke::new(1.0, theme.border),
-            rounding: egui::Rounding::same(8.0),
-            ..Default::default()
-        })
+        .frame(crate::ui::widgets::dialog_frame(theme))
         .show(ctx, |ui| {
             ui.set_min_width(320.0);
 
@@ -147,11 +142,9 @@ pub fn render_auth_prompt_window(
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let submit = ui.add(egui::Button::new(
-                    egui::RichText::new(language.t("ssh_2fa_submit"))
-                        .color(theme.bg_primary)
-                        .size(13.0)
-                        .strong(),
+                let submit = ui.add(crate::ui::widgets::primary_button(
+                    language.t("ssh_2fa_submit"),
+                    theme,
                 ));
                 if ui
                     .add(

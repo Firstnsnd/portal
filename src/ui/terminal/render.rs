@@ -10,6 +10,7 @@ use crate::config::ShortcutAction;
 use crate::ssh::SshConnectionState;
 use crate::terminal;
 use crate::ui::i18n::Language;
+use crate::ui::icons::{self, Icon, IconStyle};
 use crate::ui::input::{key_to_char, key_to_ctrl_byte, ShortcutResolver};
 use crate::ui::pane::{split_rect, PaneAction, PaneNode, SplitDirection};
 use crate::ui::theme::ThemeColors;
@@ -2079,11 +2080,11 @@ pub fn render_terminal_session(
         if prev_response.hovered() {
             painter.rect_filled(prev_rect, 3.0, theme.hover_bg);
         }
-        painter.text(
+        icons::paint_centered(
+            &painter,
             prev_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            '▲',
-            egui::FontId::proportional(font_size_sb - 3.0),
+            Icon::ChevronUp,
+            IconStyle::INLINE,
             muted_color,
         );
         if prev_response.clicked() {
@@ -2102,11 +2103,11 @@ pub fn render_terminal_session(
         if next_response.hovered() {
             painter.rect_filled(next_rect, 3.0, theme.hover_bg);
         }
-        painter.text(
+        icons::paint_centered(
+            &painter,
             next_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            '▼',
-            egui::FontId::proportional(font_size_sb - 3.0),
+            Icon::ChevronDown,
+            IconStyle::INLINE,
             muted_color,
         );
         if next_response.clicked() {
@@ -2121,11 +2122,11 @@ pub fn render_terminal_session(
         if close_response.hovered() {
             painter.rect_filled(close_rect, 3.0, theme.hover_bg);
         }
-        painter.text(
+        icons::paint_centered(
+            &painter,
             close_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            '×',
-            egui::FontId::proportional(font_size_sb + 1.0),
+            Icon::X,
+            IconStyle::INLINE,
             muted_color,
         );
         if close_response.clicked() {
@@ -2190,11 +2191,11 @@ pub fn render_terminal_session(
             )
         };
         painter.rect_filled(close_btn_rect, 4.0, btn_bg);
-        painter.text(
+        icons::paint_centered(
+            &painter,
             close_btn_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "\u{00d7}",
-            egui::FontId::proportional(13.0),
+            Icon::X,
+            IconStyle::TAB,
             theme.fg_primary,
         );
     }

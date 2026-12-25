@@ -8,13 +8,16 @@
 use eframe::egui;
 
 use crate::sftp::{LocalBrowser, SftpBrowser};
+use crate::ui::icons::{self, entry_icon, Icon, IconStyle};
 use crate::ui::pane::AppWindow;
 use crate::ui::pane_view::WindowContext;
 use crate::ui::types::sftp_types::{SftpEmbeddedEditor, SftpPanel};
+use crate::ui::widgets;
 
 /// Actions the embedded editor surface wants the caller to perform.
 pub struct EditorOutput {
-    /// ✕ pressed (second press when armed) or error Cancel → close the editor.
+    /// Close button pressed (second press when armed) or error Cancel →
+    /// close the editor.
     pub close: bool,
     /// Save pressed → persist this content to the editor's file.
     pub save: Option<String>,
@@ -178,10 +181,11 @@ pub fn render_embedded_editor(
             }
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("\u{1F4C4}")
-                            .size(12.0)
-                            .color(cx.theme.accent),
+                    let _ = icons::show(
+                        ui,
+                        entry_icon(&editor.file_name, false, false),
+                        IconStyle::INLINE,
+                        cx.theme.accent,
                     );
                     ui.add_space(4.0);
                     let badge = if editor.panel.is_local() {
@@ -199,25 +203,23 @@ pub fn render_embedded_editor(
                     );
                     if editor.is_dirty() {
                         ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new("\u{25CF}")
-                                .size(10.0)
-                                .color(cx.theme.accent),
-                        );
+                        // Unsaved-changes marker stays a small solid dot per
+                        // the icon spec.
+                        let (dot_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(4.0, 4.0), egui::Sense::hover());
+                        icons::status_dot(ui.painter(), dot_rect.center(), 2.0, cx.theme.accent);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // ✕ — two-step guard while dirty: first press arms
+                        // Two-step guard while dirty: first press arms
                         // (turns red), second press closes. No new i18n keys.
                         let armed = editor.is_dirty() && editor.confirm_close;
-                        let mut close_btn = ui.add(
-                            egui::Button::new(
-                                egui::RichText::new("\u{2715}").size(12.0).color(if armed {
-                                    cx.theme.red
-                                } else {
-                                    cx.theme.fg_dim
-                                }),
-                            )
-                            .frame(false),
+                        let mut close_btn = widgets::icon_button(
+                            ui,
+                            cx.theme,
+                            Icon::X,
+                            IconStyle::INLINE,
+                            if armed { cx.theme.red } else { cx.theme.fg_dim },
+                            None,
                         );
                         if editor.is_dirty() {
                             close_btn = close_btn.on_hover_text(cx.language.t("unsaved_changes"));
@@ -294,11 +296,7 @@ pub fn render_embedded_editor(
             }
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("\u{26A0}")
-                            .size(16.0)
-                            .color(cx.theme.red),
-                    );
+                    let _ = icons::show(ui, Icon::TriangleAlert, IconStyle::INLINE, cx.theme.red);
                     ui.add_space(6.0);
                     ui.label(
                         egui::RichText::new(&editor.error)

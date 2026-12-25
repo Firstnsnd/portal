@@ -30,30 +30,31 @@
 
 ### 2.2 ThemeColors 字段语义
 
-| 字段                                      | 语义                      |
-|-----------------------------------------|-------------------------|
-| `bg_primary`                            | 终端/主背景                  |
-| `bg_secondary`                          | 侧边栏/状态栏/导航条             |
-| `bg_elevated`                           | 卡片/活动 Tab/浮层            |
-| `fg_primary`                            | 主文字色                    |
-| `fg_dim`                                | 辅助/弱化文字（标签、placeholder） |
-| `accent`                                | 品牌色（按钮、焦点环、链接、选中）       |
-| `green`                                 | 成功/已连接                  |
-| `red`                                   | 错误/断联/进程退出              |
-| `warning`                               | 警告/注意（通知、端口占用）          |
-| `cursor_color`                          | 终端光标                    |
-| `hover_bg` / `hover_shadow`             | 悬停态/面板阴影                |
-| `border` / `divider`                    | 边框/分割线                  |
-| `card_bg` / `card_hover`                | 列表项背景                   |
-| `input_bg` / `input_border`             | 输入框                     |
-| `button_bg` / `button_text`             | 按钮背景/有色按钮上的文字           |
-| `badge_bg`                              | 标签/徽章                   |
-| `menu_bg`                               | 下拉菜单                    |
-| `focus_ring`                            | 焦点指示                    |
-| `overlay_bg`                            | 模态/tooltip 遮罩           |
-| `success_dim` / `error_dim`             | 淡色成功/错误（背景高亮）           |
-| `search_match` / `search_match_current` | 搜索匹配（非当前/当前）            |
-| `broadcast_bg`                          | 广播模式 Tab 填充             |
+23 个字段（旧 `hover_shadow`/`card_bg`/`card_hover`/`button_bg`/`success_dim`/`broadcast_bg` 已删除——阴影只走 `DIALOG_SHADOW`，悬停只走 `hover_bg`，洗色统一由 `accent` 派生）：
+
+| 字段                                      | 语义                                    |
+|-----------------------------------------|---------------------------------------|
+| `bg_primary`                            | 终端/主背景                                |
+| `bg_secondary`                          | 侧边栏/状态栏/导航条                           |
+| `bg_elevated`                           | 卡片/活动 Tab/浮层/抽屉                       |
+| `fg_primary`                            | 主文字色                                  |
+| `fg_dim`                                | 辅助/弱化文字（标签、placeholder）               |
+| `accent`                                | 品牌色（按钮、焦点环、链接）；选中行洗色 `accent_alpha(30)` |
+| `green`                                 | 成功/已连接                                |
+| `red`                                   | 错误/断联/进程退出                            |
+| `warning`                               | 警告/注意（通知、端口占用）                        |
+| `cursor_color`                          | 终端光标                                  |
+| `hover_bg`                              | 列表/按钮悬停平铺底色（`row_hover`）              |
+| `border`                                | 边框/抽屉 seam                            |
+| `divider`                               | 分割线（如 SFTP 双栏中缝）                      |
+| `input_bg` / `input_border`             | 输入框                                   |
+| `button_text`                           | 有色按钮上的文字（primary/danger）              |
+| `badge_bg`                              | 标签/徽章                                 |
+| `menu_bg`                               | 下拉菜单                                  |
+| `focus_ring`                            | 焦点指示（输入框描边）                           |
+| `overlay_bg`                            | 模态遮罩（`modal_overlay` 全屏变暗）            |
+| `error_dim`                             | 淡色错误（背景高亮）                            |
+| `search_match` / `search_match_current` | 搜索匹配（非当前/当前）                          |
 
 ### 2.3 主题预设
 
@@ -88,24 +89,87 @@ FONT_SIZE_LABEL = 12.0; FONT_SIZE_INPUT = 12.0; FONT_SIZE_TITLE = 14.0;
 
 ### 3.3 圆角
 
-| 场景          | 值   | 来源                     |
-|-------------|-----|------------------------|
-| 按钮/输入框      | 6.0 | `INPUT_ROUNDING`       |
-| Tab/小面板/对话框 | 8.0 | `DIALOG_ROUNDING`      |
-| 全局 widget   | 6.0 | `apply_visuals()` 统一设置 |
-| 徽章          | 4.0 | `RADIUS_SM`            |
+```rust
+// tokens.rs
+RADIUS_SM = 4.0;      // rounded-sm：代码块、错误标注、SFTP 拖放底纹等高亮 wash
+RADIUS_CONTROL = 6.0; // rounded-md：一切控件——按钮、输入框、选择器、chip
+RADIUS_SURFACE = 8.0; // rounded-lg：一切表面——对话框、菜单、toast、聊天气泡、分段容器
+```
+
+| 场景                          | 值       | 来源                                    |
+|-----------------------------|---------|---------------------------------------|
+| 按钮/输入框/选择器/chip             | 6.0     | `RADIUS_CONTROL`（`INPUT_ROUNDING` 同值） |
+| 对话框/菜单/toast/气泡/分段容器        | 8.0     | `RADIUS_SURFACE`（`dialog_frame`）      |
+| 徽章（keychain 两枚、SFTP 拖放小徽章）  | 半高全圆 pill | `widgets::pill_rounding(rect)`        |
+| 代码块/错误标注/拖放 wash            | 4.0     | `RADIUS_SM`（仅高亮 wash 保留）              |
+| 全局 widget                   | 6.0     | `apply_visuals()` 统一设置                |
+
+`DIALOG_ROUNDING` 已退役；聊天气泡是唯一混合值（`8/8/8/2`，右下 2px 是聊天尾巴）。
 
 ### 3.4 组件尺寸
 
 | 组件       | 值                            | Token                              |
 |----------|------------------------------|------------------------------------|
-| 状态栏高     | 24.0                         | `STATUS_BAR_HEIGHT`                |
+| 状态栏高     | 28.0                         | `STATUS_BAR_HEIGHT`                |
 | Drawer 宽 | 380.0                        | `widgets::DRAWER_WIDTH`（唯一来源）      |
+| Drawer 底部按钮区高 | `DRAWER_FOOTER_H`（ScrollArea 必须预留） | `widgets`                    |
 | 列表行高     | 52.0                         | `LIST_ROW_HEIGHT`                  |
 | 输入框高     | 20.0                         | `INPUT_HEIGHT`                     |
 | 按钮最小     | 80×32                        | `widgets` primary/secondary/danger |
 | 搜索栏      | 280×~32                      | `render.rs`                        |
 | 导航栏宽     | `screen×0.14 clamp(150,200)` | `nav_panel.rs`                     |
+
+### 3.5 阴影与表面分界
+
+- 对话框/右键菜单/下拉共用 `widgets::DIALOG_SHADOW = offset(0,4) blur 12 spread 0 black@40`（`dialog_frame`、SFTP 右键菜单 Frame）。shadcn 式轻阴影，比旧的重投影收敛一档。
+- **侧栏抽屉/面板完全无阴影**：`widgets::flat_drawer_frame(fill)`（直角、零边距、无边框）+ `widgets::drawer_seam(ui, theme)`（`ui.max_rect()` 左缘 1px `theme.border` 分界线）。适用：AI 抽屉、添加主机、snippet、keychain、metrics 工具抽屉。
+- SFTP 双栏分割线为 1px `theme.divider`（非阴影）。
+- toast 阴影不变。
+
+### 3.6 模态遮罩（modal overlay）
+
+一切模态对话框打开时必须先调用 `widgets::modal_overlay(ctx, id, theme)`（id 用 `egui::Id::new("modal_overlay").with(站点名)`），当前 18 站点：AI run_confirm/agent_approval、hosts/snippets/keychain 删除、SFTP ×5、cwd 权限 + 更新 ×4 + ZMODEM、owner_gate、SSH 2FA。
+
+实现要点（**禁止"简化"**）：
+
+- Area 层级必须是 `Order::PanelResizeLine`——egui 唯一"面板之上、任何对话框之下"的层。`Middle` 会因 `Area::begin` 的 `move_to_top` 在点击后永久盖住对话框（死锁）；`Foreground` 会挡住默认 Middle 的对话框。
+- `fade_in(false)`：headless 下 Area 淡入停在 opacity 0（`Painter::add` 对 `opacity_factor == 0` 直接发 Noop），且模态出现本应即时变暗。
+- 内部 `allocate_rect(screen, Sense::click())` 的响应**被有意忽略**：绝不点击遮罩关闭、绝不误触 Apply（安全方向）。
+- 遮罩只挡指针不挡键盘（hit_test 只保留最高层 widget 的指针交互）——既有行为，保持不变。
+- 例外（不加遮罩）：AI 全量 diff 面板（审批模态打开时须保持可用）、右键菜单、toast、拖放 ghost、各抽屉（非模态）。
+
+### 3.7 列表行悬停/选中
+
+- **悬停 = 平铺 `hover_bg`**（`widgets::row_hover(ui, rect, hovered, theme)`），禁止 1px 底部阴影条（旧 `hover_shadow` 习语已全删）。
+- **选中 = `theme.accent_alpha(30)`**（app 全统一，含 AI diff 文件行）。
+- 已是目标形态、不动的既有习语：SFTP 拖放目标 `accent_alpha(15)` wash、replay 行 armed `error_dim`/ticked `accent_alpha(15)` 填充、SFTP 列焦点条。
+- 输入框焦点环：五个输入包装（`text_input`/`password_input`/`text_area`/`fixed_input`/`fixed_password_input`）在 `has_focus() || hovered()` 时画 1px `focus_ring` 描边（`INPUT_ROUNDING`）。
+
+### 3.8 图标规范（Lucide + epaint 矢量）
+
+图标库为 [Lucide](https://lucide.dev)（**lucide-static 0.544.0 pinned**，ISC License 生成物头部有署名）。SVG 在生成期扁平化为折线（`make icons` → `scripts/gen_lucide_icons.py` → `src/ui/icons/lucide_data.rs`，**禁止手改**），运行时 `src/ui/icons/` 是纯解释器：24 单位空间等比缩放 + `PathShape` 描边 + 预计算关节圆点补圆头 cap/join。**零新依赖**——不用图标字体（epaint Stroke 无法变线宽）、不用纹理缓存（主题/hover 换色会击穿缓存）。
+
+`IconStyle` 档位（规范 §2 的常量化；线宽为 24 空间值，渲染按 `size/24` 缩放——与 Lucide web 语义一致）：
+
+| 档位 | size·stroke | 用途 |
+|---|---|---|
+| NAV / TOOLBAR | 16·1.75 | 导航、SFTP 工具条 |
+| ROW | 14·1.75 | 列表行、SFTP 文件行 |
+| INLINE | 12·2 | chip、徽章、角色标 |
+| TAB | 14·2 | tab 关闭/工具/新建、toast/搜索条关闭 |
+| DIALOG / DIALOG_LG | 20·1.5 / 24·1.5 | 对话框标题 |
+| EMPTY | 32·1.5 | 空状态 |
+| PRIMARY | 16·2 | 图标+文字主按钮（`icon_text_button`） |
+
+强制规则：
+
+- **站点禁止覆写 size/stroke**——嫌细改 `IconStyle` 档位一行（中央包装层的意义）；rect 像素对齐防糊。
+- **图标颜色一律不透明 `ThemeColors` 色，禁止 `*_alpha` 画图标**——cap/join 圆盘与描边象限重叠，半透明色会显 alpha 缝。
+- **状态指示保持圆点**（`icons::status_dot`）：tab 连接状态、editor 未保存点、history 成功/失败点、hosts REC、转发状态点。
+- **文件行图标**走 `icons::entry_icon(name, is_dir, is_symlink)`（目录→Folder + `paint_folder_wash` accent wash，符号链接→Link2，代码/压缩/密钥/文本按扩展名），禁止按站点手写字形映射。
+- **文本宽度预算参与者不换图标**：SFTP 面包屑 `…`、toast 内联文本、crosshair 合并串 `↓x ↑y`。
+- **白名单字形**：replay 选择模式的 ✓ 是复选框不是图标；`⌘`/`⇧` 等快捷键记法与 i18n 内容（`↑`/`→`）是文本；AI markdown LaTeX 不动。
+- 可点图标用 `widgets::icon_button`（分配 ≥16px 点击目标 + hover wash）；图标+文字用 `widgets::icon_text_button`。
 
 ---
 
@@ -124,9 +188,9 @@ FONT_SIZE_LABEL = 12.0; FONT_SIZE_INPUT = 12.0; FONT_SIZE_TITLE = 14.0;
 | Tab 内边距        | `Margin::symmetric(12, 4)`                              |
 | Tab 圆角         | `Rounding::same(8)`                                     |
 | Tab 间距         | 6px                                                     |
-| 状态点            | `●` 8px                                                 |
-| 关闭按钮           | `×` 14px                                                |
-| 广播指示器          | `◉` 11px                                                |
+| 状态点            | `icons::status_dot` r=4.0（保持圆点）                        |
+| 关闭按钮           | `widgets::icon_button(X, TAB)`                          |
+| 广播指示器          | `icons::show(Radio, TAB)`                               |
 
 ---
 
@@ -146,6 +210,12 @@ FONT_SIZE_LABEL = 12.0; FONT_SIZE_INPUT = 12.0; FONT_SIZE_TITLE = 14.0;
 # 硬编码颜色违规（应为空）
 grep -rn 'Color32::GRAY\|Color32::GREEN\|Color32::RED' src/ --include='*.rs' \
   | grep -v 'src/ui/theme.rs' | grep -v 'src/terminal/color.rs'
+
+# UI 图标字形残留——代码命中只允许四处白名单（input.rs ↑/↓ 键名渲染、
+# replay 选择模式 ✓ 复选框、metrics crosshair "↓x ↑y" 合并串），其余命中
+# 应为注释；i18n 内容文本（↑/→ 等）不在审计范围
+grep -rn 'u{2726}\|u{2715}\|u{2713}\|u{2039}\|u{203A}\|u{25CF}\|u{00D7}\|u{2139}\|u{274C}\|u{26A0}\|u{2193}\|u{2191}\|u{1F5}\|✦\|✕\|▲\|▼\|◉\|↕\|↻\|📂\|📁\|📄\|🔑\|🗑\|⚠' src/ui --include='*.rs' \
+  | grep -v 'src/ui/i18n/'
 
 # 验证
 cargo build && cargo test && cargo clippy

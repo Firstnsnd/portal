@@ -16,9 +16,14 @@ pub const DIALOG_WIDTH_SM: f32 = 300.0;
 /// window's bottom edge stays one continuous line).
 pub const STATUS_BAR_HEIGHT: f32 = 28.0;
 
-// Border radius
+// Border radius (shadcn mapping)
+/// Rounded-sm: code blocks, error callouts, highlight washes.
 pub const RADIUS_SM: f32 = 4.0;
-pub const DIALOG_ROUNDING: f32 = 8.0;
+/// Rounded-md: every control — buttons, inputs, selectors, chips.
+pub const RADIUS_CONTROL: f32 = 6.0;
+/// Rounded-lg: every surface — dialogs, popovers, menus, toasts, bubbles,
+/// segmented-control containers.
+pub const RADIUS_SURFACE: f32 = 8.0;
 
 // Typography
 pub const FONT_XS: f32 = 10.0;

@@ -12,7 +12,6 @@ pub struct ThemeColors {
     pub red: egui::Color32,
     pub cursor_color: egui::Color32,
     pub hover_bg: egui::Color32,
-    pub hover_shadow: egui::Color32,
     pub border: egui::Color32,
 
     // Semantic colors derived from base colors
@@ -28,7 +27,6 @@ pub struct ThemeColors {
     pub search_match: egui::Color32,         // Search match highlight (non-current)
     pub search_match_current: egui::Color32, // Search match highlight (current)
     pub button_text: egui::Color32,          // Contrast text on filled buttons (primary/danger)
-    pub broadcast_bg: egui::Color32,         // Broadcast-enabled tab fill
 }
 
 impl ThemeColors {
@@ -73,7 +71,6 @@ impl ThemePreset {
                 red: egui::Color32::from_rgb(247, 118, 142),
                 cursor_color: egui::Color32::from_rgb(220, 228, 255),
                 hover_bg: egui::Color32::from_rgb(38, 40, 56),
-                hover_shadow: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 100),
                 border: egui::Color32::from_rgb(40, 42, 58),
                 // Semantic colors
                 input_bg: egui::Color32::from_rgb(20, 21, 36),
@@ -88,7 +85,6 @@ impl ThemePreset {
                 search_match: egui::Color32::from_rgb(255, 215, 0),
                 search_match_current: egui::Color32::from_rgb(255, 140, 0),
                 button_text: egui::Color32::from_rgb(255, 255, 255),
-                broadcast_bg: egui::Color32::from_rgba_unmultiplied(60, 40, 100, 255),
             },
             ThemePreset::Dracula => ThemeColors {
                 bg_primary: egui::Color32::from_rgb(40, 42, 54),
@@ -101,7 +97,6 @@ impl ThemePreset {
                 red: egui::Color32::from_rgb(255, 85, 85),
                 cursor_color: egui::Color32::from_rgb(248, 248, 242),
                 hover_bg: egui::Color32::from_rgb(52, 54, 72),
-                hover_shadow: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 100),
                 border: egui::Color32::from_rgb(58, 60, 80),
                 // Semantic colors
                 input_bg: egui::Color32::from_rgb(34, 34, 58),
@@ -116,7 +111,6 @@ impl ThemePreset {
                 search_match: egui::Color32::from_rgb(255, 215, 0),
                 search_match_current: egui::Color32::from_rgb(255, 140, 0),
                 button_text: egui::Color32::from_rgb(248, 248, 242),
-                broadcast_bg: egui::Color32::from_rgba_unmultiplied(80, 50, 120, 255),
             },
             ThemePreset::OneDark => ThemeColors {
                 bg_primary: egui::Color32::from_rgb(40, 44, 52),
@@ -129,7 +123,6 @@ impl ThemePreset {
                 red: egui::Color32::from_rgb(224, 108, 117),
                 cursor_color: egui::Color32::from_rgb(220, 223, 230),
                 hover_bg: egui::Color32::from_rgb(50, 55, 65),
-                hover_shadow: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 100),
                 border: egui::Color32::from_rgb(53, 58, 68),
                 // Semantic colors
                 input_bg: egui::Color32::from_rgb(23, 27, 33),
@@ -144,7 +137,6 @@ impl ThemePreset {
                 search_match: egui::Color32::from_rgb(255, 215, 0),
                 search_match_current: egui::Color32::from_rgb(255, 140, 0),
                 button_text: egui::Color32::from_rgb(255, 255, 255),
-                broadcast_bg: egui::Color32::from_rgba_unmultiplied(60, 50, 100, 255),
             },
             ThemePreset::SolarizedDark => ThemeColors {
                 bg_primary: egui::Color32::from_rgb(0, 43, 54),
@@ -157,7 +149,6 @@ impl ThemePreset {
                 red: egui::Color32::from_rgb(220, 50, 47),
                 cursor_color: egui::Color32::from_rgb(213, 225, 227),
                 hover_bg: egui::Color32::from_rgb(7, 54, 66),
-                hover_shadow: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 100),
                 border: egui::Color32::from_rgb(20, 72, 85),
                 // Semantic colors
                 input_bg: egui::Color32::from_rgb(0, 44, 56),
@@ -172,7 +163,6 @@ impl ThemePreset {
                 search_match: egui::Color32::from_rgb(220, 180, 0),
                 search_match_current: egui::Color32::from_rgb(220, 120, 0),
                 button_text: egui::Color32::from_rgb(253, 246, 227),
-                broadcast_bg: egui::Color32::from_rgba_unmultiplied(40, 30, 80, 255),
             },
             ThemePreset::Nord => ThemeColors {
                 bg_primary: egui::Color32::from_rgb(46, 52, 64),
@@ -185,7 +175,6 @@ impl ThemePreset {
                 red: egui::Color32::from_rgb(191, 97, 106),
                 cursor_color: egui::Color32::from_rgb(236, 239, 244),
                 hover_bg: egui::Color32::from_rgb(59, 66, 82),
-                hover_shadow: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 100),
                 border: egui::Color32::from_rgb(72, 80, 100),
                 // Semantic colors
                 input_bg: egui::Color32::from_rgb(49, 56, 72),
@@ -200,7 +189,6 @@ impl ThemePreset {
                 search_match: egui::Color32::from_rgb(220, 180, 0),
                 search_match_current: egui::Color32::from_rgb(220, 120, 0),
                 button_text: egui::Color32::from_rgb(236, 239, 244),
-                broadcast_bg: egui::Color32::from_rgba_unmultiplied(80, 70, 130, 255),
             },
             ThemePreset::SolarizedLight => ThemeColors {
                 bg_primary: egui::Color32::from_rgb(253, 246, 227),
@@ -213,7 +201,6 @@ impl ThemePreset {
                 red: egui::Color32::from_rgb(220, 50, 47),
                 cursor_color: egui::Color32::from_rgb(88, 110, 117),
                 hover_bg: egui::Color32::from_rgb(238, 228, 198),
-                hover_shadow: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 50),
                 border: egui::Color32::from_rgb(180, 170, 140),
                 // Semantic colors
                 input_bg: egui::Color32::from_rgb(255, 255, 255),
@@ -228,7 +215,6 @@ impl ThemePreset {
                 search_match: egui::Color32::from_rgb(255, 210, 0),
                 search_match_current: egui::Color32::from_rgb(255, 140, 0),
                 button_text: egui::Color32::from_rgb(255, 255, 255),
-                broadcast_bg: egui::Color32::from_rgba_unmultiplied(80, 60, 140, 255),
             },
             ThemePreset::GitHubLight => ThemeColors {
                 bg_primary: egui::Color32::from_rgb(255, 255, 255),
@@ -241,7 +227,6 @@ impl ThemePreset {
                 red: egui::Color32::from_rgb(218, 54, 51),
                 cursor_color: egui::Color32::from_rgb(36, 41, 47),
                 hover_bg: egui::Color32::from_rgb(240, 244, 248),
-                hover_shadow: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 40),
                 border: egui::Color32::from_rgb(208, 215, 222),
                 // Semantic colors
                 input_bg: egui::Color32::from_rgb(255, 255, 255),
@@ -256,7 +241,6 @@ impl ThemePreset {
                 search_match: egui::Color32::from_rgb(255, 215, 0),
                 search_match_current: egui::Color32::from_rgb(255, 140, 0),
                 button_text: egui::Color32::from_rgb(255, 255, 255),
-                broadcast_bg: egui::Color32::from_rgba_unmultiplied(70, 50, 130, 255),
             },
             ThemePreset::OneLight => ThemeColors {
                 bg_primary: egui::Color32::from_rgb(255, 255, 255),
@@ -269,7 +253,6 @@ impl ThemePreset {
                 red: egui::Color32::from_rgb(225, 109, 112),
                 cursor_color: egui::Color32::from_rgb(66, 70, 85),
                 hover_bg: egui::Color32::from_rgb(235, 235, 235),
-                hover_shadow: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 50),
                 border: egui::Color32::from_rgb(220, 220, 220),
                 // Semantic colors
                 input_bg: egui::Color32::from_rgb(255, 255, 255),
@@ -284,7 +267,6 @@ impl ThemePreset {
                 search_match: egui::Color32::from_rgb(255, 215, 0),
                 search_match_current: egui::Color32::from_rgb(255, 140, 0),
                 button_text: egui::Color32::from_rgb(255, 255, 255),
-                broadcast_bg: egui::Color32::from_rgba_unmultiplied(70, 50, 130, 255),
             },
         }
     }

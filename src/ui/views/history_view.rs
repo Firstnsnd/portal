@@ -9,6 +9,7 @@
 use eframe::egui;
 
 use crate::config::HostEntry;
+use crate::ui::icons;
 use crate::ui::pane::AppWindow;
 use crate::ui::pane_view::{ViewActions, WindowContext};
 use crate::ui::tokens::*;
@@ -155,19 +156,10 @@ pub fn render_history_view(
                                 egui::vec2(width, row_h),
                                 egui::Sense::click(),
                             );
-                            if resp.hovered() {
-                                ui.painter().rect_filled(
-                                    egui::Rect::from_min_max(
-                                        egui::pos2(rect.min.x, rect.max.y - 1.0),
-                                        rect.max,
-                                    ),
-                                    0.0,
-                                    cx.theme.hover_shadow,
-                                );
-                                ui.painter().rect_filled(rect, 0.0, cx.theme.hover_bg);
-                            }
+                            widgets::row_hover(ui, rect, resp.hovered(), cx.theme);
                             // Success / failure dot
-                            ui.painter().circle_filled(
+                            icons::status_dot(
+                                ui.painter(),
                                 egui::pos2(rect.min.x + 24.0, rect.min.y + 22.0),
                                 3.0,
                                 if record.success {
