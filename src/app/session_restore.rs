@@ -219,6 +219,7 @@ fn build_tab(
             crate::ui::state::ai_chat::AiChatState::default(),
         )),
         pending_ai_command: None,
+        pending_ai_reconnect: false,
     })
 }
 
@@ -341,6 +342,7 @@ mod tests {
                     crate::ui::state::ai_chat::AiChatState::default(),
                 )),
                 pending_ai_command: None,
+                pending_ai_reconnect: false,
             }
         };
         let mut window = AppWindow::new_window(

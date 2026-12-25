@@ -35,6 +35,7 @@ conversation must not change capabilities mid-turn.
 | `new_tab` | `cwd?` | action modal | Open a local tab; an inaccessible `cwd` is refused without raising permission dialogs |
 | `connect_host` | `name` | action modal | Open a tab connected to a **configured host entry matched by exact saved name** |
 | `split_pane` | `tab_id?`, `direction?` | action modal | Split a pane (horizontal default) |
+| `reconnect_pane` | `session_id?` | action modal — never auto-apply | Ask the user to reconnect a disconnected SSH session with its saved host config |
 
 - **File tools act on the focused pane's host.** The active tab's selected
   pane decides where file operations land: an SSH pane targets its own
@@ -44,15 +45,36 @@ conversation must not change capabilities mid-turn.
   targets the machine Portal runs on. The channel open retries transient
   failures (slow server, momentary channel refusal) every 5 s for the
   session's lifetime; a server that definitively rejects the `sftp`
-  subsystem is not retried, and the agent's remote calls then report "no
-  remote session connected". The `scope` argument is **optional**:
+  subsystem is not retried. The endpoint is resolved **at each call**: if
+  the session is still connecting or its channel is still opening, the call
+  waits for it (up to 45 s) and proceeds once it is ready — a run started
+  just before the connect finished is not stranded. A session that is
+  disconnected or errored fails the call immediately with the session's
+  reason — as does one whose server definitively rejected the `sftp`
+  subsystem (no channel can ever open on it), and a channel that drops
+  mid-request fails that call with "the
+  remote session's SFTP channel just went away; try again" (the next call
+  re-resolves). The `scope` argument is **optional**:
   omitted (the normal case) means the focused pane's host; pass `local` or
   `remote` only to explicitly cross over. A remote-targeted call with no
-  channel available fails with "no remote session connected" — it never
+  remote host fails with an explicit error — it never
   falls back to writing locally, and Portal never connects implicitly. The
   SFTP dual-panel (file browser) is not consulted: browsing a remote there
   does not redirect the agent. Diffs for remote writes ride the same
   channel (the before/after is read over SFTP).
+- **When the remote host is not connected yet.** The drawer keeps one
+  quiet context line directly above the composer — which host (or "this
+  machine") the agent acts on. A status suffix joins it ONLY while the
+  remote side is not ready: host still connecting, SFTP channel still
+  opening (both: file tools wait for it), server does not support SFTP
+  (from the host's own subsystem probe), or disconnected — the last with a
+  **Reconnect** button and the session's own reason on hover (the button
+  only queues the intent: the same guarded reconnect path as the banner
+  runs, so protected hosts verify the owner and local panes are refused).
+  When everything is fine the line shows just the host — nothing competes
+  for attention. The model sees the session's state in its system prompt
+  and can propose `reconnect_pane`, which surfaces the same action-modal
+  approval — Portal never re-dials on its own.
 - Reads are capped before re-entering model context (40k characters for
   `read_file` results, 500 entries per listing).
 - `edit_file` verifies `old_string` matches the file's **current** content

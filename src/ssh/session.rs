@@ -288,6 +288,63 @@ fn agent_sftp_error_is_final(err: &str) -> bool {
     err.contains("subsystem request failed")
 }
 
+/// Live, call-time view of one session's agent SFTP endpoint (see
+/// [`SshSession::endpoint_watch`]). Holds only the session's own `Arc` cells,
+/// so it is `Send + Sync` and safe to hold past the session's teardown.
+pub struct AgentEndpointWatch {
+    state: Arc<Mutex<SshConnectionState>>,
+    slot: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::sftp::SftpCommand>>>>,
+    /// Set when the server definitively rejected the `sftp` subsystem: no
+    /// retry can open the channel on this connection, so a watch must report
+    /// Failed instead of keeping file calls parked in `Pending` until their
+    /// timeout.
+    failed: Arc<AtomicBool>,
+    alive: Arc<AtomicBool>,
+}
+
+impl AgentEndpointWatch {
+    /// The endpoint's current usability. A live channel wins; otherwise the
+    /// connection state decides between "may still come up" (Pending) and
+    /// "definitively unusable right now" (Failed, with the reason).
+    pub fn poll(&self) -> crate::agent::store::RemoteEndpointPoll {
+        use crate::agent::store::RemoteEndpointPoll;
+        use crate::ssh::SshConnectionState as S;
+        if let Ok(slot) = self.slot.lock() {
+            if let Some(tx) = slot.as_ref() {
+                return RemoteEndpointPoll::Ready(tx.clone());
+            }
+        } else {
+            return RemoteEndpointPoll::Failed("the session's endpoint state is unreadable".into());
+        }
+        if !self.alive.load(Ordering::Relaxed) {
+            return RemoteEndpointPoll::Failed("the remote session is no longer active".into());
+        }
+        if self.failed.load(Ordering::Relaxed) {
+            return RemoteEndpointPoll::Failed(
+                "the server rejected the SFTP subsystem; no file channel can open on this \
+                 connection"
+                    .into(),
+            );
+        }
+        let state = self
+            .state
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or(S::Error("state lock poisoned".into()));
+        match state {
+            S::Connected => RemoteEndpointPoll::Pending("the SFTP channel is still opening".into()),
+            S::Connecting => RemoteEndpointPoll::Pending("the remote session is connecting".into()),
+            S::Authenticating => {
+                RemoteEndpointPoll::Pending("the remote session is authenticating".into())
+            }
+            S::Disconnected(e) => {
+                RemoteEndpointPoll::Failed(format!("the remote session is disconnected: {e}"))
+            }
+            S::Error(e) => RemoteEndpointPoll::Failed(format!("the remote session errored: {e}")),
+        }
+    }
+}
+
 /// Execute a one-off command over an open SSH handle and return stdout.
 async fn exec_command(
     handle: &Arc<russh::client::Handle<SshClient>>,
@@ -384,6 +441,11 @@ pub struct SshSession {
     /// no second connection, no re-auth. `None` while it has not opened (or
     /// the server lacks the subsystem).
     agent_sftp: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::sftp::SftpCommand>>>>,
+    /// The server definitively rejected the `sftp` subsystem — the connect
+    /// time channel task gave up for good. Surfaced through
+    /// [`SshSession::endpoint_watch`] so the agent's file calls fail fast
+    /// with the real reason instead of waiting out their timeout.
+    agent_sftp_failed: Arc<AtomicBool>,
     /// Handle to the background ssh_task. `Some` while the task may still be
     /// mid-connection; `cancel_connect` aborts it — a task parked inside
     /// `connect_and_authenticate` never reads the Disconnect command, so
@@ -470,6 +532,7 @@ impl SshSession {
         let agent_sftp = Arc::new(Mutex::new(
             None::<tokio::sync::mpsc::UnboundedSender<crate::sftp::SftpCommand>>,
         ));
+        let agent_sftp_failed = Arc::new(AtomicBool::new(false));
 
         let grid_clone = Arc::clone(&grid);
         let state_clone = Arc::clone(&state);
@@ -523,6 +586,7 @@ impl SshSession {
         let zmodem_support_probe = Arc::clone(&zmodem_support);
         let sftp_support_probe = Arc::clone(&sftp_support);
         let agent_sftp_task = Arc::clone(&agent_sftp);
+        let agent_sftp_failed_task = Arc::clone(&agent_sftp_failed);
 
         let task = runtime.spawn(async move {
             Self::ssh_task(
@@ -555,6 +619,7 @@ impl SshSession {
                 zmodem_support_probe,
                 sftp_support_probe,
                 agent_sftp_task,
+                agent_sftp_failed_task,
                 jump_host,
                 proxy,
             )
@@ -581,6 +646,7 @@ impl SshSession {
             zmodem_support,
             sftp_support,
             agent_sftp,
+            agent_sftp_failed,
             task: Mutex::new(Some(task)),
             alive,
         }
@@ -623,6 +689,7 @@ impl SshSession {
             zmodem_support: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             sftp_support: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             agent_sftp: Arc::new(Mutex::new(None)),
+            agent_sftp_failed: Arc::new(AtomicBool::new(false)),
             task: Mutex::new(None),
             alive: Arc::new(AtomicBool::new(false)),
         }
@@ -661,6 +728,7 @@ impl SshSession {
         agent_sftp: Arc<
             Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::sftp::SftpCommand>>>,
         >,
+        agent_sftp_failed: Arc<AtomicBool>,
         jump_host: Option<JumpHostInfo>,
         proxy: Option<ResolvedProxy>,
     ) {
@@ -998,6 +1066,7 @@ impl SshSession {
         let agent_slot = Arc::clone(&agent_sftp);
         let agent_handle = Arc::clone(&handle);
         let agent_alive = Arc::clone(&alive);
+        let agent_failed = Arc::clone(&agent_sftp_failed);
         tokio::spawn(async move {
             let mut attempts = 0u32;
             loop {
@@ -1016,6 +1085,10 @@ impl SshSession {
                     }
                     Ok(Err(e)) if agent_sftp_error_is_final(&e) => {
                         log::info!("Agent SFTP channel unavailable: {e}");
+                        // Record the definitive refusal so the agent's
+                        // endpoint watch fails its calls immediately instead
+                        // of treating the missing channel as still pending.
+                        agent_failed.store(true, Ordering::Relaxed);
                         return;
                     }
                     // Transient: retry until it opens or the session ends.
@@ -1346,10 +1419,20 @@ impl SshSession {
     /// The agent file channel's command sender while one is open on this
     /// connection — `None` before it opens, after the session ends, or when
     /// the server lacks the SFTP subsystem.
-    pub fn agent_sftp_sender(
-        &self,
-    ) -> Option<tokio::sync::mpsc::UnboundedSender<crate::sftp::SftpCommand>> {
-        self.agent_sftp.lock().ok().and_then(|slot| slot.clone())
+    /// A thread-safe watcher for the AI agent's remote endpoint, derived
+    /// from this session's own state cells. The agent store consults it at
+    /// call time (see [`crate::agent::store::RemoteEndpointWatch`]), so a
+    /// turn issued while the connection is still coming up waits for it
+    /// instead of failing on a send-time snapshot. The watcher outlives the
+    /// session harmlessly: the cells are `Arc`s, frozen at the last write
+    /// after teardown.
+    pub fn endpoint_watch(&self) -> AgentEndpointWatch {
+        AgentEndpointWatch {
+            state: Arc::clone(&self.state),
+            slot: Arc::clone(&self.agent_sftp),
+            failed: Arc::clone(&self.agent_sftp_failed),
+            alive: Arc::clone(&self.alive),
+        }
     }
 
     /// Pre-install an agent file channel without a live connection — tests
@@ -1782,5 +1865,52 @@ mod tests {
         assert!(!agent_sftp_error_is_final(
             "SFTP session failed: disconnected"
         ));
+    }
+
+    #[test]
+    fn endpoint_watch_tracks_pending_ready_and_failed() {
+        use super::{SshConnectionState, SshSession};
+        use crate::agent::store::RemoteEndpointPoll;
+
+        let sess = SshSession::detached_for_test();
+        let watch = sess.endpoint_watch();
+        // A torn-down session (alive=false) fails immediately.
+        match watch.poll() {
+            RemoteEndpointPoll::Failed(e) => assert!(e.contains("no longer active"), "got: {e}"),
+            _ => panic!("expected Failed for a dead session"),
+        }
+
+        sess.alive.store(true, std::sync::atomic::Ordering::Relaxed);
+        // Connected but the channel not open yet → Pending: file calls wait.
+        match watch.poll() {
+            RemoteEndpointPoll::Pending(e) => assert!(e.contains("opening"), "got: {e}"),
+            _ => panic!("expected Pending for a live session without a channel"),
+        }
+
+        // Connecting and authenticating states stay pending too.
+        *sess.state.lock().unwrap() = SshConnectionState::Connecting;
+        assert!(matches!(watch.poll(), RemoteEndpointPoll::Pending(_)));
+
+        // Disconnected / errored sessions fail with their real reason.
+        *sess.state.lock().unwrap() = SshConnectionState::Disconnected("conn reset".into());
+        match watch.poll() {
+            RemoteEndpointPoll::Failed(e) => assert!(e.contains("disconnected"), "got: {e}"),
+            _ => panic!("expected Failed for a disconnected session"),
+        }
+
+        // A definitive subsystem rejection fails fast even though the
+        // session itself is Connected — no waiting out the timeout.
+        *sess.state.lock().unwrap() = SshConnectionState::Connected;
+        sess.agent_sftp_failed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        match watch.poll() {
+            RemoteEndpointPoll::Failed(e) => assert!(e.contains("subsystem"), "got: {e}"),
+            _ => panic!("expected Failed for a subsystem rejection"),
+        }
+
+        // A live channel wins over every other state.
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        sess.install_agent_sftp_for_test(tx);
+        assert!(matches!(watch.poll(), RemoteEndpointPoll::Ready(_)));
     }
 }

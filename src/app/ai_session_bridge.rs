@@ -260,6 +260,92 @@ impl PortalApp {
                     self.windows[win_idx].tabs[target_idx].title
                 )));
             }
+            SessionRequest::ReconnectPane { session, reply, .. } => {
+                // Resolve the target exactly like RunCommand: an explicit
+                // session id anywhere in the window, else the focused
+                // session of the ACTIVE tab.
+                let window = &self.windows[win_idx];
+                let target: Option<(usize, usize)> = match session {
+                    Some(sid) => window
+                        .tabs
+                        .iter()
+                        .enumerate()
+                        .find_map(|(ti, t)| resolve_session(t, sid).map(|si| (ti, si))),
+                    None => window.tabs.get(window.active_tab).and_then(|t| {
+                        if t.sessions.is_empty() {
+                            None
+                        } else {
+                            let si = t.focused_session.min(t.sessions.len() - 1);
+                            Some((window.active_tab, si))
+                        }
+                    }),
+                };
+                let Some((tab_idx, sess_idx)) = target else {
+                    let known = window
+                        .tabs
+                        .iter()
+                        .flat_map(|t| t.sessions.iter().map(|s| s.id.to_string()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = reply.send(Err(format!(
+                        "unknown session {}; open sessions are: {}. \
+                         Request a fresh session list if this looks stale",
+                        session
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| "(none)".to_string()),
+                        if known.is_empty() { "(none)" } else { &known }
+                    )));
+                    return;
+                };
+                // Only a DISCONNECTED SSH session can reconnect: Local has
+                // no connection concept, and a live/connecting session must
+                // not be re-dialed on the model's say-so.
+                let state = {
+                    let sess = &self.windows[win_idx].tabs[tab_idx].sessions[sess_idx];
+                    match &sess.kind {
+                        crate::ui::types::session::SessionKind::Local(_, _) => {
+                            let _ = reply.send(Err(format!(
+                                "session {} is a local shell — it has no connection to \
+                                 reconnect",
+                                sess.id
+                            )));
+                            return;
+                        }
+                        crate::ui::types::session::SessionKind::Ssh(ssh, _, _) => {
+                            ssh.connection_state()
+                        }
+                    }
+                };
+                use crate::ssh::SshConnectionState;
+                match state {
+                    SshConnectionState::Connected => {
+                        let _ = reply.send(Err(
+                            "that session is already connected — nothing to reconnect".into(),
+                        ));
+                    }
+                    SshConnectionState::Connecting | SshConnectionState::Authenticating => {
+                        let _ = reply.send(Err(
+                            "that session is still connecting; wait for it instead of \
+                             re-dialing"
+                                .into(),
+                        ));
+                    }
+                    SshConnectionState::Disconnected(_) | SshConnectionState::Error(_) => {
+                        let label = {
+                            let tab = &self.windows[win_idx].tabs[tab_idx];
+                            session_label(tab, &tab.sessions[sess_idx])
+                        };
+                        // The guarded path: a protected host asks the owner
+                        // to verify first — same choreography as the
+                        // reconnect banner.
+                        self.gate_reconnect(win_idx, tab_idx, sess_idx, false);
+                        let _ = reply.send(Ok(format!(
+                            "reconnect of {label} requested; request a fresh session \
+                             list to see the new state"
+                        )));
+                    }
+                }
+            }
         }
     }
 }
@@ -276,7 +362,8 @@ fn answer(req: SessionRequest, err: String) {
         | SessionRequest::CloseTab { reply, .. }
         | SessionRequest::NewTab { reply, .. }
         | SessionRequest::ConnectHost { reply, .. }
-        | SessionRequest::SplitPane { reply, .. } => {
+        | SessionRequest::SplitPane { reply, .. }
+        | SessionRequest::ReconnectPane { reply, .. } => {
             let _ = reply.send(Err(err));
         }
         SessionRequest::RunCommand { reply, .. } => {
@@ -349,6 +436,7 @@ mod tests {
                 crate::ui::state::ai_chat::AiChatState::default(),
             )),
             pending_ai_command: None,
+            pending_ai_reconnect: false,
         }
     }
 

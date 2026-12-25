@@ -259,6 +259,11 @@ pub struct Tab {
     pub ai_chat: std::sync::Arc<std::sync::Mutex<crate::ui::state::ai_chat::AiChatState>>,
     /// Command queued by the AI drawer to run on the next frame.
     pub pending_ai_command: Option<String>,
+    /// Reconnect requested by the AI drawer's disconnected-session hint —
+    /// consumed next frame through the same guarded path as the terminal
+    /// reconnect banner (`gate_reconnect`, so protected hosts still ask the
+    /// owner to verify).
+    pub pending_ai_reconnect: bool,
 }
 
 /// Per-tab animation state for smooth reordering
@@ -567,6 +572,7 @@ pub(crate) fn test_tab(title: &str) -> Tab {
             crate::ui::state::ai_chat::AiChatState::default(),
         )),
         pending_ai_command: None,
+        pending_ai_reconnect: false,
     }
 }
 

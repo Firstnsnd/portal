@@ -30,6 +30,7 @@ pub const TOOL_RUN_COMMAND: &str = "run_command";
 pub const TOOL_NEW_TAB: &str = "new_tab";
 pub const TOOL_CONNECT_HOST: &str = "connect_host";
 pub const TOOL_SPLIT_PANE: &str = "split_pane";
+pub const TOOL_RECONNECT_PANE: &str = "reconnect_pane";
 
 /// True for the four filesystem tools. The transcript groups a run of
 /// consecutive file operations into one bubble regardless of direction —
@@ -262,6 +263,23 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 "required": [],
             }),
         },
+        ToolSpec {
+            name: TOOL_RECONNECT_PANE.into(),
+            description: "Re-dial a disconnected remote (SSH) session with its saved host \
+                          config — no credentials are collected from the model. File tools \
+                          on that host fail until the session reconnects. The user must \
+                          approve this first; protected hosts additionally ask the owner \
+                          to verify. Refused for sessions that are already connected or \
+                          still connecting."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "session_id": session_id_schema(),
+                },
+                "required": [],
+            }),
+        },
     ]
 }
 
@@ -308,6 +326,9 @@ pub enum ToolRequest {
         tab_id: Option<u64>,
         direction: Option<SplitArg>,
     },
+    ReconnectPane {
+        session_id: Option<u64>,
+    },
 }
 
 impl ToolRequest {
@@ -324,6 +345,7 @@ impl ToolRequest {
             ToolRequest::NewTab { .. } => TOOL_NEW_TAB,
             ToolRequest::ConnectHost { .. } => TOOL_CONNECT_HOST,
             ToolRequest::SplitPane { .. } => TOOL_SPLIT_PANE,
+            ToolRequest::ReconnectPane { .. } => TOOL_RECONNECT_PANE,
         }
     }
 
@@ -371,6 +393,10 @@ impl ToolRequest {
                     _ => ", horizontal",
                 },
             ),
+            ToolRequest::ReconnectPane { session_id } => match session_id {
+                Some(id) => format!("session {id}"),
+                None => "focused session".to_string(),
+            },
         }
     }
 
@@ -396,7 +422,8 @@ impl ToolRequest {
             | ToolRequest::RunCommand { .. }
             | ToolRequest::NewTab { .. }
             | ToolRequest::ConnectHost { .. }
-            | ToolRequest::SplitPane { .. } => ApprovalNeed::Always,
+            | ToolRequest::SplitPane { .. }
+            | ToolRequest::ReconnectPane { .. } => ApprovalNeed::Always,
         }
     }
 }
@@ -468,6 +495,11 @@ pub fn parse_tool_call(call: &ToolCall) -> Result<ToolRequest, String> {
                 tab_id: opt_u64_arg(obj, "tab_id")?,
                 direction,
             });
+        }
+        TOOL_RECONNECT_PANE => {
+            return Ok(ToolRequest::ReconnectPane {
+                session_id: opt_u64_arg(obj, "session_id")?,
+            })
         }
         // File tools fall through to the scope/path parsing below.
         TOOL_LIST_DIR | TOOL_READ_FILE | TOOL_WRITE_FILE | TOOL_EDIT_FILE => {}
@@ -674,7 +706,7 @@ mod tests {
     #[test]
     fn schemas_are_well_formed() {
         let specs = tool_specs();
-        assert_eq!(specs.len(), 11);
+        assert_eq!(specs.len(), 12);
         for s in &specs {
             assert_eq!(s.parameters["type"], "object");
             assert!(s.parameters["required"].is_array());
@@ -695,6 +727,7 @@ mod tests {
                 "new_tab",
                 "connect_host",
                 "split_pane",
+                "reconnect_pane",
             ]
         );
         // The session tools must tell the model that run_command always
@@ -899,6 +932,35 @@ mod tests {
         ))
         .unwrap_err();
         assert!(e.contains("direction"), "got: {e}");
+    }
+
+    #[test]
+    fn reconnect_pane_parses_with_and_without_session_id() {
+        // Omitted id targets the focused session.
+        let r = parse_tool_call(&call(TOOL_RECONNECT_PANE, serde_json::json!({}))).unwrap();
+        assert_eq!(r, ToolRequest::ReconnectPane { session_id: None });
+        assert_eq!(r.target_label(), "focused session");
+
+        let r = parse_tool_call(&call(
+            TOOL_RECONNECT_PANE,
+            serde_json::json!({"session_id": 7}),
+        ))
+        .unwrap();
+        assert_eq!(
+            r,
+            ToolRequest::ReconnectPane {
+                session_id: Some(7)
+            }
+        );
+        assert_eq!(r.target_label(), "session 7");
+
+        // Wrong id type fails loudly.
+        let e = parse_tool_call(&call(
+            TOOL_RECONNECT_PANE,
+            serde_json::json!({"session_id": "abc"}),
+        ))
+        .unwrap_err();
+        assert!(e.contains("session_id"), "got: {e}");
     }
 
     #[test]

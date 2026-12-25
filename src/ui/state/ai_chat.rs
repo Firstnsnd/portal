@@ -177,7 +177,7 @@ impl ExecutionEnvironment {
 ///
 /// `local_root` / `remote_root` are the SFTP panels' current directories —
 /// the default scopes the model should resolve relative targets against.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AgentContext {
     /// The tab's focused terminal session (os/arch/shell/cwd/host).
     pub env: ExecutionEnvironment,
@@ -186,6 +186,15 @@ pub struct AgentContext {
     pub remote_root: Option<String>,
     /// Display name of the connected remote host, when any.
     pub remote_host: Option<String>,
+    /// Resolves the focused pane's remote SFTP endpoint at call time (the
+    /// store waits out a still-connecting session). `None` when the focused
+    /// pane is local — remote file calls then fail cleanly.
+    pub remote_watch: Option<crate::agent::store::RemoteEndpointWatch>,
+    /// Short human-readable snapshot of the focused remote session's
+    /// connection state at send time ("connected", "connecting",
+    /// "disconnected: …") — prompt grounding and drawer hints only; the
+    /// watch remains the source of truth at call time.
+    pub remote_state: Option<String>,
     /// Roster of the hosting window's tabs/sessions (read-only snapshot at
     /// send time) so prompts can ground session addressing by stable id.
     pub roster: Vec<crate::agent::session::SessionInfo>,
@@ -195,6 +204,22 @@ pub struct AgentContext {
     /// What an omitted file-tool `scope` means for this turn: the focused
     /// pane's host (remote for an SSH pane, local otherwise).
     pub default_scope: crate::agent::types::Scope,
+}
+
+impl std::fmt::Debug for AgentContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentContext")
+            .field("env", &self.env)
+            .field("local_root", &self.local_root)
+            .field("remote_root", &self.remote_root)
+            .field("remote_host", &self.remote_host)
+            .field("remote_watch", &self.remote_watch.as_ref().map(|_| "…"))
+            .field("remote_state", &self.remote_state)
+            .field("roster", &self.roster)
+            .field("window", &self.window)
+            .field("default_scope", &self.default_scope)
+            .finish()
+    }
 }
 
 /// Build the agent system prompt: tool contract + execution context + the
@@ -224,31 +249,46 @@ pub fn build_agent_system_prompt(ctx: &AgentContext) -> String {
     // The focused pane's host governs the default: an SSH pane's file tools
     // act remotely (over the SFTP channel opened on that very connection),
     // a local pane's act locally. Say so, and how to cross over.
-    match (ctx.default_scope, &ctx.remote_host, &ctx.remote_root) {
-        (crate::agent::types::Scope::Remote, Some(host), Some(root)) => {
-            s.push_str(&format!(
-                "- The focused session runs on remote host {host}; an SFTP channel is open \
-                 on that very connection (starting directory {root}). File tools act there \
-                 by DEFAULT — omit scope or pass \"remote\"; pass \"local\" only to touch \
-                 the machine Portal runs on.\n"
-            ));
+    match (ctx.default_scope, &ctx.remote_host) {
+        (crate::agent::types::Scope::Remote, Some(host)) => {
+            let root = ctx
+                .remote_root
+                .clone()
+                .unwrap_or_else(|| "the session's home".to_string());
+            match &ctx.remote_watch {
+                Some(_) => {
+                    let state = ctx.remote_state.as_deref().unwrap_or("connected");
+                    s.push_str(&format!(
+                        "- The focused session runs on remote host {host}; file tools act \
+                         there by DEFAULT over an SFTP channel on that very connection \
+                         (starting directory {root}) — omit scope or pass \"remote\"; pass \
+                         \"local\" only to touch the machine Portal runs on. The remote \
+                         session is currently {state}. A remote call made while the \
+                         session is still coming up WAITS (up to 45 s) for it — no need \
+                         to warn first. A disconnected session is not waited for: say the \
+                         session is down and offer the reconnect_pane tool (or ask the \
+                         user to reconnect) instead of writing to the local machine.\n"
+                    ));
+                }
+                None => {
+                    s.push_str(&format!(
+                        "- The focused session runs on remote host {host} (starting \
+                         directory {root}), but no SFTP endpoint can be reached on it yet \
+                         (the server may lack the subsystem). File tools default to that \
+                         remote; \"remote\" calls fail until a channel is available — \
+                         report that instead of writing to the local machine.\n"
+                    ));
+                }
+            }
         }
-        (crate::agent::types::Scope::Remote, Some(host), None) => {
-            s.push_str(&format!(
-                "- The focused session runs on remote host {host}, but no SFTP channel is \
-                 available on it yet (the server may lack the subsystem). File tools \
-                 default to that remote; \"remote\" calls fail until the channel opens — \
-                 report that instead of writing to the local machine.\n"
-            ));
-        }
-        (crate::agent::types::Scope::Remote, None, _) => {
+        (crate::agent::types::Scope::Remote, None) => {
             s.push_str(
                 "- File tools default to the focused session's remote host; no SFTP channel \
                  is connected, so \"remote\" calls fail until one is available — report \
                  that instead of writing to the local machine.\n",
             );
         }
-        (crate::agent::types::Scope::Local, _, _) => {
+        (crate::agent::types::Scope::Local, _) => {
             s.push_str(
                 "- File tools act on the local machine by DEFAULT (the focused session is \
                  local). Omit scope; pass \"remote\" only if the user asks for a host \
@@ -350,7 +390,7 @@ pub fn begin_ai_turn(
     cfg: crate::llm::types::LlmConfig,
     agent_mode: bool,
     ctx: AgentContext,
-    remote_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::sftp::SftpCommand>>,
+    remote_watch: Option<crate::agent::store::RemoteEndpointWatch>,
     handle: AiChatHandle,
     text: String,
 ) {
@@ -366,8 +406,8 @@ pub fn begin_ai_turn(
     let (tools, system_prompt) = mode_capabilities(agent_mode, &ctx);
     let env = crate::agent::runner::AgentEnv {
         local: Box::new(crate::agent::store::LocalStore),
-        remote: remote_tx.map(|tx| {
-            Box::new(crate::agent::store::RemoteStore::new(tx))
+        remote: remote_watch.map(|watch| {
+            Box::new(crate::agent::store::RemoteStore::new(watch))
                 as Box<dyn crate::agent::store::FileStore>
         }),
         system_prompt,
@@ -399,6 +439,8 @@ mod tests {
             local_root: "/tmp/work".to_string(),
             remote_root: None,
             remote_host: None,
+            remote_watch: None,
+            remote_state: None,
             roster: Vec::new(),
             window: egui::ViewportId(egui::Id::new("ai-chat-test-window")),
             default_scope: crate::agent::types::Scope::Local,
@@ -563,26 +605,36 @@ mod tests {
         ctx.default_scope = crate::agent::types::Scope::Remote;
         ctx.remote_root = Some("/srv/app".to_string());
         ctx.remote_host = Some("prod-01".to_string());
+        // A live endpoint watch: the prompt says remote is the DEFAULT and
+        // that calls wait for a still-coming-up session, but reconnecting a
+        // disconnected one goes through the reconnect_pane tool.
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<crate::sftp::SftpCommand>();
+        ctx.remote_watch = Some(std::sync::Arc::new(move || {
+            crate::agent::store::RemoteEndpointPoll::Ready(tx.clone())
+        }));
+        ctx.remote_state = Some("connected".to_string());
         let p = build_agent_system_prompt(&ctx);
         assert!(p.contains("prod-01"));
         assert!(p.contains("/srv/app"));
         // The remote host is the DEFAULT target, not an opt-in scope.
         assert!(p.contains("by DEFAULT"));
         assert!(p.contains("pass \"local\""));
+        // Disconnect handling points the model at the guarded tool.
+        assert!(p.contains("reconnect_pane"));
     }
 
     #[test]
     fn agent_prompt_warns_when_ssh_pane_has_no_channel_yet() {
-        // SSH-focused pane whose SFTP channel has not opened (or the server
-        // lacks the subsystem): the default stays remote and the model must
-        // report, never write locally.
+        // SSH-focused pane with NO endpoint watch at all (a server that
+        // cannot host the channel): the default stays remote and the model
+        // must report, never write locally.
         let mut ctx = agent_ctx();
         ctx.default_scope = crate::agent::types::Scope::Remote;
         ctx.remote_host = Some("prod-01".to_string());
         ctx.remote_root = None;
         let p = build_agent_system_prompt(&ctx);
         assert!(p.contains("prod-01"));
-        assert!(p.contains("no SFTP channel"));
+        assert!(p.contains("no SFTP endpoint"));
         assert!(p.contains("report that instead of writing to the local machine"));
     }
 

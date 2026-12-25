@@ -136,11 +136,14 @@ pub struct AgentEnv {
     pub session_tx: Option<SessionSender>,
 }
 
-/// Tool-result content fed back when no remote session is connected.
-pub const NO_REMOTE_SESSION: &str = "Error: no SFTP channel is available for this host yet. \
-The focused pane may not be an SSH session, its connection may still be opening the SFTP \
-channel, or the server may not support the SFTP subsystem — report this to the user \
-instead of writing to the local machine.";
+/// Tool-result content fed back when this run has no remote endpoint at all
+/// (the focused pane is local — there is no remote host). An SSH pane whose
+/// session is still coming up goes through the endpoint watch instead: the
+/// call waits, and only a disconnected/erroring session fails with its real
+/// reason.
+pub const NO_REMOTE_SESSION: &str = "Error: no remote host exists for this run — the \
+focused pane is a local session. Use scope \"local\" for these files; ask the user to \
+connect a host if they need remote work.";
 
 /// Spawn the loop on a background thread. The user message and every
 /// transcript update are written into `handle` by the runner itself — the
@@ -358,7 +361,8 @@ fn execute_call(
         | ToolRequest::RunCommand { .. }
         | ToolRequest::NewTab { .. }
         | ToolRequest::ConnectHost { .. }
-        | ToolRequest::SplitPane { .. } => {
+        | ToolRequest::SplitPane { .. }
+        | ToolRequest::ReconnectPane { .. } => {
             return execute_session_call(env, handle, call, &request, card_base, decision_rx)
         }
         ToolRequest::ListDir { .. }
@@ -570,6 +574,17 @@ fn execute_session_call(
             name: request.name().to_string(),
             description: format!("Open a tab connected to the configured host \"{name}\"."),
         },
+        ToolRequest::ReconnectPane { session_id } => PendingApproval::Action {
+            call_id: call.id.clone(),
+            name: request.name().to_string(),
+            description: format!(
+                "Reconnect {} with its saved host config.",
+                match session_id {
+                    Some(id) => format!("remote session {id}"),
+                    None => "the focused pane's remote session".to_string(),
+                }
+            ),
+        },
         ToolRequest::SplitPane { tab_id, direction } => PendingApproval::Action {
             call_id: call.id.clone(),
             name: request.name().to_string(),
@@ -640,6 +655,11 @@ fn execute_session_call(
                     window: env.window,
                     tab: *tab_id,
                     direction: *direction,
+                    reply: tx,
+                },
+                ToolRequest::ReconnectPane { session_id } => SessionRequest::ReconnectPane {
+                    window: env.window,
+                    session: *session_id,
                     reply: tx,
                 },
                 _ => unreachable!("handled above"),
@@ -1331,7 +1351,10 @@ mod tests {
         assert_eq!(card.scope, Some(Scope::Remote));
         match &s.history[2] {
             ChatItem::ToolResults { results } => {
-                assert!(results[0].content.contains("no SFTP channel"));
+                // No remote store at all now means "the focused pane is a
+                // local session" — the error must say so and never offer the
+                // local machine as a fallback for a remote-targeted call.
+                assert!(results[0].content.contains("no remote host"));
             }
             other => panic!("expected tool results, got {other:?}"),
         }
@@ -1362,7 +1385,9 @@ mod tests {
                 }
             }
         });
-        let remote = crate::agent::store::RemoteStore::new(cmd_tx);
+        let remote = crate::agent::store::RemoteStore::new(Arc::new(move || {
+            crate::agent::store::RemoteEndpointPoll::Ready(cmd_tx.clone())
+        }));
 
         let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
         let mut provider = Scripted {
@@ -1436,7 +1461,7 @@ mod tests {
             other => panic!("expected tool card, got {other:?}"),
         };
         assert!(
-            matches!(&card.status, ToolStatus::Error(e) if e.contains("no SFTP channel")),
+            matches!(&card.status, ToolStatus::Error(e) if e.contains("no remote host")),
             "card status: {:?}",
             card.status
         );

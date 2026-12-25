@@ -5,6 +5,8 @@
 //! remote implementation is wired to the SFTP task's sync-command channel.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
@@ -96,43 +98,146 @@ impl FileStore for LocalStore {
     }
 }
 
-/// Remote host store, speaking SFTP through a live browser's command channel.
+/// How one lookup of the agent's remote endpoint ended.
+pub enum RemoteEndpointPoll {
+    /// A live SFTP command channel for the pane's host.
+    Ready(mpsc::UnboundedSender<SftpCommand>),
+    /// Not usable yet, but it may still come up on its own: the session is
+    /// dialing/authenticating, or the connect-time channel open is between
+    /// its retries.
+    Pending(String),
+    /// Definitively unusable right now, with the reason (session
+    /// disconnected or in an error state). A user reconnect changes this —
+    /// the watch is consulted fresh on every call.
+    Failed(String),
+}
+
+/// Resolves the agent's remote SFTP endpoint at call time, on the runner
+/// thread. The GUI side builds this from the focused pane's SSH session, so
+/// a turn issued while the connection is still coming up waits for it (and
+/// for the connect-time channel open) instead of failing against a stale
+/// send-time snapshot.
+pub type RemoteEndpointWatch = Arc<dyn Fn() -> RemoteEndpointPoll + Send + Sync>;
+
+/// How long ONE file-tool call waits for a `Pending` endpoint to come up —
+/// it must cover dial + auth + the channel open's own retries (10 s bound
+/// each, 5 s apart). Beyond this the call fails with the last known state;
+/// the model can simply retry.
+const ENDPOINT_WAIT: Duration = Duration::from_secs(45);
+/// How often the watch is re-consulted while waiting.
+const ENDPOINT_POLL: Duration = Duration::from_millis(500);
+
+/// Remote host store, speaking SFTP through the focused pane's command
+/// channel, resolved per call through a [`RemoteEndpointWatch`].
 ///
 /// Commands are the agent-only `*Sync` variants acked through a oneshot, so
 /// results never touch the GUI-polled response queue. The runner thread is a
 /// plain `std::thread` (no tokio runtime context), which makes
 /// `blocking_recv` legal here.
 pub struct RemoteStore {
-    cmd_tx: mpsc::UnboundedSender<SftpCommand>,
+    watch: RemoteEndpointWatch,
+    /// The most recent `Ready` sender, so a working run does not re-poll on
+    /// every call. Dropped when a round-trip loses the channel — the next
+    /// call re-resolves (and then reports the real session state).
+    resolved: Mutex<Option<mpsc::UnboundedSender<SftpCommand>>>,
+    /// How long one call waits for a `Pending` endpoint, and how often the
+    /// watch is re-consulted while waiting. Production values are
+    /// [`ENDPOINT_WAIT`]/[`ENDPOINT_POLL`]; tests shorten both.
+    wait: Duration,
+    poll: Duration,
 }
 
 impl RemoteStore {
-    pub fn new(cmd_tx: mpsc::UnboundedSender<SftpCommand>) -> Self {
-        Self { cmd_tx }
+    pub fn new(watch: RemoteEndpointWatch) -> Self {
+        Self {
+            watch,
+            resolved: Mutex::new(None),
+            wait: ENDPOINT_WAIT,
+            poll: ENDPOINT_POLL,
+        }
     }
 
-    /// Send a sync command and wait for the task's ack. A dropped channel on
-    /// either side means the SFTP task is gone.
+    /// Test-only constructor with shortened waits.
+    #[cfg(test)]
+    fn with_timings(watch: RemoteEndpointWatch, wait: Duration, poll: Duration) -> Self {
+        Self {
+            watch,
+            resolved: Mutex::new(None),
+            wait,
+            poll,
+        }
+    }
+
+    /// A live command channel: the cached one, or a fresh watch resolution
+    /// (waiting out `Pending` states up to [`ENDPOINT_WAIT`]).
+    fn endpoint(&self) -> Result<mpsc::UnboundedSender<SftpCommand>, String> {
+        if let Ok(guard) = self.resolved.lock() {
+            if let Some(tx) = guard.as_ref() {
+                return Ok(tx.clone());
+            }
+        }
+        let deadline = Instant::now() + self.wait;
+        loop {
+            match (self.watch)() {
+                RemoteEndpointPoll::Ready(tx) => {
+                    if let Ok(mut guard) = self.resolved.lock() {
+                        *guard = Some(tx.clone());
+                    }
+                    return Ok(tx);
+                }
+                RemoteEndpointPoll::Failed(reason) => return Err(reason),
+                RemoteEndpointPoll::Pending(reason) => {
+                    if Instant::now() >= deadline {
+                        return Err(format!(
+                            "the remote session is still unavailable after {}s ({reason}); \
+                             try again shortly",
+                            self.wait.as_secs()
+                        ));
+                    }
+                    std::thread::sleep(self.poll);
+                }
+            }
+        }
+    }
+
+    /// Drop the cached channel after a round-trip loses it, so the next call
+    /// re-resolves and reports the session's real state.
+    fn invalidate(&self) {
+        if let Ok(mut guard) = self.resolved.lock() {
+            *guard = None;
+        }
+    }
+
+    /// Send a sync command over `tx` and wait for the task's ack. A dropped
+    /// channel on either side means the SFTP task is gone — the cache is
+    /// invalidated so the next call re-resolves the endpoint.
     fn roundtrip<T>(
         &self,
+        tx: &mpsc::UnboundedSender<SftpCommand>,
         cmd: SftpCommand,
         done: tokio::sync::oneshot::Receiver<Result<T, String>>,
     ) -> Result<T, String> {
-        if self.cmd_tx.send(cmd).is_err() {
-            return Err("no remote session connected (open the SFTP panel first)".into());
+        if tx.send(cmd).is_err() {
+            self.invalidate();
+            return Err("the remote session's SFTP channel just went away; try again".into());
         }
         match done.blocking_recv() {
             Ok(result) => result,
-            Err(_) => Err("remote session closed while handling the request".into()),
+            Err(_) => {
+                self.invalidate();
+                Err("the remote session closed while handling the request; try again".into())
+            }
         }
     }
 }
 
 impl FileStore for RemoteStore {
     fn list(&self, path: &str) -> Result<Vec<ListingEntry>, String> {
+        let tx = self.endpoint()?;
         let (done, rx) =
             tokio::sync::oneshot::channel::<Result<Vec<crate::sftp::SftpEntry>, String>>();
         let entries = self.roundtrip(
+            &tx,
             SftpCommand::ListDirSync {
                 path: path.to_string(),
                 done,
@@ -151,8 +256,10 @@ impl FileStore for RemoteStore {
     }
 
     fn read(&self, path: &str) -> Result<String, String> {
+        let tx = self.endpoint()?;
         let (done, rx) = tokio::sync::oneshot::channel::<Result<Vec<u8>, String>>();
         let bytes = self.roundtrip(
+            &tx,
             SftpCommand::ReadFileSync {
                 path: path.to_string(),
                 done,
@@ -169,8 +276,10 @@ impl FileStore for RemoteStore {
     }
 
     fn write(&self, path: &str, content: &str) -> Result<(), String> {
+        let tx = self.endpoint()?;
         let (done, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
         self.roundtrip(
+            &tx,
             SftpCommand::WriteFileSync {
                 path: path.to_string(),
                 data: content.as_bytes().to_vec(),
@@ -233,11 +342,16 @@ mod tests {
         })
     }
 
+    /// A watch that is `Ready` immediately — the connected-session case.
+    fn ready_watch(cmd_tx: mpsc::UnboundedSender<SftpCommand>) -> RemoteEndpointWatch {
+        Arc::new(move || RemoteEndpointPoll::Ready(cmd_tx.clone()))
+    }
+
     #[test]
     fn remote_store_roundtrips_through_sync_commands() {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<SftpCommand>();
         let server = fake_remote_task(cmd_rx, b"hola".to_vec(), false);
-        let store = RemoteStore::new(cmd_tx);
+        let store = RemoteStore::new(ready_watch(cmd_tx));
 
         let list = store.list("/srv").unwrap();
         assert_eq!(list.len(), 2);
@@ -247,7 +361,9 @@ mod tests {
         assert_eq!(store.read("/srv/a.txt").unwrap(), "hola");
         store.write("/srv/a.txt", "new content").unwrap();
 
-        drop(store); // drops cmd_tx → the fake task's loop ends
+        // Dropping the store drops the watch (and its cached channel), so
+        // the fake task's loop ends.
+        drop(store);
         server.join().unwrap();
     }
 
@@ -255,7 +371,7 @@ mod tests {
     fn remote_store_passthrough_errors_and_size_cap() {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<SftpCommand>();
         let server = fake_remote_task(cmd_rx, vec![0xFF, 0xFE, 0x00], true);
-        let store = RemoteStore::new(cmd_tx);
+        let store = RemoteStore::new(ready_watch(cmd_tx));
 
         // Task-side errors pass through unchanged (model-recoverable text).
         let err = store.read("/gone").unwrap_err();
@@ -267,7 +383,7 @@ mod tests {
 
         let (tx2, rx2) = mpsc::unbounded_channel::<SftpCommand>();
         let server2 = fake_remote_task(rx2, vec![0xFF, 0xFE, 0x00], false);
-        let store2 = RemoteStore::new(tx2);
+        let store2 = RemoteStore::new(ready_watch(tx2));
         let err = store2.read("/bin.dat").unwrap_err();
         assert!(err.contains("binary"), "got: {err}");
 
@@ -276,7 +392,7 @@ mod tests {
         server2.join().unwrap();
         let (tx3, rx3) = mpsc::unbounded_channel::<SftpCommand>();
         let server3 = fake_remote_task(rx3, vec![0u8; (MAX_READ_BYTES + 1) as usize], false);
-        let store3 = RemoteStore::new(tx3);
+        let store3 = RemoteStore::new(ready_watch(tx3));
         let err = store3.read("/big").unwrap_err();
         assert!(err.starts_with("TOO_LARGE"), "got: {err}");
         drop(store3);
@@ -286,7 +402,8 @@ mod tests {
     #[test]
     fn remote_store_reports_closed_session() {
         // Task drops the oneshot without replying (died mid-request):
-        // the blocked recv surfaces as a closed-session error.
+        // the blocked recv surfaces as a closed-session error, and the
+        // cached channel is dropped so the next call re-resolves.
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SftpCommand>();
         let server = std::thread::spawn(move || {
             if let Some(SftpCommand::ReadFileSync { done, .. }) = cmd_rx.blocking_recv() {
@@ -295,7 +412,7 @@ mod tests {
             // Drain until the store side hangs up.
             while cmd_rx.blocking_recv().is_some() {}
         });
-        let store = RemoteStore::new(cmd_tx);
+        let store = RemoteStore::new(ready_watch(cmd_tx));
         let err = store.read("/x").unwrap_err();
         assert!(err.contains("closed"), "got: {err}");
         drop(store);
@@ -304,9 +421,62 @@ mod tests {
         // Receiver side dead (task gone): the send itself fails.
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<SftpCommand>();
         drop(cmd_rx);
-        let store = RemoteStore::new(cmd_tx);
+        let store = RemoteStore::new(ready_watch(cmd_tx));
         let err = store.read("/x").unwrap_err();
-        assert!(err.contains("no remote session"), "got: {err}");
+        assert!(err.contains("went away"), "got: {err}");
+    }
+
+    #[test]
+    fn pending_endpoint_waits_then_serves() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<SftpCommand>();
+        let server = fake_remote_task(cmd_rx, b"hola".to_vec(), false);
+        let polls = Arc::new(AtomicUsize::new(0));
+        let watch_polls = Arc::clone(&polls);
+        let watch_tx = cmd_tx.clone();
+        // The watch holds the only sender clone the fake task waits on —
+        // drop the original or `server.join()` never returns.
+        drop(cmd_tx);
+        // First two polls see a still-connecting session, then it comes up —
+        // exactly the "turn issued while the pane is dialing" shape.
+        let watch: RemoteEndpointWatch = Arc::new(move || {
+            let n = watch_polls.fetch_add(1, Ordering::SeqCst);
+            if n < 2 {
+                RemoteEndpointPoll::Pending("remote session connecting".into())
+            } else {
+                RemoteEndpointPoll::Ready(watch_tx.clone())
+            }
+        });
+        let store =
+            RemoteStore::with_timings(watch, Duration::from_secs(10), Duration::from_millis(20));
+        assert_eq!(store.read("/x").unwrap(), "hola");
+        assert!(
+            polls.load(Ordering::SeqCst) >= 3,
+            "the call must have waited out the pending polls"
+        );
+        drop(store);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn failed_endpoint_fails_without_waiting() {
+        let watch: RemoteEndpointWatch =
+            Arc::new(|| RemoteEndpointPoll::Failed("remote session disconnected: boom".into()));
+        let store =
+            RemoteStore::with_timings(watch, Duration::from_secs(30), Duration::from_millis(20));
+        let err = store.read("/x").unwrap_err();
+        assert_eq!(err, "remote session disconnected: boom");
+    }
+
+    #[test]
+    fn pending_endpoint_times_out_with_reason() {
+        let watch: RemoteEndpointWatch =
+            Arc::new(|| RemoteEndpointPoll::Pending("remote session connecting".into()));
+        let store =
+            RemoteStore::with_timings(watch, Duration::from_millis(200), Duration::from_millis(20));
+        let err = store.read("/x").unwrap_err();
+        assert!(err.contains("still unavailable"), "got: {err}");
+        assert!(err.contains("remote session connecting"), "got: {err}");
     }
 
     fn temp_dir(tag: &str) -> String {

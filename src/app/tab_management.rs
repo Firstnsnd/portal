@@ -79,6 +79,7 @@ impl PortalApp {
                 crate::ui::state::ai_chat::AiChatState::default(),
             )),
             pending_ai_command: None,
+            pending_ai_reconnect: false,
         };
         window.tabs.push(tab);
         window.active_tab = window.tabs.len() - 1;
@@ -126,6 +127,7 @@ impl PortalApp {
                 crate::ui::state::ai_chat::AiChatState::default(),
             )),
             pending_ai_command: None,
+            pending_ai_reconnect: false,
         };
         let viewport_id =
             egui::ViewportId::from_hash_of(format!("window_{}", self.next_viewport_id));
@@ -183,6 +185,7 @@ impl PortalApp {
                 crate::ui::state::ai_chat::AiChatState::default(),
             )),
             pending_ai_command: None,
+            pending_ai_reconnect: false,
         };
         let window = if let Some(w) = self.windows.get_mut(window_idx) {
             w

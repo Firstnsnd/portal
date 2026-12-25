@@ -1070,6 +1070,7 @@ impl PortalApp {
                         crate::ui::state::ai_chat::AiChatState::default(),
                     )),
                     pending_ai_command: None,
+                    pending_ai_reconnect: false,
                 };
                 window.tabs.push(new_tab);
                 window.active_tab = window.tabs.len() - 1;
@@ -1826,6 +1827,29 @@ impl PortalApp {
         // last pane killed the whole app. Re-resolve from the live
         // active_tab instead; if the tab vanished this frame, the remaining
         // sections (all focused-tab scoped) have nothing to draw.
+        // Consume the AI drawer's reconnect intent in its own borrow scope:
+        // gate_reconnect takes &mut self, which the `window`/`tab` borrows
+        // below hold for the rest of the frame. Same guarded path as the
+        // reconnect banner — Local is refused, protected hosts verify the
+        // owner (gate_reconnect bounds-checks every index itself).
+        let queued_reconnect = {
+            let window = &mut self.windows[window_idx];
+            if window.active_tab < window.tabs.len() {
+                let tab = &mut window.tabs[window.active_tab];
+                let focused = tab.focused_session;
+                std::mem::take(&mut tab.pending_ai_reconnect).then_some(focused)
+            } else {
+                None
+            }
+        };
+        if let Some(focused) = queued_reconnect {
+            self.gate_reconnect(
+                window_idx,
+                self.windows[window_idx].active_tab,
+                focused,
+                false,
+            );
+        }
         let window = &mut self.windows[window_idx];
         if window.active_tab >= window.tabs.len() {
             return;
@@ -1895,7 +1919,8 @@ impl PortalApp {
                 let local_root = panel_ctx.local_root.clone();
                 let remote_root = panel_ctx.remote_root.clone();
                 let remote_host = panel_ctx.remote_host.clone();
-                let remote_tx = panel_ctx.remote_tx.clone();
+                let remote_watch = panel_ctx.remote_watch.clone();
+                let remote_state = panel_ctx.remote_state.clone();
                 // Roster as of the send — the watcher thread can't touch GUI
                 // data, so the snapshot (like `env`) is gathered here.
                 let roster = panel_ctx.roster.clone();
@@ -1967,11 +1992,20 @@ impl PortalApp {
                             local_root,
                             remote_root,
                             remote_host,
+                            remote_watch,
+                            remote_state,
                             roster,
                             window: panel_ctx.window,
                             default_scope: panel_ctx.default_scope,
                         };
-                        begin_ai_turn(llm_config, agent_mode, ctx, remote_tx, ai.clone(), feedback);
+                        begin_ai_turn(
+                            llm_config,
+                            agent_mode,
+                            ctx,
+                            panel_ctx.remote_watch.clone(),
+                            ai.clone(),
+                            feedback,
+                        );
                         crate::repaint::notify_repaint();
                     });
             }

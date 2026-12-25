@@ -241,6 +241,7 @@ impl PortalApp {
                             crate::ui::state::ai_chat::AiChatState::default(),
                         )),
                         pending_ai_command: None,
+                        pending_ai_reconnect: false,
                     };
                     (vec![first_tab], None, 1)
                 }

@@ -146,6 +146,15 @@ pub enum SessionRequest {
         direction: Option<SplitArg>,
         reply: SessionReply,
     },
+    /// Re-dial a disconnected SSH session with its saved host config (the
+    /// focused session of the active tab when `session` is `None`).
+    /// Credentials are never collected from the model. Protected hosts
+    /// still pass through the owner gate on the GUI side.
+    ReconnectPane {
+        window: egui::ViewportId,
+        session: Option<u64>,
+        reply: SessionReply,
+    },
 }
 
 impl SessionRequest {
@@ -158,7 +167,8 @@ impl SessionRequest {
             | SessionRequest::RunCommand { window, .. }
             | SessionRequest::NewTab { window, .. }
             | SessionRequest::ConnectHost { window, .. }
-            | SessionRequest::SplitPane { window, .. } => *window,
+            | SessionRequest::SplitPane { window, .. }
+            | SessionRequest::ReconnectPane { window, .. } => *window,
         }
     }
 }
