@@ -70,9 +70,10 @@ pub struct PortalApp {
     pub terminal_background_image: String,
     /// Mirror of PortalSettings.terminal_background_opacity.
     pub terminal_background_opacity: f32,
-    /// Decoded background-texture cache: `(path key, Some(loaded) | None(failed
-    /// — do not retry))`. Re-decodes only when the path key changes.
-    pub terminal_bg_cache: Option<(String, Option<eframe::egui::TextureHandle>)>,
+    /// Decoded background-animation playback state: `None` = disabled or the
+    /// last load attempt failed (do not retry). Re-decodes only when the path
+    /// key changes; animated files advance frames in place from here.
+    pub terminal_bg_cache: Option<crate::ui::terminal::background::BackgroundPlayback>,
     /// Next periodic retention sweep (hourly; startup already swept).
     pub next_retention_check: std::time::Instant,
     // LLM integration
@@ -309,37 +310,81 @@ impl PortalApp {
         self.sessions_dirty = true;
     }
 
-    /// Prepare the terminal background-image layer for this frame: decode and
-    /// upload the texture only when the configured path changed (opacity edits
-    /// do not reload). A failed decode is cached as `None` so a bad path logs
-    /// once instead of retrying every frame; picking a different file or
-    /// clearing the setting resets the key and recovers.
+    /// Prepare the terminal background-image layer for this frame: decode the
+    /// configured path only when it changed (opacity edits do not reload), and
+    /// advance animations whose next-frame deadline has passed. A failed decode
+    /// is cached as `None` so a bad path logs once instead of retrying every
+    /// frame; picking a different file or clearing the setting resets the key
+    /// and recovers.
     pub fn ensure_background_texture(&mut self, ctx: &eframe::egui::Context) -> TerminalBackground {
         let key = self.terminal_background_image.trim().to_string();
         let needs_load = match &self.terminal_bg_cache {
             None => !key.is_empty(),
-            Some((cached_key, _)) => *cached_key != key,
+            Some(playback) => playback.key != key,
         };
         if needs_load {
-            let texture = if key.is_empty() {
+            let playback = if key.is_empty() {
                 None
             } else {
-                match crate::ui::terminal::background::load_background_image(&key) {
-                    Ok(img) => Some(ctx.load_texture(
-                        "terminal_bg",
-                        img,
-                        eframe::egui::TextureOptions::LINEAR,
-                    )),
+                match crate::ui::terminal::background::load_background_animation(&key) {
+                    Ok(anim) => {
+                        let texture = ctx.load_texture(
+                            "terminal_bg",
+                            anim.frames[0].clone(),
+                            eframe::egui::TextureOptions::LINEAR,
+                        );
+                        let next_frame_at = if anim.frames.len() > 1 {
+                            Some(std::time::Instant::now() + frame_hold_ms(anim.delays_ms[0]))
+                        } else {
+                            None
+                        };
+                        Some(crate::ui::terminal::background::BackgroundPlayback {
+                            key: key.clone(),
+                            texture: Some(texture),
+                            frames: anim.frames,
+                            delays_ms: anim.delays_ms,
+                            index: 0,
+                            next_frame_at,
+                        })
+                    }
                     Err(e) => {
                         log::warn!("terminal background image {key:?} failed to load: {e}");
                         None
                     }
                 }
             };
-            self.terminal_bg_cache = Some((key.clone(), texture));
+            self.terminal_bg_cache = playback;
+        }
+        if let Some(playback) = &mut self.terminal_bg_cache {
+            if let Some(next_at) = playback.next_frame_at {
+                let now = std::time::Instant::now();
+                if now >= next_at {
+                    let upcoming = (playback.index + 1) % playback.frames.len();
+                    if let Some((index, hold)) = next_frame_step(
+                        playback.index,
+                        playback.frames.len(),
+                        playback.delays_ms[upcoming],
+                    ) {
+                        playback.index = index;
+                        if let Some(texture) = &mut playback.texture {
+                            texture.set(
+                                playback.frames[index].clone(),
+                                eframe::egui::TextureOptions::LINEAR,
+                            );
+                        }
+                        playback.next_frame_at = Some(std::time::Instant::now() + hold);
+                        ctx.request_repaint_after(hold);
+                    }
+                } else {
+                    ctx.request_repaint_after(next_at.saturating_duration_since(now));
+                }
+            }
         }
         TerminalBackground {
-            texture: self.terminal_bg_cache.as_ref().and_then(|(_, t)| t.clone()),
+            texture: self
+                .terminal_bg_cache
+                .as_ref()
+                .and_then(|p| p.texture.clone()),
             opacity: self.terminal_background_opacity.clamp(0.0, 1.0),
         }
     }
@@ -519,5 +564,65 @@ impl Drop for PortalApp {
         // cleanup_sessions also runs on last-visible-window close, where the
         // process — and the IPC endpoint — must stay alive.
         crate::ipc::cleanup();
+    }
+}
+
+/// Lower bound for a frame's on-screen hold: many GIFs encode 0 or 10 ms
+/// delays, which would otherwise drive a repaint storm.
+const MIN_FRAME_DELAY_MS: u64 = 16;
+
+/// Hold duration for a frame whose file metadata says `delay_ms`, clamped to
+/// [`MIN_FRAME_DELAY_MS`].
+fn frame_hold_ms(delay_ms: u32) -> std::time::Duration {
+    std::time::Duration::from_millis((delay_ms as u64).max(MIN_FRAME_DELAY_MS))
+}
+
+/// Advance playback past `index` in a `frame_count` sequence: wraps back to 0
+/// after the last frame and holds the upcoming frame for `upcoming_delay_ms`.
+/// Animations loop forever (wallpaper semantics — the file's own loop-count
+/// metadata is ignored). `None` for still images.
+fn next_frame_step(
+    index: usize,
+    frame_count: usize,
+    upcoming_delay_ms: u32,
+) -> Option<(usize, std::time::Duration)> {
+    if frame_count <= 1 {
+        return None;
+    }
+    Some(((index + 1) % frame_count, frame_hold_ms(upcoming_delay_ms)))
+}
+
+#[cfg(test)]
+mod background_playback_tests {
+    use super::*;
+
+    #[test]
+    fn frame_advance_and_wrap() {
+        let hold = |ms: u32| std::time::Duration::from_millis((ms as u64).max(MIN_FRAME_DELAY_MS));
+        // Mid-sequence advance and wrap-around.
+        assert_eq!(
+            next_frame_step(0, 3, 100),
+            Some((1, hold(100))),
+            "advances within the sequence"
+        );
+        assert_eq!(
+            next_frame_step(2, 3, 100),
+            Some((0, hold(100))),
+            "wraps back to the first frame"
+        );
+        assert_eq!(
+            next_frame_step(0, 2, 0),
+            Some((1, hold(0))),
+            "zero delay clamps to the repaint floor"
+        );
+        // Still images never step.
+        assert_eq!(next_frame_step(0, 1, 100), None);
+        assert_eq!(next_frame_step(0, 0, 100), None);
+        // Clamp floor: 5 ms metadata becomes 16 ms of hold.
+        assert_eq!(
+            next_frame_step(4, 5, 5),
+            Some((0, hold(5))),
+            "sub-floor delay is clamped"
+        );
     }
 }
