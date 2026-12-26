@@ -18,7 +18,7 @@ mod mock_russh_server;
 use std::time::Duration;
 
 use mock_russh_server::{MockAuthMode, MockSshServer};
-use portal::config::ResolvedAuth;
+use portal::config::{DeferredProxy, ResolvedAuth};
 use portal::ssh::{SshConnectionState, SshSession};
 
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(20);
@@ -32,14 +32,15 @@ fn spawn_session(rt: &tokio::runtime::Runtime, port: u16) -> SshSession {
         "user".to_string(),
         ResolvedAuth::Password {
             password: "pw".to_string(),
-        },
+        }
+        .into(),
         80,
         24,
         Vec::new(),
         0,
         false,
         None,
-        None,
+        DeferredProxy::Ready(None),
         false,
     )
 }

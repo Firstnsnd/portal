@@ -36,6 +36,7 @@ impl eframe::App for PortalApp {
         if self.fonts_dirty {
             self.apply_fonts(ctx);
         }
+        self.poll_deferred_cjk_font(ctx);
 
         self.maybe_check_for_updates();
 
@@ -209,6 +210,10 @@ impl eframe::App for PortalApp {
         for window_idx in 0..self.windows.len() {
             let window = &mut self.windows[window_idx];
 
+            // Background local-panel listings (boot + refresh button) land here.
+            window.local_browser_left.poll();
+            window.local_browser_right.poll();
+
             // Poll right panel SFTP browser
             let mut pending_content: Option<(String, Vec<u8>)> = None;
             let mut pending_too_large: Option<(String, u64)> = None;
@@ -221,7 +226,7 @@ impl eframe::App for PortalApp {
                 browser.poll();
                 // Auto-refresh local browser after download completes
                 if had_transfer && browser.transfer.is_none() && was_download {
-                    window.local_browser_right.refresh();
+                    window.local_browser_right.refresh_background();
                 }
                 // Park async editor reads; delivered after the borrow ends.
                 pending_content = browser.pending_file_content.take();
@@ -252,7 +257,7 @@ impl eframe::App for PortalApp {
                 browser.poll();
                 // Auto-refresh local browser after download completes
                 if had_transfer && browser.transfer.is_none() && was_download {
-                    window.local_browser_left.refresh();
+                    window.local_browser_left.refresh_background();
                 }
                 // Park async editor reads; delivered after the borrow ends.
                 pending_content = browser.pending_file_content.take();
@@ -287,6 +292,29 @@ impl eframe::App for PortalApp {
 }
 
 impl PortalApp {
+    /// Inject the deferred CJK fallback font once the worker thread finishes
+    /// reading it. Boot installed only the base set ([`ui::fonts::load_fonts_base`])
+    /// to keep the multi-MB CJK file off the first-frame path; this completes
+    /// the set on a later frame instead.
+    fn poll_deferred_cjk_font(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.cjk_font_rx.as_ref() else {
+            return;
+        };
+        let outcome = match rx.try_recv() {
+            Ok(res) => res,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(()),
+        };
+        self.cjk_font_rx = None;
+        if let Ok(data) = outcome {
+            let mut fonts = ui::fonts::load_fonts_base(&self.custom_font_path);
+            ui::fonts::inject_cjk_fallback(&mut fonts, data);
+            ctx.set_fonts(fonts);
+        }
+        // On Err: no readable CJK candidate on this machine — stop polling and
+        // let egui's bundled fonts handle it (CJK text stays tofu, as before).
+    }
+
     /// Apply pending "open here" requests — gathered from the CLI at startup,
     /// or forwarded from a second instance over the IPC channel. A tab request
     /// lands in the most recently used visible window; a window request opens

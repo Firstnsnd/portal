@@ -7,7 +7,7 @@ use std::sync::{
 
 use tokio::sync::mpsc;
 
-use crate::config::{ResolvedAuth, ResolvedProxy};
+use crate::config::{DeferredAuth, DeferredProxy, ResolvedAuth, ResolvedProxy};
 use crate::terminal::metrics::MetricsSnapshot;
 use crate::terminal::{CellAttrs, TerminalGrid};
 
@@ -16,10 +16,12 @@ pub struct JumpHostInfo {
     pub host: String,
     pub port: u16,
     pub username: String,
-    pub auth: ResolvedAuth,
+    /// Classified, not resolved: the jump's secrets load inside the connect
+    /// task ([`connect_via_jump`]), never on the UI thread.
+    pub auth: DeferredAuth,
     /// Proxy for reaching the jump host itself (target leg rides the
     /// jump's direct-tcpip tunnel, so it needs no proxy of its own).
-    pub proxy: Option<ResolvedProxy>,
+    pub proxy: DeferredProxy,
 }
 use super::auth::connect_and_authenticate;
 use super::port_forward::{
@@ -228,6 +230,10 @@ pub async fn connect_via_jump(
     host_key_policy: super::auth::HostKeyPolicy,
     remote_forwards: Arc<Mutex<Vec<PortForwardConfig>>>,
 ) -> Result<russh::client::Handle<SshClient>, String> {
+    // Runs inside the connect task — the right place for the blocking
+    // keychain/key-file reads the deferred jump auth and proxy stand for.
+    let jump_auth = crate::config::resolve_deferred_auth(&jump.auth);
+    let jump_proxy = crate::config::resolve_deferred_proxy(&jump.proxy);
     let mut jump_handle = super::auth::open_ssh_connection(
         &jump.host,
         jump.port,
@@ -235,12 +241,12 @@ pub async fn connect_via_jump(
         Some((std::time::Duration::from_secs(15), 30)),
         // The jump leg never carries remote forwards of the target session.
         Arc::new(Mutex::new(Vec::new())),
-        jump.proxy.as_ref(),
+        jump_proxy.as_ref(),
     )
     .await
     .map_err(|e| format!("Jump host connection failed: {}", e))?;
 
-    super::auth::authenticate(&mut jump_handle, &jump.username, &jump.auth, bridge)
+    super::auth::authenticate(&mut jump_handle, &jump.username, &jump_auth, bridge)
         .await
         .map_err(|e| format!("Jump host connection failed: {}", e))?;
 
@@ -465,14 +471,14 @@ impl SshSession {
         host: String,
         port: u16,
         username: String,
-        auth: ResolvedAuth,
+        auth: DeferredAuth,
         cols: u16,
         rows: u16,
         startup_commands: Vec<String>,
         keepalive_interval: u32,
         agent_forwarding: bool,
         jump_host: Option<JumpHostInfo>,
-        proxy: Option<ResolvedProxy>,
+        proxy: DeferredProxy,
         record: bool,
     ) -> Self {
         Self::with_scrollback_limit(
@@ -500,7 +506,7 @@ impl SshSession {
         host: String,
         port: u16,
         username: String,
-        auth: ResolvedAuth,
+        auth: DeferredAuth,
         cols: u16,
         rows: u16,
         startup_commands: Vec<String>,
@@ -509,7 +515,7 @@ impl SshSession {
         agent_forwarding: bool,
         port_forward_configs: Vec<PortForwardConfig>,
         jump_host: Option<JumpHostInfo>,
-        proxy: Option<ResolvedProxy>,
+        proxy: DeferredProxy,
         record: bool,
     ) -> Self {
         let grid = Arc::new(Mutex::new(TerminalGrid::with_scrollback_limit(
@@ -700,7 +706,7 @@ impl SshSession {
         host: String,
         port: u16,
         username: String,
-        auth: ResolvedAuth,
+        auth: DeferredAuth,
         cols: u16,
         rows: u16,
         grid: Arc<Mutex<TerminalGrid>>,
@@ -730,7 +736,7 @@ impl SshSession {
         >,
         agent_sftp_failed: Arc<AtomicBool>,
         jump_host: Option<JumpHostInfo>,
-        proxy: Option<ResolvedProxy>,
+        proxy: DeferredProxy,
     ) {
         let set_state = |s: SshConnectionState| {
             // `alive=false` (cancel_connect / Drop) is the authoritative
@@ -748,8 +754,13 @@ impl SshSession {
             crate::repaint::notify_repaint();
         };
 
-        // 1. Connect + Authenticate using shared helper
+        // 1. Resolve the auth/proxy secrets (keychain spawns, key-file reads)
+        //    here in the connect task — never on the UI thread — then
+        //    connect + authenticate using the shared helper. The session sits
+        //    in Authenticating (its pending state) until this completes.
         set_state(SshConnectionState::Authenticating);
+        let auth = crate::config::resolve_deferred_auth(&auth);
+        let proxy = crate::config::resolve_deferred_proxy(&proxy);
 
         // Pre-populate remote forward configs so the Handler callback can route connections
         let remote_fwd_configs: Vec<PortForwardConfig> = port_forward_configs
@@ -807,36 +818,43 @@ impl SshSession {
             }
         };
 
-        // 3. Detect remote shell via a short-lived exec channel. `$SHELL`
-        //    carries the login shell path; when it's unset/empty (minimal
-        //    environments), fall back to `$0` — the shell running the probe —
-        //    so a usable name still lands instead of the "sh" guess.
+        // 3. Detect remote shell via a short-lived exec channel — one exec,
+        //    not two. `$SHELL` carries the login shell path; when it's
+        //    unset/empty (minimal environments), fall back to `$0` — the
+        //    shell running the probe — so a usable name still lands instead
+        //    of the "sh" guess. printf emits one line per value, so the two
+        //    slots split on the first newline.
         let mut shell_var = String::new();
         let mut argv0 = String::new();
-        for (probe, slot) in [("echo $SHELL", &mut shell_var), ("echo $0", &mut argv0)] {
-            if let Ok(mut exec_ch) = handle.channel_open_session().await {
-                if exec_ch.exec(false, probe).await.is_ok() {
-                    // A restricted server may never send EOF; bound the wait
-                    // so the shell probe can't stall the connection.
-                    let probe_result = tokio::time::timeout(EXEC_TIMEOUT, async {
-                        let mut output = Vec::new();
-                        loop {
-                            match exec_ch.wait().await {
-                                Some(russh::ChannelMsg::Data { data }) => {
-                                    output.extend_from_slice(&data)
-                                }
-                                Some(russh::ChannelMsg::Eof)
-                                | Some(russh::ChannelMsg::Close)
-                                | None => break,
-                                _ => {}
+        if let Ok(mut exec_ch) = handle.channel_open_session().await {
+            if exec_ch
+                .exec(false, "printf '%s\\n' \"$SHELL\" \"$0\"")
+                .await
+                .is_ok()
+            {
+                // A restricted server may never send EOF; bound the wait
+                // so the shell probe can't stall the connection.
+                let probe_result = tokio::time::timeout(EXEC_TIMEOUT, async {
+                    let mut output = Vec::new();
+                    loop {
+                        match exec_ch.wait().await {
+                            Some(russh::ChannelMsg::Data { data }) => {
+                                output.extend_from_slice(&data)
                             }
+                            Some(russh::ChannelMsg::Eof)
+                            | Some(russh::ChannelMsg::Close)
+                            | None => break,
+                            _ => {}
                         }
-                        output
-                    })
-                    .await;
-                    if let Ok(output) = probe_result {
-                        *slot = String::from_utf8_lossy(&output).into_owned();
                     }
+                    output
+                })
+                .await;
+                if let Ok(output) = probe_result {
+                    let text = String::from_utf8_lossy(&output).into_owned();
+                    let mut lines = text.lines();
+                    shell_var = lines.next().unwrap_or_default().to_string();
+                    argv0 = lines.next().unwrap_or_default().to_string();
                 }
             }
         }
@@ -959,22 +977,33 @@ impl SshSession {
         // Probe remote OS and architecture (best-effort; failure only means the
         // AI system prompt degrades to "unknown", never that connection fails).
         // Done after Arc wrapping so we can reuse `exec_command(&handle, ..)`.
-        if let Ok(os) = exec_command(&handle, "uname -s").await {
-            let os = os.trim().to_string();
-            if !os.is_empty() {
-                if let Ok(mut h) = os_hint.lock() {
-                    *h = Some(os);
+        // Spawned, not awaited: three serial probes would serialize their full
+        // round-trips before the sftp/agent channels open below; concurrent
+        // channels make the slowest probe the only latency that matters.
+        let probe_handle = Arc::clone(&handle);
+        let probe_os_hint = Arc::clone(&os_hint);
+        tokio::spawn(async move {
+            if let Ok(os) = exec_command(&probe_handle, "uname -s").await {
+                let os = os.trim().to_string();
+                if !os.is_empty() {
+                    if let Ok(mut h) = probe_os_hint.lock() {
+                        *h = Some(os);
+                    }
                 }
             }
-        }
-        if let Ok(arch) = exec_command(&handle, "uname -m").await {
-            let arch = arch.trim().to_string();
-            if !arch.is_empty() {
-                if let Ok(mut h) = arch_hint.lock() {
-                    *h = Some(arch);
+        });
+        let probe_handle = Arc::clone(&handle);
+        let probe_arch_hint = Arc::clone(&arch_hint);
+        tokio::spawn(async move {
+            if let Ok(arch) = exec_command(&probe_handle, "uname -m").await {
+                let arch = arch.trim().to_string();
+                if !arch.is_empty() {
+                    if let Ok(mut h) = probe_arch_hint.lock() {
+                        *h = Some(arch);
+                    }
                 }
             }
-        }
+        });
 
         // ZMODEM support: both sz and rz must be on the remote PATH.
         // `command -v` is POSIX; `echo yes` marks success because
@@ -983,21 +1012,25 @@ impl SshSession {
         // run sz, so a probe error must never claim Missing. Probed only
         // where a local engine exists to use the answer (see zmodem facade).
         if crate::terminal::zmodem::platform_supports_zmodem() {
-            if let Ok(out) = exec_command(
-                &handle,
-                "command -v sz >/dev/null 2>&1 && command -v rz >/dev/null 2>&1 && echo yes",
-            )
-            .await
-            {
-                let support = if out.trim() == "yes" {
-                    crate::terminal::zmodem::ZmodemSupport::Available
-                } else {
-                    crate::terminal::zmodem::ZmodemSupport::Missing
-                };
-                zmodem_support.store(support.to_u8(), Ordering::Relaxed);
-                // The context menu greys out once this lands — wake the UI.
-                crate::repaint::notify_repaint();
-            }
+            let probe_handle = Arc::clone(&handle);
+            let probe_zmodem = Arc::clone(&zmodem_support);
+            tokio::spawn(async move {
+                if let Ok(out) = exec_command(
+                    &probe_handle,
+                    "command -v sz >/dev/null 2>&1 && command -v rz >/dev/null 2>&1 && echo yes",
+                )
+                .await
+                {
+                    let support = if out.trim() == "yes" {
+                        crate::terminal::zmodem::ZmodemSupport::Available
+                    } else {
+                        crate::terminal::zmodem::ZmodemSupport::Missing
+                    };
+                    probe_zmodem.store(support.to_u8(), Ordering::Relaxed);
+                    // The context menu greys out once this lands — wake the UI.
+                    crate::repaint::notify_repaint();
+                }
+            });
         }
 
         // SFTP subsystem support: open a throwaway session channel and

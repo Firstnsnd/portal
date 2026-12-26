@@ -309,8 +309,7 @@ pub fn render_embedded_editor(
                     .layout(egui::Layout::top_down(egui::Align::Center)),
                 |ui| {
                     ui.add_space(60.0);
-                    let _ =
-                        icons::show(ui, Icon::TriangleAlert, IconStyle::INLINE, cx.theme.red);
+                    let _ = icons::show(ui, Icon::TriangleAlert, IconStyle::INLINE, cx.theme.red);
                     ui.add_space(8.0);
                     ui.label(
                         egui::RichText::new(&editor.error)

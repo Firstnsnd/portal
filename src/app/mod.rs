@@ -44,6 +44,10 @@ pub struct PortalApp {
     pub scrollback_limit_mb: u64,
     pub ssh_keepalive_interval: u32,
     pub fonts_dirty: bool,
+    /// Deferred CJK fallback loader (boot): lands the multi-MB CJK font
+    /// off the startup path. Cleared once delivered or after apply_fonts
+    /// rebuilds the full set synchronously.
+    pub cjk_font_rx: Option<std::sync::mpsc::Receiver<Result<egui::FontData, ()>>>,
     pub visuals_dirty: bool,
     pub connection_history: Vec<ConnectionRecord>,
     pub shortcut_resolver: ShortcutResolver,
@@ -74,6 +78,12 @@ pub struct PortalApp {
     /// last load attempt failed (do not retry). Re-decodes only when the path
     /// key changes; animated files advance frames in place from here.
     pub terminal_bg_cache: Option<crate::ui::terminal::background::BackgroundPlayback>,
+    /// In-flight background decode on the worker thread, consumed by
+    /// [`PortalApp::ensure_background_texture`] when ready.
+    terminal_bg_pending: Option<TerminalBgLoad>,
+    /// Path key whose decode last failed — suppresses per-frame retry for a
+    /// bad image path (the old code retried a failing decode every frame).
+    terminal_bg_failed_key: Option<String>,
     /// Next periodic retention sweep (hourly; startup already swept).
     pub next_retention_check: std::time::Instant,
     // LLM integration
@@ -200,9 +210,12 @@ impl PortalApp {
         let theme_preset = ThemePreset::TokyoNight;
         let theme = theme_preset.colors();
 
-        // Load fonts using shared utility
-        let fonts = fonts::load_fonts(&custom_font_path);
+        // Load fonts using shared utility. Boot installs the base set only —
+        // the CJK fallback file can be tens of MB, so it loads on a worker
+        // thread and is injected on a later frame (brief CJK tofu at boot).
+        let fonts = fonts::load_fonts_base(&custom_font_path);
         cc.egui_ctx.set_fonts(fonts);
+        let cjk_font_rx = fonts::spawn_deferred_cjk_loader();
 
         // Install the process-wide repaint notifier so reader threads (PTY/SSH)
         // can wake the UI when terminal output arrives — the app no longer
@@ -287,6 +300,7 @@ impl PortalApp {
             scrollback_limit_mb,
             ssh_keepalive_interval,
             fonts_dirty: false,
+            cjk_font_rx: Some(cjk_font_rx),
             visuals_dirty: true,
             connection_history,
             shortcut_resolver,
@@ -307,6 +321,8 @@ impl PortalApp {
             terminal_background_image,
             terminal_background_opacity,
             terminal_bg_cache: None,
+            terminal_bg_pending: None,
+            terminal_bg_failed_key: None,
             // First periodic sweep one hour after launch (startup already swept).
             next_retention_check: std::time::Instant::now() + std::time::Duration::from_secs(3600),
             llm_config,
@@ -329,49 +345,74 @@ impl PortalApp {
 
     /// Prepare the terminal background-image layer for this frame: decode the
     /// configured path only when it changed (opacity edits do not reload), and
-    /// advance animations whose next-frame deadline has passed. A failed decode
-    /// is cached as `None` so a bad path logs once instead of retrying every
+    /// advance animations whose next-frame deadline has passed.
+    ///
+    /// Decoding runs on a worker thread — a 4096² GIF stalled the frame for
+    /// its whole decode — and the result is picked up here when ready; the
+    /// previous image (if any) keeps showing until then. A failed decode is
+    /// remembered per key so a bad path logs once instead of retrying every
     /// frame; picking a different file or clearing the setting resets the key
     /// and recovers.
     pub fn ensure_background_texture(&mut self, ctx: &eframe::egui::Context) -> TerminalBackground {
         let key = self.terminal_background_image.trim().to_string();
-        let needs_load = match &self.terminal_bg_cache {
-            None => !key.is_empty(),
-            Some(playback) => playback.key != key,
-        };
-        if needs_load {
-            let playback = if key.is_empty() {
-                None
-            } else {
-                match crate::ui::terminal::background::load_background_animation(&key) {
-                    Ok(anim) => {
-                        let texture = ctx.load_texture(
-                            "terminal_bg",
-                            anim.frames[0].clone(),
-                            eframe::egui::TextureOptions::LINEAR,
-                        );
-                        let next_frame_at = if anim.frames.len() > 1 {
-                            Some(std::time::Instant::now() + frame_hold_ms(anim.delays_ms[0]))
-                        } else {
-                            None
-                        };
-                        Some(crate::ui::terminal::background::BackgroundPlayback {
-                            key: key.clone(),
-                            texture: Some(texture),
-                            frames: anim.frames,
-                            delays_ms: anim.delays_ms,
-                            index: 0,
-                            next_frame_at,
-                        })
-                    }
-                    Err(e) => {
-                        log::warn!("terminal background image {key:?} failed to load: {e}");
-                        None
-                    }
+
+        // Pick up a finished decode — only if it is still for the current key
+        // (a rapid settings change supersedes its own in-flight load).
+        if let Some(load) = &self.terminal_bg_pending {
+            if let Ok(result) = load.rx.try_recv() {
+                let load_key = load.key.clone();
+                self.terminal_bg_pending = None;
+                if load_key == key {
+                    self.terminal_bg_cache = background_playback_from(
+                        &load_key,
+                        ctx,
+                        result,
+                        &mut self.terminal_bg_failed_key,
+                    );
                 }
-            };
-            self.terminal_bg_cache = playback;
+            }
         }
+
+        let needs_load = !key.is_empty()
+            && self
+                .terminal_bg_cache
+                .as_ref()
+                .map_or(true, |p| p.key != key)
+            && self.terminal_bg_failed_key.as_deref() != Some(key.as_str())
+            && self
+                .terminal_bg_pending
+                .as_ref()
+                .map_or(true, |l| l.key != key);
+        if needs_load {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let key_for_thread = key.clone();
+            match std::thread::Builder::new()
+                .name("terminal-bg-decode".into())
+                .spawn(move || {
+                    let result =
+                        crate::ui::terminal::background::load_background_animation(&key_for_thread);
+                    let _ = tx.send(result);
+                }) {
+                Ok(_handle) => {
+                    self.terminal_bg_pending = Some(TerminalBgLoad {
+                        key: key.clone(),
+                        rx,
+                    });
+                }
+                // No thread available: fall back to decoding inline (worst
+                // case this frame stalls, which is the pre-thread behavior).
+                Err(_) => {
+                    let result = crate::ui::terminal::background::load_background_animation(&key);
+                    self.terminal_bg_cache = background_playback_from(
+                        &key,
+                        ctx,
+                        result,
+                        &mut self.terminal_bg_failed_key,
+                    );
+                }
+            }
+        }
+
         if let Some(playback) = &mut self.terminal_bg_cache {
             if let Some(next_at) = playback.next_frame_at {
                 let now = std::time::Instant::now();
@@ -384,8 +425,13 @@ impl PortalApp {
                     ) {
                         playback.index = index;
                         if let Some(texture) = &mut playback.texture {
+                            // Zero-copy upload: the frame's Arc travels as-is
+                            // (ImageData::Color), so a switch never clones the
+                            // pixels — at 1080p/60 that was ~500 MB/s of memcpy.
                             texture.set(
-                                playback.frames[index].clone(),
+                                eframe::egui::ImageData::Color(std::sync::Arc::clone(
+                                    &playback.frames[index],
+                                )),
                                 eframe::egui::TextureOptions::LINEAR,
                             );
                         }
@@ -633,6 +679,54 @@ fn next_frame_step(
         return None;
     }
     Some(((index + 1) % frame_count, frame_hold_ms(upcoming_delay_ms)))
+}
+
+/// In-flight background decode on the worker thread (see
+/// [`PortalApp::ensure_background_texture`]).
+struct TerminalBgLoad {
+    key: String,
+    rx: std::sync::mpsc::Receiver<
+        Result<crate::ui::terminal::background::BackgroundAnimation, String>,
+    >,
+}
+
+/// Turn a finished decode into playback state, or remember the failure per
+/// key. The frame-0 texture wraps the decoded image's existing `Arc` — no
+/// pixel copy.
+fn background_playback_from(
+    key: &str,
+    ctx: &eframe::egui::Context,
+    result: Result<crate::ui::terminal::background::BackgroundAnimation, String>,
+    failed_key: &mut Option<String>,
+) -> Option<crate::ui::terminal::background::BackgroundPlayback> {
+    match result {
+        Ok(anim) => {
+            *failed_key = None;
+            let texture = ctx.load_texture(
+                "terminal_bg",
+                eframe::egui::ImageData::Color(std::sync::Arc::clone(&anim.frames[0])),
+                eframe::egui::TextureOptions::LINEAR,
+            );
+            let next_frame_at = if anim.frames.len() > 1 {
+                Some(std::time::Instant::now() + frame_hold_ms(anim.delays_ms[0]))
+            } else {
+                None
+            };
+            Some(crate::ui::terminal::background::BackgroundPlayback {
+                key: key.to_string(),
+                texture: Some(texture),
+                frames: anim.frames,
+                delays_ms: anim.delays_ms,
+                index: 0,
+                next_frame_at,
+            })
+        }
+        Err(e) => {
+            log::warn!("terminal background image {key:?} failed to load: {e}");
+            *failed_key = Some(key.to_string());
+            None
+        }
+    }
 }
 
 #[cfg(test)]

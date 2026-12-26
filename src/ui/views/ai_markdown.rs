@@ -109,9 +109,7 @@ impl SelectionCapture {
     /// per registered span — O(n²) per frame on large transcripts and diffs
     /// (a 4 000-line diff viewer spent seconds per frame there).
     fn with_mut<R>(ctx: &egui::Context, f: impl FnOnce(&mut Self) -> R) -> R {
-        ctx.data_mut(|d| {
-            f(d.get_temp_mut_or_insert_with(capture_id(), Default::default))
-        })
+        ctx.data_mut(|d| f(d.get_temp_mut_or_insert_with(capture_id(), Default::default)))
     }
 
     /// Clear the per-frame registries. Called once per drawer render, before
@@ -261,8 +259,8 @@ impl SelectionCapture {
     pub fn end_frame(ctx: &egui::Context) {
         // Pointer/key reads stay outside the data-lock closure: a nested
         // `ctx.memory` under `data_mut` would self-deadlock on the write lock.
-        let (pressed, press_origin, primary_down, interact_pos, escape, secondary_down) =
-            ctx.input(|i| {
+        let (pressed, press_origin, primary_down, interact_pos, escape, secondary_down) = ctx
+            .input(|i| {
                 (
                     i.pointer.button_pressed(egui::PointerButton::Primary),
                     i.pointer.press_origin(),
@@ -510,9 +508,9 @@ struct Span {
 /// in the source, so "foo\n```sh\nls\n```\nbar" yields `Text(foo), Code(ls),
 /// Text(bar)`, not `Text(foo), Text(bar), Code(ls)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum MarkdownBlock {
-    Text(String),
-    Code(String),
+pub(crate) enum MarkdownBlock {
+    Text(Arc<str>),
+    Code(Arc<str>),
 }
 
 /// Split Markdown source into an ordered list of [`MarkdownBlock`]s, separating
@@ -529,7 +527,7 @@ fn split_blocks(text: &str) -> Vec<MarkdownBlock> {
     let flush_prose = |blocks: &mut Vec<MarkdownBlock>, prose: &mut String| {
         let trimmed = prose.trim_end();
         if !trimmed.is_empty() {
-            blocks.push(MarkdownBlock::Text(trimmed.to_string()));
+            blocks.push(MarkdownBlock::Text(Arc::from(trimmed)));
         }
         prose.clear();
     };
@@ -541,7 +539,7 @@ fn split_blocks(text: &str) -> Vec<MarkdownBlock> {
                 in_fence = false;
                 let trimmed = code.trim_end();
                 if !trimmed.is_empty() {
-                    blocks.push(MarkdownBlock::Code(trimmed.to_string()));
+                    blocks.push(MarkdownBlock::Code(Arc::from(trimmed)));
                 }
                 code.clear();
             } else {
@@ -572,6 +570,39 @@ fn is_fence_line(line: &str) -> bool {
     line.trim_start().starts_with("```")
 }
 
+/// Cheap multiply-xor hash of `text`, used as the cache key for per-message
+/// AI-drawer artifacts (block split, bubble widths, sent galleys). Assistant
+/// replies are stable across frames while streaming is idle, so the hash alone
+/// identifies content; a font change is handled separately by callers that
+/// care (egui invalidates its own galley cache, and width caches carry a font
+/// epoch).
+pub(crate) fn content_hash(text: &str) -> u64 {
+    let mut hash: u64 = 0x9E37_79B9_7F4A_7C15;
+    for b in text.as_bytes() {
+        hash = (hash.rotate_left(5) ^ u64::from(*b)).wrapping_mul(0x517C_C1B7_2722_0A17);
+    }
+    hash ^ (text.len() as u64)
+}
+
+/// [`split_blocks`] with a per-message cache: an assistant reply is re-rendered
+/// every frame the drawer is open, but its text only changes while streaming.
+/// Splitting (scan + trim + allocate one `Arc<str>` per block) is redone only
+/// when the content hash changes; every other frame clones one `Arc` handle.
+///
+/// Stored in egui temp data, so entries live as long as the context and are
+/// pruned by egui's own temp-data GC.
+pub(crate) fn cached_blocks(ctx: &egui::Context, text: &str) -> Arc<Vec<MarkdownBlock>> {
+    let id = egui::Id::new(("ai_markdown_blocks", content_hash(text)));
+    ctx.data_mut(|d| {
+        if let Some(cached) = d.get_temp::<Arc<Vec<MarkdownBlock>>>(id) {
+            return cached;
+        }
+        let blocks = Arc::new(split_blocks(text));
+        d.insert_temp(id, Arc::clone(&blocks));
+        blocks
+    })
+}
+
 /// Render one message body as styled Markdown.
 ///
 /// `max_width` is the inner width available to the bubble content; text wraps
@@ -595,7 +626,7 @@ pub fn render_markdown(
     mut code_block: impl FnMut(&mut egui::Ui, &str),
     mut context_menu: impl FnMut(&mut egui::Ui),
 ) {
-    for block in split_blocks(text) {
+    for block in cached_blocks(ui.ctx(), text).iter() {
         match block {
             MarkdownBlock::Text(s) => {
                 // Line-level Markdown only ever saw the FIRST line of a
@@ -683,7 +714,7 @@ pub fn render_markdown(
             }
             MarkdownBlock::Code(c) => {
                 ui.add_space(4.0);
-                code_block(ui, &c);
+                code_block(ui, c);
                 ui.add_space(4.0);
             }
         }

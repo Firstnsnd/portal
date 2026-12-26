@@ -369,20 +369,19 @@ fn render_tabs_inner(
         if tab_drag.source_index != Some(active_tab) {
             if let Some(&tab_rect) = tab_rects.get(active_tab) {
                 const TAB_ROUNDING: f32 = 8.0; // matches the tab Frame's rounding
-                // The content line: shell margin below the tab frame. In the
-                // settled layout the tab fills the bar's content height, so
-                // this coincides with the panel's bottom edge — but it is
-                // derived from the tab itself, so it is exact even on the
-                // first frames (egui panels size from the previous frame).
+                                               // The content line: shell margin below the tab frame. In the
+                                               // settled layout the tab fills the bar's content height, so
+                                               // this coincides with the panel's bottom edge — but it is
+                                               // derived from the tab itself, so it is exact even on the
+                                               // first frames (egui panels size from the previous frame).
                 let band_h = shell_margin_bottom.max(0.0);
                 if band_h > 0.0 {
                     let content_line = tab_rect.bottom() + band_h;
                     // A neighbouring tab's gap caps each shoulder radius so
                     // the curve never paints over a neighbour's content.
                     let gap_side = |side: i32| -> f32 {
-                        let neighbour = tab_rects
-                            .get((active_tab as i32 + side) as usize)
-                            .map(|r| {
+                        let neighbour =
+                            tab_rects.get((active_tab as i32 + side) as usize).map(|r| {
                                 if side < 0 {
                                     tab_rect.left() - r.right()
                                 } else {
@@ -424,10 +423,7 @@ fn render_tabs_inner(
                     // half-scrolled-out active tab's bridge is clipped
                     // like the tab body itself.
                     let bridge_clip = egui::Rect::from_min_max(
-                        egui::pos2(
-                            full_tab_bar_rect.left(),
-                            tab_rect.bottom() - TAB_ROUNDING,
-                        ),
+                        egui::pos2(full_tab_bar_rect.left(), tab_rect.bottom() - TAB_ROUNDING),
                         egui::pos2(full_tab_bar_rect.right(), content_line),
                     );
                     ctx.layer_painter(egui::LayerId::new(
@@ -911,9 +907,7 @@ mod tests {
             .filter_map(|clipped| match &clipped.shape {
                 egui::Shape::Mesh(m)
                     if (clipped.clip_rect.bottom() - shell_bottom).abs() < 0.5
-                        && (clipped.clip_rect.top()
-                            - (active_rect.bottom() - ROUNDING))
-                            .abs()
+                        && (clipped.clip_rect.top() - (active_rect.bottom() - ROUNDING)).abs()
                             < 0.5 =>
                 {
                     Some(m)
@@ -952,7 +946,10 @@ mod tests {
         // line by the feather band — the arc meets the content line
         // horizontally there (radius vertical at the side edge, horizontal
         // at the content line ⇒ C1 at both junctions).
-        for tip_x in [active_rect.left() - ROUNDING, active_rect.right() + ROUNDING] {
+        for tip_x in [
+            active_rect.left() - ROUNDING,
+            active_rect.right() + ROUNDING,
+        ] {
             assert!(
                 mesh.vertices
                     .iter()
@@ -1103,16 +1100,15 @@ mod tests {
             .shapes
             .iter()
             .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Mesh(m)
-                    if (clipped.clip_rect.bottom() - shell_bottom).abs() < 0.5 =>
-                {
+                egui::Shape::Mesh(m) if (clipped.clip_rect.bottom() - shell_bottom).abs() < 0.5 => {
                     Some(m)
                 }
                 _ => None,
             })
             .collect();
         assert_eq!(bridges.len(), 1, "one single-path bridge mesh");
-        let mut bbox = egui::Rect::from_min_max(bridges[0].vertices[0].pos, bridges[0].vertices[0].pos);
+        let mut bbox =
+            egui::Rect::from_min_max(bridges[0].vertices[0].pos, bridges[0].vertices[0].pos);
         for v in bridges[0].vertices.iter().skip(1) {
             bbox.extend_with(v.pos);
         }
@@ -1184,8 +1180,11 @@ mod tests {
                         });
                     // The terminal content strip below the bar.
                     let content = ctx.available_rect();
-                    ctx.layer_painter(egui::LayerId::background())
-                        .rect_filled(content, 0.0, theme.bg_primary);
+                    ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                        content,
+                        0.0,
+                        theme.bg_primary,
+                    );
                 });
                 for (id, delta) in &o.textures_delta.set {
                     let (w, h, px) = match &delta.image {
@@ -1195,7 +1194,9 @@ mod tests {
                             f.size[1],
                             f.pixels
                                 .iter()
-                                .map(|&a| egui::Color32::from_white_alpha((a * 255.0).round() as u8))
+                                .map(
+                                    |&a| egui::Color32::from_white_alpha((a * 255.0).round() as u8),
+                                )
                                 .collect(),
                         ),
                     };
@@ -1306,7 +1307,8 @@ mod tests {
                 let c = buf[y as usize * W + x as usize];
                 image::Rgba([c.r(), c.g(), c.b(), 255])
             });
-            img.save(format!("/tmp/tab_bar_{name}.png")).expect("save png");
+            img.save(format!("/tmp/tab_bar_{name}.png"))
+                .expect("save png");
         }
     }
 }

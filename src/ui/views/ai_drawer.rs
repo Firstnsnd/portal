@@ -13,7 +13,7 @@ use crate::agent::types::{
     AgentRunHandle, ApprovalDecision, PendingApproval, RunStatus, Scope, ToolCard, ToolStatus,
     TranscriptEntry,
 };
-use crate::llm::types::{ChatMessage, ChatRole, ExecutionEnvironment};
+use crate::llm::types::ExecutionEnvironment;
 use crate::ui::icons::{self, Icon, IconStyle};
 use crate::ui::pane::AppWindow;
 use crate::ui::pane_view::WindowContext;
@@ -278,25 +278,34 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
     // borrows the window mutably (same reason as composer_id).
     let mode_switch_id = egui::Id::new("ai_mode_switch").with(window.viewport_id);
     // Agent filesystem context must also be gathered before the mutable tab
-    // borrow (it reads the window's SFTP panels).
+    // borrow (it reads the window's SFTP panels) — and only for an OPEN
+    // drawer: the gather walks local/remote panel state every frame, so a
+    // closed drawer must return before it.
+    let handle = {
+        let Some(tab) = window.tabs.get(active) else {
+            return;
+        };
+        tab.ai_chat.clone()
+    };
+    let open = handle.lock().map(|s| s.open).unwrap_or(false);
+    if !open {
+        return;
+    }
     let panel_ctx = agent_panel_context(window);
     let Some(tab) = window.tabs.get_mut(active) else {
         return;
     };
-    let handle = tab.ai_chat.clone();
 
     // Move a confirmed-run command out to `pending_ai_command` (consumed next
-    // frame by the terminal runner, mirroring `pending_snippet`), and bail out
-    // early when the drawer is closed.
+    // frame by the terminal runner, mirroring `pending_snippet`). Only reached
+    // with the drawer open: a Run confirmed on the same frame the drawer
+    // closes stays queued and executes when the drawer is next drawn — the
+    // user did confirm it.
     {
         let mut st = handle.lock().unwrap();
         if let Some(cmd) = st.pending_run.take() {
             tab.pending_ai_command = Some(cmd);
         }
-    }
-    let open = handle.lock().map(|s| s.open).unwrap_or(false);
-    if !open {
-        return;
     }
 
     let mut do_send: Option<String> = None;
@@ -555,8 +564,9 @@ fn render_exec_env_row(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let _ = icons::show(ui, icon, IconStyle::INLINE, icon_color);
-                let text =
-                    egui::RichText::new(label).size(crate::ui::tokens::FONT_SM).color(text_color);
+                let text = egui::RichText::new(label)
+                    .size(crate::ui::tokens::FONT_SM)
+                    .color(text_color);
                 // Disconnected: the session's own reason as hover detail
                 // (technical, untranslated).
                 if let (ExecEnvStatus::Down, Some(reason)) =
@@ -745,8 +755,7 @@ fn mode_switch(
 
             let (content, _) =
                 ui.allocate_exact_size(egui::vec2(chat_w + agent_w, seg_h), egui::Sense::hover());
-            let chat_r =
-                egui::Rect::from_min_size(content.min, egui::vec2(chat_w, seg_h));
+            let chat_r = egui::Rect::from_min_size(content.min, egui::vec2(chat_w, seg_h));
             let agent_r = egui::Rect::from_min_max(
                 egui::pos2(chat_r.max.x, content.min.y),
                 egui::pos2(content.max.x, content.max.y),
@@ -780,9 +789,9 @@ fn mode_switch(
                     target += 4.0;
                 }
             }
-            let thumb_cx =
-                ui.ctx()
-                    .animate_value_with_time(id_salt.with("thumb"), target, 0.16);
+            let thumb_cx = ui
+                .ctx()
+                .animate_value_with_time(id_salt.with("thumb"), target, 0.16);
 
             // Droplet stretch: `bell` is 0 at rest and peaks mid-slide.
             let span = agent_cx - chat_cx;
@@ -1008,14 +1017,14 @@ fn draw_error(
 /// `composer_id`).
 fn draw_bubble(
     ui: &mut egui::Ui,
-    msg: &ChatMessage,
+    content: &str,
+    is_user: bool,
     theme: &crate::ui::theme::ThemeColors,
     lang: crate::ui::Language,
     composer_id: egui::Id,
     run_wanted: &mut Option<String>,
     composer_wanted: &mut Option<String>,
 ) {
-    let is_user = msg.role == ChatRole::User;
     let bg = if is_user {
         theme.accent_alpha(32)
     } else {
@@ -1026,7 +1035,7 @@ fn draw_bubble(
 
     // Measure the content's natural (unwrapped) width so a short message
     // shrink-wraps its bubble instead of filling the row.
-    let content_w = measure_bubble_content(ui, msg, role_icon);
+    let content_w = measure_bubble_content(ui, content, role_icon);
 
     // The bubble frame adds 14px padding on each side. Content wraps at the
     // bubble's *inner* width, not the measured unwrapped width: for a long
@@ -1072,10 +1081,20 @@ fn draw_bubble(
                                 let _ = icons::show(ui, icon, IconStyle::INLINE, theme.accent);
                                 ui.add_space(2.0);
                             }
-                            if msg.role == ChatRole::Assistant {
+                            if is_user {
+                                draw_sent_message(
+                                    ui,
+                                    content,
+                                    theme,
+                                    wrap_w,
+                                    lang,
+                                    composer_id,
+                                    composer_wanted,
+                                );
+                            } else {
                                 render_markdown(
                                     ui,
-                                    &msg.content,
+                                    content,
                                     theme,
                                     tk::FONT_BASE,
                                     wrap_w,
@@ -1086,21 +1105,11 @@ fn draw_bubble(
                                         message_menu(
                                             ui,
                                             lang,
-                                            &msg.content,
+                                            content,
                                             composer_id,
                                             composer_wanted,
                                         )
                                     },
-                                );
-                            } else {
-                                draw_sent_message(
-                                    ui,
-                                    &msg.content,
-                                    theme,
-                                    wrap_w,
-                                    lang,
-                                    composer_id,
-                                    composer_wanted,
                                 );
                             }
                         });
@@ -1116,21 +1125,48 @@ fn draw_bubble(
     ui.add_space(BUBBLE_GAP);
 }
 
+/// Font-change canary for the bubble caches: the width of a one-character
+/// galley that egui itself caches and invalidates when the font definitions
+/// change. Including it in a cache key makes our entries self-invalidate on
+/// `set_fonts` (Settings font swap) without any egui internals — egui
+/// rebuilds `Fonts`, the canary galley re-shapes, its width moves, the key
+/// misses, and the entry re-measures.
+fn font_epoch(ui: &egui::Ui) -> f32 {
+    let font_id = egui::FontId::proportional(tk::FONT_BASE);
+    ui.fonts(|f| {
+        f.layout_no_wrap("m".to_owned(), font_id, egui::Color32::WHITE)
+            .size()
+            .x
+    })
+}
+
 /// Measure the natural (unwrapped) width of a bubble's content: the widest
 /// line a body renders at the given font, used to shrink-wrap the bubble frame
 /// for short messages. The optional role icon contributes its fixed square
 /// size. Returns the width in points, before any frame padding.
-fn measure_bubble_content(ui: &mut egui::Ui, msg: &ChatMessage, role_icon: Option<Icon>) -> f32 {
-    let font_id = egui::FontId::proportional(tk::FONT_BASE);
-    let galley =
-        ui.fonts(|f| f.layout_no_wrap(msg.content.to_owned(), font_id, egui::Color32::WHITE));
-    let body_w = galley.size().x;
+///
+/// Cached per (content hash, icon presence): a transcript re-measures every
+/// bubble every frame, and the unwrapped galley for a long message costs a
+/// full layout plus a full-text clone — the cache makes the steady state a
+/// single hash pass.
+fn measure_bubble_content(ui: &mut egui::Ui, content: &str, role_icon: Option<Icon>) -> f32 {
     let icon_w = if role_icon.is_some() {
         IconStyle::INLINE.size
     } else {
         0.0
     };
-    body_w.max(icon_w)
+    let id = egui::Id::new("ai_bubble_natural_w")
+        .with(font_epoch(ui).to_bits())
+        .with(crate::ui::views::ai_markdown::content_hash(content))
+        .with(icon_w != 0.0);
+    if let Some(w) = ui.ctx().data_mut(|d| d.get_temp::<f32>(id)) {
+        return w;
+    }
+    let font_id = egui::FontId::proportional(tk::FONT_BASE);
+    let galley = ui.fonts(|f| f.layout_no_wrap(content.to_owned(), font_id, egui::Color32::WHITE));
+    let w = galley.size().x.max(icon_w);
+    ui.ctx().data_mut(|d| d.insert_temp(id, w));
+    w
 }
 
 /// Render a sent (user) message the way ChatGPT / Claude render their own
@@ -1153,11 +1189,33 @@ fn draw_sent_message(
     // because `WidgetText::LayoutJob` has its `max_width`/wrap fields overridden
     // by the surrounding layout — the galley form is the only way to guarantee
     // `break_anywhere` (the CSS `overflow-wrap: anywhere` equivalent) applies.
-    let mut job =
-        egui::text::LayoutJob::simple(content.to_owned(), font_id, theme.fg_primary, max_w);
-    job.wrap.break_anywhere = true;
-    job.wrap.max_width = max_w;
-    let galley = ui.fonts(|f| f.layout_job(job));
+    //
+    // Cached per (font epoch, content hash, rounded wrap width): a transcript
+    // re-renders every user bubble every frame, and rebuilding the job clones
+    // the full text each time. egui's own galley cache makes the shaping free
+    // on repeat, but the job build + full-text hash still costs per frame —
+    // this skips both. (egui rounds wrap widths itself, so the rounded key
+    // matches exactly what the layout would use.)
+    let galley_id = egui::Id::new("ai_sent_galley")
+        .with(font_epoch(ui).to_bits())
+        .with(crate::ui::views::ai_markdown::content_hash(content))
+        .with(max_w.round() as i32);
+    let galley: std::sync::Arc<egui::Galley> = match ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<std::sync::Arc<egui::Galley>>(galley_id))
+    {
+        Some(g) => g,
+        None => {
+            let mut job =
+                egui::text::LayoutJob::simple(content.to_owned(), font_id, theme.fg_primary, max_w);
+            job.wrap.break_anywhere = true;
+            job.wrap.max_width = max_w;
+            let galley = ui.fonts(|f| f.layout_job(job));
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(galley_id, std::sync::Arc::clone(&galley)));
+            galley
+        }
+    };
 
     ui.set_max_width(max_w);
     let resp = ui.add(egui::Label::new(egui::WidgetText::Galley(galley.clone())).selectable(true));
@@ -1751,7 +1809,8 @@ fn draw_transcript(
             TranscriptEntry::User { text } => {
                 draw_bubble(
                     ui,
-                    &ChatMessage::user(text.clone()),
+                    text,
+                    true,
                     theme,
                     lang,
                     composer_id,
@@ -1763,7 +1822,8 @@ fn draw_transcript(
             TranscriptEntry::Assistant { text } => {
                 draw_bubble(
                     ui,
-                    &ChatMessage::assistant(text.clone()),
+                    text,
+                    false,
                     theme,
                     lang,
                     composer_id,
@@ -3265,6 +3325,7 @@ pub fn render_orb(
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+    use crate::llm::types::{ChatMessage, ChatRole};
     use eframe::egui;
 
     const SCREEN_W: f32 = 1000.0;
@@ -3317,7 +3378,8 @@ mod layout_tests {
                                 let mut composer_wanted: Option<String> = None;
                                 draw_bubble(
                                     ui,
-                                    msg,
+                                    &msg.content,
+                                    msg.role == ChatRole::User,
                                     &theme,
                                     crate::ui::Language::English,
                                     egui::Id::new("test_composer"),
@@ -3376,7 +3438,8 @@ mod layout_tests {
                             let mut composer_wanted = None;
                             draw_bubble(
                                 ui,
-                                &ChatMessage::user(text.to_string()),
+                                text,
+                                true,
                                 &theme,
                                 crate::ui::Language::English,
                                 egui::Id::new("test_composer"),
@@ -3540,7 +3603,8 @@ mod layout_tests {
                                 let mut composer_wanted = None;
                                 draw_bubble(
                                     ui,
-                                    &msg,
+                                    &msg.content,
+                                    false,
                                     &theme,
                                     crate::ui::Language::English,
                                     egui::Id::new("test_composer"),
@@ -3575,7 +3639,8 @@ mod layout_tests {
                             let mut composer_wanted = None;
                             draw_bubble(
                                 ui,
-                                &msg,
+                                &msg.content,
+                                false,
                                 &theme,
                                 crate::ui::Language::English,
                                 egui::Id::new("test_composer"),
@@ -3710,7 +3775,8 @@ mod layout_tests {
                                 let mut composer_wanted = None;
                                 draw_bubble(
                                     ui,
-                                    &msg,
+                                    &msg.content,
+                                    false,
                                     &theme,
                                     crate::ui::Language::English,
                                     egui::Id::new("test_composer"),
@@ -3742,7 +3808,8 @@ mod layout_tests {
                             let mut composer_wanted = None;
                             draw_bubble(
                                 ui,
-                                &msg,
+                                &msg.content,
+                                false,
                                 &theme,
                                 crate::ui::Language::English,
                                 egui::Id::new("test_composer"),
@@ -3869,7 +3936,8 @@ mod layout_tests {
                                 let mut composer_wanted = None;
                                 draw_bubble(
                                     ui,
-                                    &msg,
+                                    &msg.content,
+                                    false,
                                     &theme,
                                     crate::ui::Language::English,
                                     egui::Id::new("test_composer"),
@@ -4059,7 +4127,8 @@ mod layout_tests {
                                 let mut composer_wanted = None;
                                 draw_bubble(
                                     ui,
-                                    &msg,
+                                    &msg.content,
+                                    false,
                                     &theme,
                                     crate::ui::Language::English,
                                     egui::Id::new("test_composer"),
@@ -4108,7 +4177,8 @@ mod layout_tests {
                             let mut composer_wanted = None;
                             draw_bubble(
                                 ui,
-                                &msg,
+                                &msg.content,
+                                false,
                                 &theme,
                                 crate::ui::Language::English,
                                 egui::Id::new("test_composer"),
@@ -4250,7 +4320,8 @@ mod layout_tests {
                                 let mut composer_wanted = None;
                                 draw_bubble(
                                     ui,
-                                    &msg,
+                                    &msg.content,
+                                    false,
                                     &theme,
                                     crate::ui::Language::English,
                                     egui::Id::new("test_composer"),
@@ -4281,7 +4352,8 @@ mod layout_tests {
                             let mut composer_wanted = None;
                             draw_bubble(
                                 ui,
-                                &msg,
+                                &msg.content,
+                                false,
                                 &theme,
                                 crate::ui::Language::English,
                                 egui::Id::new("test_composer"),
@@ -4375,7 +4447,8 @@ mod layout_tests {
                             let mut composer_wanted = None;
                             draw_bubble(
                                 ui,
-                                &ChatMessage::user(long.clone()),
+                                &long,
+                                true,
                                 &theme,
                                 crate::ui::Language::English,
                                 egui::Id::new("test_composer"),
@@ -6573,7 +6646,8 @@ mod layout_tests {
         let bubble_x = leftmost_of(&|ui| {
             draw_bubble(
                 ui,
-                &ChatMessage::assistant("hello world".to_string()),
+                "hello world",
+                false,
                 &theme(),
                 crate::ui::Language::English,
                 egui::Id::new("test_composer"),
@@ -6946,7 +7020,11 @@ mod layout_tests {
         };
         TerminalSession {
             id,
-            kind: SessionKind::Ssh(ssh, host, crate::config::ResolvedAuth::None),
+            kind: SessionKind::Ssh(
+                ssh,
+                host,
+                crate::config::DeferredAuth::from(crate::config::ResolvedAuth::None),
+            ),
             // The cwd lives on the session (OSC 7 slot); the grid stays bare.
             grid: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::terminal::TerminalGrid::with_scrollback_limit(80, 24, 64 * 1024),

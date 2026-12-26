@@ -72,9 +72,12 @@ impl PortalApp {
     }
 
     pub fn apply_fonts(&mut self, ctx: &egui::Context) {
+        // Full synchronous rebuild includes the CJK fallback, so the deferred
+        // loader becomes moot.
         let fonts = fonts::load_fonts(&self.custom_font_path);
         ctx.set_fonts(fonts);
         self.fonts_dirty = false;
+        self.cjk_font_rx = None;
     }
 
     pub fn save_settings_to_disk(&self) {

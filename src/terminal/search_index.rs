@@ -211,7 +211,10 @@ impl SearchIndex {
                 continue;
             }
             // A lead cell is wide iff the next cell is its continuation.
-            if cells.get(col + 1).is_some_and(|next| next.wide_continuation) {
+            if cells
+                .get(col + 1)
+                .is_some_and(|next| next.wide_continuation)
+            {
                 colmap.push(text_idx);
             }
             text.push(cell.c);
@@ -229,15 +232,17 @@ impl SearchIndex {
             *folded = text.to_lowercase();
         }
 
-        // Distinct folded bigrams — the posting keys.
+        // Distinct folded bigrams — the posting keys. Single pass (the old
+        // zip-with-skip decoded the folded string twice per row).
         let grams = &mut self.grams_scratch;
         grams.clear();
-        grams.extend(
-            folded
-                .chars()
-                .zip(folded.chars().skip(1))
-                .map(|(a, b)| [a, b]),
-        );
+        let mut prev: Option<char> = None;
+        for c in folded.chars() {
+            if let Some(p) = prev {
+                grams.push([p, c]);
+            }
+            prev = Some(c);
+        }
         grams.sort_unstable();
         grams.dedup();
 
@@ -519,7 +524,13 @@ mod tests {
 
     #[test]
     fn candidates_are_a_superset_of_real_matches() {
-        let index = index_with(&["hello world", "fleet foot", "HELLO AGAIN", "其他 row", "zzz"]);
+        let index = index_with(&[
+            "hello world",
+            "fleet foot",
+            "HELLO AGAIN",
+            "其他 row",
+            "zzz",
+        ]);
 
         // Case-insensitive: folding makes "hello" and "HELLO" the same keys.
         assert_eq!(candidates_of(&index, "hello"), vec![0, 2]);
@@ -545,9 +556,8 @@ mod tests {
                 });
             }
         }
-        let sb: VecDeque<Vec<TerminalCell>> = [row_of("Mixed CASE text"), wide_row]
-            .into_iter()
-            .collect();
+        let sb: VecDeque<Vec<TerminalCell>> =
+            [row_of("Mixed CASE text"), wide_row].into_iter().collect();
         let mut index = SearchIndex::new();
         index.rebuild(&sb);
 
@@ -583,8 +593,10 @@ mod tests {
         index.invalidate();
         assert_eq!(index.rows_indexed, 0);
 
-        let scrollback: VecDeque<Vec<TerminalCell>> =
-            ["fresh one", "fresh two"].iter().map(|s| row_of(s)).collect();
+        let scrollback: VecDeque<Vec<TerminalCell>> = ["fresh one", "fresh two"]
+            .iter()
+            .map(|s| row_of(s))
+            .collect();
         index.rebuild(&scrollback);
         assert!(index.in_sync_with(2));
         assert_eq!(candidates_of(&index, "fresh"), vec![0, 1]);

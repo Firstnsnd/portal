@@ -17,6 +17,54 @@ pub use windows::{entry_permissions, is_hidden};
 
 use crate::sftp::types::{SftpEntry, SftpEntryKind};
 
+/// Directory read + entry build + decorate-sort. The single listing
+/// implementation, shared by the synchronous and the background refresh.
+fn list_dir(path: &str, show_hidden_files: bool) -> Vec<SftpEntry> {
+    let mut entries = Vec::new();
+    if let Ok(read_dir) = std::fs::read_dir(path) {
+        for dir_entry in read_dir.flatten() {
+            let name = dir_entry.file_name().to_string_lossy().to_string();
+            let meta = dir_entry.metadata().ok();
+            // Hidden entries are dropped here (not at render time) so the
+            // per-OS predicate has the metadata it needs.
+            if !show_hidden_files && is_hidden(&name, meta.as_ref()) {
+                continue;
+            }
+            let kind = match meta.as_ref().map(|m| m.file_type()) {
+                Some(ft) if ft.is_dir() => SftpEntryKind::Directory,
+                Some(ft) if ft.is_symlink() => SftpEntryKind::Symlink,
+                Some(ft) if ft.is_file() => SftpEntryKind::File,
+                _ => SftpEntryKind::Other,
+            };
+            let size = meta.as_ref().map(|m| m.len());
+            let modified = meta.as_ref().and_then(|m| m.modified().ok());
+            let permissions = entry_permissions(meta.as_ref());
+            entries.push(SftpEntry {
+                name,
+                kind,
+                size,
+                permissions,
+                modified,
+            });
+        }
+    }
+    // Sort: directories first, then alphabetical. Decorate-sort-undecorate:
+    // the case-folded key is computed once per entry instead of two heap
+    // Strings per comparison.
+    let mut decorated: Vec<(SftpEntry, (u8, String))> = entries
+        .into_iter()
+        .map(|e| {
+            let key = (
+                u8::from(e.kind != SftpEntryKind::Directory),
+                e.name.to_lowercase(),
+            );
+            (e, key)
+        })
+        .collect();
+    decorated.sort_by(|a, b| a.1.cmp(&b.1));
+    decorated.into_iter().map(|(e, _)| e).collect()
+}
+
 /// Synchronous local filesystem browser (left panel).
 pub struct LocalBrowser {
     pub current_path: String,
@@ -24,11 +72,19 @@ pub struct LocalBrowser {
     pub selection: crate::sftp::selection::FileSelection,
     pub path_input: String,
     pub show_hidden_files: bool,
+    /// In-flight background listing; results land via [`LocalBrowser::poll`].
+    /// Tagged with (path, show_hidden) so a stale result for a directory the
+    /// user already left is dropped instead of overwriting the new listing.
+    refresh_rx: Option<std::sync::mpsc::Receiver<(String, bool, Vec<SftpEntry>)>>,
 }
 
 impl LocalBrowser {
-    // `new()` performs filesystem I/O (`refresh`), so a `Default` impl
-    // would be misleading rather than trivial.
+    /// Create a browser at $HOME WITHOUT blocking on the initial listing —
+    /// the directory read happens on a worker thread and lands via `poll`.
+    /// (AppWindow::new_window constructs two browsers at boot; a synchronous
+    /// listing there put that disk I/O on the first-frame path.)
+    // `new()` spawns filesystem I/O, so a `Default` impl would be misleading
+    // rather than trivial.
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let home = dirs::home_dir()
@@ -41,51 +97,55 @@ impl LocalBrowser {
             selection: crate::sftp::selection::FileSelection::default(),
             path_input: home,
             show_hidden_files: false,
+            refresh_rx: None,
         };
-        browser.refresh();
+        browser.refresh_background();
         browser
     }
 
-    /// Re-read the current directory.
+    /// Re-read the current directory, blocking until done.
     pub fn refresh(&mut self) {
-        let mut entries = Vec::new();
-        if let Ok(read_dir) = std::fs::read_dir(&self.current_path) {
-            for dir_entry in read_dir.flatten() {
-                let name = dir_entry.file_name().to_string_lossy().to_string();
-                let meta = dir_entry.metadata().ok();
-                // Hidden entries are dropped here (not at render time) so the
-                // per-OS predicate has the metadata it needs.
-                if !self.show_hidden_files && is_hidden(&name, meta.as_ref()) {
-                    continue;
-                }
-                let kind = match meta.as_ref().map(|m| m.file_type()) {
-                    Some(ft) if ft.is_dir() => SftpEntryKind::Directory,
-                    Some(ft) if ft.is_symlink() => SftpEntryKind::Symlink,
-                    Some(ft) if ft.is_file() => SftpEntryKind::File,
-                    _ => SftpEntryKind::Other,
-                };
-                let size = meta.as_ref().map(|m| m.len());
-                let modified = meta.as_ref().and_then(|m| m.modified().ok());
-                let permissions = entry_permissions(meta.as_ref());
-                entries.push(SftpEntry {
-                    name,
-                    kind,
-                    size,
-                    permissions,
-                    modified,
-                });
-            }
-        }
-        // Sort: directories first, then alphabetical
-        entries.sort_by(|a, b| {
-            let a_dir = a.kind == SftpEntryKind::Directory;
-            let b_dir = b.kind == SftpEntryKind::Directory;
-            b_dir
-                .cmp(&a_dir)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-        self.entries = entries;
+        self.entries = list_dir(&self.current_path, self.show_hidden_files);
         self.selection.clear();
+        // A background refresh for this same directory that started earlier
+        // is now redundant — drop it so poll() can't overwrite with older
+        // contents.
+        self.refresh_rx = None;
+    }
+
+    /// Re-read the current directory on a worker thread; call [`poll`]
+    /// (per frame) to apply the result. Skips starting a second listing
+    /// while one is already in flight.
+    pub fn refresh_background(&mut self) {
+        if self.refresh_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = self.current_path.clone();
+        let show_hidden = self.show_hidden_files;
+        let spawned = std::thread::Builder::new()
+            .name("local-browser-list".into())
+            .spawn(move || {
+                let _ = tx.send((path.clone(), show_hidden, list_dir(&path, show_hidden)));
+            })
+            .is_ok();
+        self.refresh_rx = spawned.then_some(rx);
+    }
+
+    /// Apply a completed background listing (per frame). Results for a
+    /// directory (or hidden-files mode) the user already left are dropped.
+    pub fn poll(&mut self) {
+        let Some(rx) = self.refresh_rx.as_ref() else {
+            return;
+        };
+        let Ok((path, show_hidden, entries)) = rx.try_recv() else {
+            return;
+        };
+        self.refresh_rx = None;
+        if path == self.current_path && show_hidden == self.show_hidden_files {
+            self.entries = entries;
+            self.selection.clear();
+        }
     }
 
     /// Navigate to an absolute path.

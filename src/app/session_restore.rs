@@ -9,7 +9,7 @@
 use crate::config::session_state::{
     self as ss, PaneNodeDto, SessionDto, SessionStateFile, SplitDirectionDto, TabState, WindowState,
 };
-use crate::config::{resolve_auth, Credential, HostEntry};
+use crate::config::{classify_auth, Credential, HostEntry};
 use crate::ui::pane::{AppWindow, PaneNode, SplitDirection, Tab};
 use crate::ui::types::session::{SessionKind, TerminalSession};
 
@@ -167,7 +167,10 @@ fn build_tab(
                 match hosts.iter().find(|h| h.name == *host_name) {
                     Some(host) => {
                         let host = host.clone();
-                        let auth = resolve_auth(&host, credentials);
+                        // Classification only — the deferred secrets load in
+                        // each session's connect task (restored tabs connect
+                        // concurrently, so keychain stalls don't stack up).
+                        let auth = classify_auth(&host, credentials);
                         let jump = resolve_jump(hosts, credentials, &host);
                         sessions.push(TerminalSession::new_ssh(&host, auth, runtime, jump));
                     }
@@ -232,16 +235,13 @@ fn resolve_jump(
 ) -> Option<crate::ssh::JumpHostInfo> {
     let jump_name = host.jump_host.as_ref()?;
     let jump_entry = hosts.iter().find(|h| &h.name == jump_name)?;
-    let jump_auth = resolve_auth(jump_entry, credentials);
-    if matches!(jump_auth, crate::config::ResolvedAuth::None) {
-        return None;
-    }
     Some(crate::ssh::JumpHostInfo {
         host: jump_entry.host.clone(),
         port: jump_entry.port,
         username: TerminalSession::get_effective_username(&jump_entry.username),
-        auth: jump_auth,
-        proxy: crate::config::resolve_proxy(jump_entry),
+        // Classified only; the connect task resolves the secrets.
+        auth: classify_auth(jump_entry, credentials),
+        proxy: crate::config::classify_proxy(jump_entry),
     })
 }
 

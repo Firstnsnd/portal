@@ -493,8 +493,9 @@ impl super::PortalApp {
     /// The SFTP panel connect body (mirrors `sftp_view`'s deferred connect).
     fn connect_sftp_browser(&mut self, window_idx: usize, left: bool, host: &HostEntry) {
         let username = TerminalSession::get_effective_username(&host.username);
-        let auth = config::resolve_auth(host, &self.credentials);
-        let proxy = config::resolve_proxy(host);
+        // Classification only — the keychain reads happen in the connect task.
+        let auth = config::classify_auth(host, &self.credentials);
+        let proxy = config::classify_proxy(host);
         let browser = crate::sftp::SftpBrowser::connect(
             &self.runtime,
             host.host.clone(),

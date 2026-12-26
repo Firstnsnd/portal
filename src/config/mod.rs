@@ -50,8 +50,10 @@
 //! - `delete_credential()` - Remove credential and its secrets
 //!
 //! ### Authentication Resolution
-//! - `resolve_auth()` - Convert AuthMethod to ResolvedAuth with actual secrets
-//! - Loads secrets from keychain for SSH/SFTP connections
+//! - `classify_auth()` / `resolve_deferred_auth()` - Convert AuthMethod (or a
+//!   Credential) to ResolvedAuth with actual secrets
+//! - Loads secrets from keychain for SSH/SFTP connections (in the connect
+//!   task, never on the UI thread)
 //!
 //! ## Data Structures
 //!
@@ -99,6 +101,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::llm::types::LlmConfig;
@@ -286,7 +289,7 @@ impl Credential {
 }
 
 /// Resolved authentication data (transient, in-memory only).
-/// Built on-demand by `resolve_auth` — loads secrets from keychain.
+/// Built on-demand by `resolve_deferred_auth` — loads secrets from keychain.
 #[derive(Clone)]
 pub enum ResolvedAuth {
     None,
@@ -685,21 +688,8 @@ pub fn delete_llm_api_key(backend: &str) {
 }
 
 // ── resolve_auth ────────────────────────────────────────────────────
-
-/// Build a `ResolvedAuth` for a host by looking up its credential.
-/// Falls back to legacy `AuthMethod` if no `credential_id` is set.
-pub fn resolve_auth(host: &HostEntry, credentials: &[Credential]) -> ResolvedAuth {
-    // New path: credential_id is set
-    if let Some(ref cred_id) = host.credential_id {
-        if let Some(cred) = credentials.iter().find(|c| c.id == *cred_id) {
-            return resolve_credential(cred);
-        }
-        log::warn!("Credential id {} not found for host {}", cred_id, host.name);
-    }
-
-    // Legacy fallback: use embedded AuthMethod
-    resolve_legacy_auth(host)
-}
+// (Superseded by classify_auth + resolve_deferred_auth above: production
+// code classifies on the UI thread and loads secrets in the connect task.)
 
 /// Expand a leading `~/` in a key path to the user's home directory.
 /// (A bare `~` without the slash is left untouched.)
@@ -818,6 +808,83 @@ fn resolve_legacy_auth(host: &HostEntry) -> ResolvedAuth {
             }
         }
         AuthMethod::Agent => ResolvedAuth::Agent,
+    }
+}
+
+// ── Deferred auth / proxy resolution ────────────────────────────────
+//
+// Classifying how a host authenticates is cheap and safe on the UI
+// thread, but the secret loading it stands for — keychain spawns and
+// key-file reads — is not. `classify_*` runs while rendering; the
+// matching `resolve_deferred_*` runs inside the connect task.
+
+/// Auth whose secrets are not loaded yet.
+#[derive(Clone, Debug)]
+pub enum DeferredAuth {
+    /// Use as-is — no secrets to load (tests, pre-resolved auth).
+    Ready(ResolvedAuth),
+    /// Load the stored credential's secrets (password / key / passphrase).
+    Credential(Arc<Credential>),
+    /// Resolve the legacy host-embedded AuthMethod (host keychain scheme).
+    Legacy(Arc<HostEntry>),
+}
+
+/// Classify how `host` authenticates without touching the keychain.
+pub fn classify_auth(host: &HostEntry, credentials: &[Credential]) -> DeferredAuth {
+    if let Some(ref cred_id) = host.credential_id {
+        if let Some(cred) = credentials.iter().find(|c| c.id == *cred_id) {
+            return DeferredAuth::Credential(Arc::new(cred.clone()));
+        }
+        log::warn!("Credential id {} not found for host {}", cred_id, host.name);
+    }
+    DeferredAuth::Legacy(Arc::new(host.clone()))
+}
+
+impl From<ResolvedAuth> for DeferredAuth {
+    fn from(auth: ResolvedAuth) -> Self {
+        DeferredAuth::Ready(auth)
+    }
+}
+
+/// Load whatever secrets `deferred` stands for. Blocking — keychain spawns
+/// and key-file reads — so it must run off the UI thread.
+pub fn resolve_deferred_auth(deferred: &DeferredAuth) -> ResolvedAuth {
+    match deferred {
+        DeferredAuth::Ready(auth) => auth.clone(),
+        DeferredAuth::Credential(cred) => resolve_credential(cred),
+        DeferredAuth::Legacy(host) => resolve_legacy_auth(host),
+    }
+}
+
+/// Proxy whose keychain password is not loaded yet.
+#[derive(Clone, Debug)]
+pub enum DeferredProxy {
+    /// No proxy, or one that needs no secret — already final.
+    Ready(Option<ResolvedProxy>),
+    /// Resolve the full proxy (incl. keychain password) off the UI thread.
+    FromHost(Arc<HostEntry>),
+}
+
+/// Split `resolve_proxy` into its cheap part (no keychain work when the
+/// proxy needs no password) and its deferred part.
+pub fn classify_proxy(host: &HostEntry) -> DeferredProxy {
+    let needs_secret = host
+        .proxy
+        .as_ref()
+        .is_some_and(|cfg| !cfg.host.is_empty() && cfg.port != 0 && cfg.password_in_keychain);
+    if needs_secret {
+        DeferredProxy::FromHost(Arc::new(host.clone()))
+    } else {
+        // Cheap: pure struct building, never spawns a keychain read.
+        DeferredProxy::Ready(resolve_proxy(host))
+    }
+}
+
+/// Load a deferred proxy's password (if any). Blocking — off the UI thread.
+pub fn resolve_deferred_proxy(deferred: &DeferredProxy) -> Option<ResolvedProxy> {
+    match deferred {
+        DeferredProxy::Ready(p) => p.clone(),
+        DeferredProxy::FromHost(host) => resolve_proxy(host),
     }
 }
 
@@ -1117,14 +1184,43 @@ pub fn save_history(records: &[ConnectionRecord]) {
     }
 }
 
+/// Serializes background history appends so two rapid connects can't race
+/// their read-modify-write cycles (lost update).
+static HISTORY_APPEND_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Append a connection record and persist the capped history. The whole
+/// read-modify-write (including the fsync of the atomic save) runs on a
+/// worker thread — a connect click must not wait on disk I/O; the record is
+/// dispensible, so a lost write on crash costs nothing. In-memory UI state
+/// updates itself via [`ConnectionRecord`] pushes instead of re-reading the
+/// file this thread is about to write.
 pub fn append_history(record: ConnectionRecord) {
-    let mut records = load_history();
-    records.push(record);
-    if records.len() > 200 {
-        let drain_count = records.len() - 200;
-        records.drain(..drain_count);
+    // Clone for the worker; the original stays for the spawn-failure fallback.
+    let record_for_thread = record.clone();
+    let spawned = std::thread::Builder::new()
+        .name("history-append".into())
+        .spawn(move || {
+            let _guard = HISTORY_APPEND_LOCK.lock();
+            let mut records = load_history();
+            records.push(record_for_thread);
+            if records.len() > 200 {
+                let drain_count = records.len() - 200;
+                records.drain(..drain_count);
+            }
+            save_history(&records);
+        })
+        .is_ok();
+    if !spawned {
+        // No thread available (extremely unlikely): fall back to inline so
+        // the record is not silently dropped.
+        let mut records = load_history();
+        records.push(record);
+        if records.len() > 200 {
+            let drain_count = records.len() - 200;
+            records.drain(..drain_count);
+        }
+        save_history(&records);
     }
-    save_history(&records);
 }
 
 /// Get the settings file path
@@ -1365,9 +1461,30 @@ pub fn zmodem_download_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
+/// mtime-guarded settings cache. `load_settings` is a full read+parse of
+/// settings.json, and session constructors call it once per tab/connect on
+/// the UI thread; the mtime check turns the steady state into one
+/// `metadata()` syscall while still seeing every writer (ours or an external
+/// editor's). Our saves go through atomic rename, which always yields a fresh
+/// mtime, so no explicit invalidation is needed.
+static SETTINGS_CACHE: std::sync::Mutex<Option<(Option<SystemTime>, Option<PortalSettings>)>> =
+    std::sync::Mutex::new(None);
+
 pub fn load_settings() -> PortalSettings {
     let path = settings_file_path();
-    match std::fs::read_to_string(&path) {
+    let mtime = std::fs::metadata(&path)
+        .ok()
+        .and_then(|m| m.modified().ok());
+    if let Ok(guard) = SETTINGS_CACHE.lock() {
+        if let Some((cached_mtime, cached_settings)) = guard.as_ref() {
+            if *cached_mtime == mtime {
+                if let Some(settings) = cached_settings {
+                    return settings.clone();
+                }
+            }
+        }
+    }
+    let settings = match std::fs::read_to_string(&path) {
         Ok(data) => match serde_json::from_str(&data) {
             Ok(settings) => settings,
             Err(e) => {
@@ -1376,7 +1493,11 @@ pub fn load_settings() -> PortalSettings {
             }
         },
         Err(_) => PortalSettings::default(),
+    };
+    if let Ok(mut guard) = SETTINGS_CACHE.lock() {
+        *guard = Some((mtime, Some(settings.clone())));
     }
+    settings
 }
 
 pub fn save_settings(settings: &PortalSettings) {
@@ -1423,6 +1544,17 @@ pub fn load_hosts(path: &Path) -> Vec<HostEntry> {
     let mut needs_resave = false;
     for host in &mut hosts {
         if host.is_local {
+            continue;
+        }
+        // Hosts migrated to a keychain credential never authenticate through
+        // the legacy embedded `auth` again (`classify_auth` prefers
+        // `credential_id`), so restoring its secret here was 1-2 `security`
+        // CLI spawns per host on every boot for nothing. The only consumer
+        // was the missing-credential fallback — and silently resurrecting a
+        // stale legacy secret for a credential the user deleted is worse than
+        // failing that login with the existing "Credential id not found"
+        // warning.
+        if host.credential_id.is_some() {
             continue;
         }
         match &mut host.auth {

@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::config::{HostEntry, PortForwardConfig, ResolvedAuth};
+use crate::config::{DeferredAuth, HostEntry, PortForwardConfig};
 use crate::llm::types::ExecutionEnvironment;
 use crate::ssh::port_forward::ForwardState;
 use crate::ssh::{AppNotification, JumpHostInfo, SshConnectionState, SshSession};
@@ -25,8 +25,9 @@ pub enum SessionKind {
     /// Local PTY. The `String` is the shell path used at spawn time, kept as a
     /// display fallback when live process-name detection fails.
     Local(RealPtySession, String),
-    /// SSH session plus the host config + resolved auth needed to reconnect.
-    Ssh(SshSession, HostEntry, ResolvedAuth),
+    /// SSH session plus the host config + classified auth needed to
+    /// reconnect (secrets re-resolved in the connect task, never cached).
+    Ssh(SshSession, HostEntry, DeferredAuth),
 }
 
 /// Serialize the visible screen to plain text (one line per grid row, trailing
@@ -608,34 +609,42 @@ impl TerminalSession {
         }
     }
 
+    /// The connection-history record a `new_ssh` session generates. Public so
+    /// callers can update in-memory history UI state themselves instead of
+    /// re-reading the file `append_history` persists off-thread.
+    pub fn connection_record(host: &HostEntry) -> crate::config::ConnectionRecord {
+        let username = Self::get_effective_username(&host.username);
+        crate::config::ConnectionRecord {
+            host_name: host.name.clone(),
+            host: host.host.clone(),
+            port: host.port,
+            username,
+            timestamp: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            success: true,
+        }
+    }
+
     pub fn new_ssh(
         host: &HostEntry,
-        auth: ResolvedAuth,
+        auth: DeferredAuth,
         runtime: &tokio::runtime::Runtime,
         jump_host: Option<JumpHostInfo>,
     ) -> Self {
         // Use current system user if username is empty
         let username = Self::get_effective_username(&host.username);
 
-        crate::config::append_history(crate::config::ConnectionRecord {
-            host_name: host.name.clone(),
-            host: host.host.clone(),
-            port: host.port,
-            username: username.clone(),
-            timestamp: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-            success: true,
-        });
+        crate::config::append_history(Self::connection_record(host));
 
         // Load settings to get scrollback limit
         let settings = crate::config::load_settings();
         let scrollback_bytes = (settings.scrollback_limit_mb as usize) * 1024 * 1024;
 
-        // The HostEntry carries the proxy config; resolve (incl. keychain
-        // password) right before handing it to the transport.
-        let proxy = crate::config::resolve_proxy(host);
+        // The HostEntry carries the proxy config; classify here (cheap) and
+        // let the connect task resolve the keychain password off-thread.
+        let proxy = crate::config::classify_proxy(host);
 
         let ssh = SshSession::with_scrollback_limit(
             runtime,
@@ -710,7 +719,7 @@ impl TerminalSession {
             // Drop), and honor the auto-record setting for the new session.
             let was_recording = self.kind.is_recording();
             let settings = crate::config::load_settings();
-            let proxy = crate::config::resolve_proxy(&host);
+            let proxy = crate::config::classify_proxy(&host);
             let ssh = SshSession::connect(
                 runtime,
                 host.host.clone(),

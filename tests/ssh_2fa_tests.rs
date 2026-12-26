@@ -563,8 +563,9 @@ async fn jump_target_auth_uses_same_state_machine() {
         username: "user".into(),
         auth: ResolvedAuth::Password {
             password: "jumppw".into(),
-        },
-        proxy: None,
+        }
+        .into(),
+        proxy: portal::config::DeferredProxy::Ready(None),
     };
 
     let result = with_timeout(portal::ssh::connect_via_jump(
@@ -609,7 +610,8 @@ async fn drive_sftp_task(port: u16, otp_delay: std::time::Duration, otp: &str) -
     let task_bridge = std::sync::Arc::clone(&bridge);
     let auth = ResolvedAuth::Password {
         password: "x".into(),
-    };
+    }
+    .into();
     let task = tokio::spawn(async move {
         sftp_task(
             "127.0.0.1".into(),
@@ -621,7 +623,7 @@ async fn drive_sftp_task(port: u16, otp_delay: std::time::Duration, otp: &str) -
             cancel_flag,
             task_bridge,
             HostKeyPolicy::AcceptAll,
-            None,
+            portal::config::DeferredProxy::Ready(None),
         )
         .await
     });
@@ -773,7 +775,8 @@ async fn remote_forward_activated_on_connect_and_cancelled_on_stop() {
         "user".into(),
         ResolvedAuth::Password {
             password: "pw".into(),
-        },
+        }
+        .into(),
         80,
         24,
         Vec::new(),
@@ -782,7 +785,7 @@ async fn remote_forward_activated_on_connect_and_cancelled_on_stop() {
         false,
         vec![remote_cfg.clone()],
         None,
-        None,
+        portal::config::DeferredProxy::Ready(None),
         false,
     );
 

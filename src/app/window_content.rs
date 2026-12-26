@@ -1826,8 +1826,17 @@ impl PortalApp {
         // Owned before `tab` borrows the window mutably (see ai_composer_id).
         let composer_id = self.windows[window_idx].ai_composer_id();
         // SFTP panel roots the AI feedback turn will ground against — same
-        // gather-before-borrow pattern as the drawer's own send path.
-        let panel_ctx = agent_panel_context(&self.windows[window_idx]);
+        // gather-before-borrow pattern as the drawer's own send path. It is
+        // consumed only by the confirmed-command execution below, so the
+        // gather (a walk over per-tab SFTP + roster state) is skipped on
+        // every frame without one; nothing between this peek and the `take`
+        // sets a pending command.
+        let panel_ctx = self
+            .windows
+            .get(window_idx)
+            .and_then(|w| w.tabs.get(w.active_tab))
+            .is_some_and(|t| t.pending_ai_command.is_some())
+            .then(|| agent_panel_context(&self.windows[window_idx]));
         // The action handled above may have REMOVED this tab (ClosePane/
         // CloseTab on a tab's last pane drops the whole tab when others
         // exist) or reordered tabs (ReorderTab rebinds active_tab). The
@@ -1896,6 +1905,8 @@ impl PortalApp {
         // Execute a confirmed AI command in the focused terminal (single frame
         // after the confirmation modal, so PTY resize/settle has happened).
         if let Some(cmd) = tab.pending_ai_command.take() {
+            let panel_ctx =
+                panel_ctx.expect("panel context gathered above for the pending command");
             let focused = tab.focused_session;
             if tab.broadcast_enabled {
                 for session in &mut tab.sessions {

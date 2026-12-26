@@ -20,6 +20,12 @@ use image::AnimationDecoder;
 /// Larger frames (static or animated) are downsampled to fit.
 const MAX_TEXTURE_DIM: u32 = 4096;
 
+/// Per-side cap for *animated* frames. A background wash reads fine well
+/// below its pixel resolution, so animations are additionally downsampled to
+/// this — each playback frame switch otherwise re-uploads the full texture
+/// to the GPU at up to 60 Hz (a 4096² frame is 64 MiB per switch).
+const MAX_ANIM_TEXTURE_DIM: u32 = 2048;
+
 /// Total decoded-RGBA budget for an animation (≈30 full-HD frames). Beyond
 /// this, frame collection stops and the animation plays its truncated prefix.
 const MAX_ANIM_RGBA_BYTES: u64 = 256 * 1024 * 1024;
@@ -35,8 +41,11 @@ pub struct TerminalBackground {
 
 /// A decoded animation: every frame is a full-canvas RGBA image (decoders
 /// composite partial frames for us, so `left`/`top` offsets are always 0).
+/// Frames are shared — the playback texture takes them by reference
+/// ([`egui::ImageData::Color`] holds the same `Arc`), so a frame switch
+/// uploads the GPU texture without ever copying pixels.
 pub(crate) struct BackgroundAnimation {
-    pub frames: Vec<egui::ColorImage>,
+    pub frames: Vec<std::sync::Arc<egui::ColorImage>>,
     /// Per-frame hold time in milliseconds, same length as `frames`.
     pub delays_ms: Vec<u32>,
 }
@@ -48,7 +57,7 @@ pub(crate) struct BackgroundAnimation {
 pub(crate) struct BackgroundPlayback {
     pub key: String,
     pub texture: Option<egui::TextureHandle>,
-    pub frames: Vec<egui::ColorImage>,
+    pub frames: Vec<std::sync::Arc<egui::ColorImage>>,
     pub delays_ms: Vec<u32>,
     pub index: usize,
     /// Deadline for advancing to the next frame; `None` = still image.
@@ -167,13 +176,14 @@ fn still_frame(path: &str) -> Result<Box<dyn Iterator<Item = DecodedFrame>>, Str
 }
 
 /// Convert one codec frame into `(full-canvas RGBA, delay_ms)` for the
-/// playback buffer, downsampling oversized frames to [`MAX_TEXTURE_DIM`].
+/// playback buffer, downsampling oversized frames to
+/// [`MAX_ANIM_TEXTURE_DIM`].
 fn frame_to_parts(frame: image::Frame) -> (egui::ColorImage, u32) {
     let buffer = frame.buffer();
     let (w, h) = (buffer.width(), buffer.height());
     let owned;
-    let buffer = if w.max(h) > MAX_TEXTURE_DIM {
-        let scale = MAX_TEXTURE_DIM as f32 / w.max(h) as f32;
+    let buffer = if w.max(h) > MAX_ANIM_TEXTURE_DIM {
+        let scale = MAX_ANIM_TEXTURE_DIM as f32 / w.max(h) as f32;
         owned = image::imageops::thumbnail(
             buffer,
             ((w as f32 * scale).round() as u32).max(1),
@@ -218,7 +228,7 @@ where
             break;
         }
         used += bytes;
-        anim.frames.push(img);
+        anim.frames.push(std::sync::Arc::new(img));
         anim.delays_ms.push(delay_ms);
     }
     if anim.frames.is_empty() {

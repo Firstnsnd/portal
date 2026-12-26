@@ -4,7 +4,7 @@
 
 use tokio::sync::mpsc;
 
-use crate::config::{ResolvedAuth, ResolvedProxy};
+use crate::config::{DeferredAuth, DeferredProxy};
 use crate::sftp::selection::FileSelection;
 use crate::sftp::types::{
     SftpCommand, SftpConnectionState, SftpEntry, SftpResponse, TransferProgress,
@@ -30,8 +30,8 @@ pub struct SftpBrowser {
     conn_host: String,
     conn_port: u16,
     conn_username: String,
-    conn_auth: ResolvedAuth,
-    conn_proxy: Option<ResolvedProxy>,
+    conn_auth: DeferredAuth,
+    conn_proxy: DeferredProxy,
     /// Keyboard-interactive (2FA) prompt mailbox for the live task; the
     /// SFTP view renders it while the panel is connecting.
     pub auth_prompt: std::sync::Arc<crate::ssh::AuthPromptBridge>,
@@ -44,9 +44,9 @@ impl SftpBrowser {
         host: String,
         port: u16,
         username: String,
-        auth: ResolvedAuth,
+        auth: DeferredAuth,
         host_name: String,
-        proxy: Option<ResolvedProxy>,
+        proxy: DeferredProxy,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (resp_tx, resp_rx) = mpsc::unbounded_channel();

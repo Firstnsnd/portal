@@ -708,7 +708,10 @@ impl TerminalGrid {
             if cell.wide_continuation {
                 continue;
             }
-            if cells.get(col + 1).is_some_and(|next| next.wide_continuation) {
+            if cells
+                .get(col + 1)
+                .is_some_and(|next| next.wide_continuation)
+            {
                 wide_scratch.push(text_idx as u32);
             }
             text.push(cell.c);
@@ -1211,18 +1214,22 @@ impl TerminalGrid {
         }
         self.version = self.version.wrapping_add(1);
 
-        // Collect logical lines from scrollback
+        // Collect logical lines from scrollback. Rows are moved, not cloned —
+        // every old row is discarded by the re-wrap below, so the clone was
+        // pure churn (a full extra copy of the scrollback on this path).
+        let mut old_rows = std::mem::take(&mut self.scrollback);
         let mut scrollback_logical_lines: Vec<Vec<TerminalCell>> = Vec::new();
         let mut current_line: Vec<TerminalCell> = Vec::new();
 
-        for row_idx in 0..self.scrollback.len() {
-            let row = &self.scrollback[row_idx];
+        let mut row_idx = 0usize;
+        while let Some(mut row) = old_rows.pop_front() {
             let was_wrapped = self
                 .scrollback_wrapped
                 .get(row_idx)
                 .copied()
                 .unwrap_or(false);
-            current_line.extend(row.iter().cloned());
+            row_idx += 1;
+            current_line.append(&mut row);
             if !was_wrapped {
                 scrollback_logical_lines.push(std::mem::take(&mut current_line));
             }

@@ -125,6 +125,16 @@ pub struct AiCapture {
     pub exit_code: Option<i64>,
     /// Display-side rewrite; `None` for a bare capture (no Run arming).
     display: Option<DisplayRewrite>,
+    /// Length of `out` already scanned for the DONE marker (searches resume
+    /// a needle-width before it). Without this, every chunk rescanned the
+    /// whole accumulated buffer — the scan cost rivalled the grid write for
+    /// large outputs.
+    scanned: usize,
+    /// Earliest `DONE:` start whose digit run has not yet met its newline.
+    /// It must be re-checked every scan because its terminator arrives in a
+    /// later chunk (mirrors the from-scratch semantics, where the earliest
+    /// marker is the one that counts).
+    pending_done: Option<usize>,
 }
 
 /// Guard against unbounded buffering when BEGIN never arrives.
@@ -143,6 +153,8 @@ impl AiCapture {
             done: false,
             exit_code: None,
             display: None,
+            scanned: 0,
+            pending_done: None,
         }
     }
 
@@ -222,6 +234,10 @@ impl AiCapture {
         if self.out.len() > 2 * MAX_KEEP {
             let drop = self.out.len() - MAX_KEEP;
             self.out.drain(..drop);
+            self.scanned = self.scanned.saturating_sub(drop);
+            if let Some(pos) = self.pending_done {
+                self.pending_done = pos.checked_sub(drop).filter(|_| pos >= drop);
+            }
         }
         self.scan_done();
     }
@@ -229,30 +245,61 @@ impl AiCapture {
     /// Look for `DONE:<digits><newline>` in the captured output. The line
     /// terminator is required so a marker split mid-digits across chunks
     /// isn't declared complete early.
+    ///
+    /// Incremental: scans only the unscanned tail (minus a needle-width
+    /// overlap) instead of the whole buffer per chunk. The earliest-marker
+    /// semantics of the original from-scratch scan are preserved via
+    /// `pending_done` — the first incomplete marker is re-checked each scan
+    /// until its terminator arrives, and later markers can't shortcut it.
     fn scan_done(&mut self) {
         if self.done {
             return;
         }
-        if let Some(pos) = find_sub(&self.out, DONE) {
-            let mut i = pos + DONE.len();
-            let digits_start = i;
-            while i < self.out.len() && self.out[i].is_ascii_digit() {
-                i += 1;
+        // 1. Re-check the earliest pending marker: this chunk may carry its
+        //    terminator (digits then newline).
+        if let Some(pos) = self.pending_done {
+            if pos + DONE.len() > self.out.len() {
+                // Dropped out of the tail window — the candidate is gone.
+                self.pending_done = None;
+            } else if self.done_marker_complete(pos) {
+                return;
             }
-            if i > digits_start
-                && i < self.out.len()
-                && (self.out[i] == b'\r' || self.out[i] == b'\n')
-            {
-                let code: i64 = std::str::from_utf8(&self.out[digits_start..i])
-                    .ok()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(-1);
-                // Cut the captured output at the marker line so the sentinel
-                // itself never appears in the feedback.
-                self.out.truncate(pos);
-                self.exit_code = Some(code);
-                self.done = true;
+        }
+        // 2. Scan the unscanned tail for new marker starts.
+        let start = self.scanned.saturating_sub(DONE.len() - 1);
+        if let Some(rel) = find_sub(&self.out[start..], DONE) {
+            let pos = start + rel;
+            if !self.done_marker_complete(pos) {
+                self.pending_done = Some(pos);
             }
+        }
+        self.scanned = self.out.len();
+    }
+
+    /// Does the marker at `pos` end with `<digits><newline>` here? On a
+    /// match, cuts the captured output at the marker line so the sentinel
+    /// itself never appears in the feedback, records the exit code and marks
+    /// the capture done.
+    fn done_marker_complete(&mut self, pos: usize) -> bool {
+        let mut i = pos + DONE.len();
+        let digits_start = i;
+        while i < self.out.len() && self.out[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i > digits_start && i < self.out.len() && (self.out[i] == b'\r' || self.out[i] == b'\n')
+        {
+            let code: i64 = std::str::from_utf8(&self.out[digits_start..i])
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(-1);
+            self.out.truncate(pos);
+            self.scanned = self.out.len();
+            self.pending_done = None;
+            self.exit_code = Some(code);
+            self.done = true;
+            true
+        } else {
+            false
         }
     }
 
@@ -261,6 +308,10 @@ impl AiCapture {
     pub fn take_output(&mut self) -> String {
         let raw = String::from_utf8_lossy(&self.out).into_owned();
         self.out.clear();
+        // The scan cursor and any pending marker referred into the cleared
+        // buffer — restart both so the next feed rescans from scratch.
+        self.scanned = 0;
+        self.pending_done = None;
         cap_tail(&strip_ansi(&raw))
     }
 }

@@ -3,8 +3,7 @@
 #[allow(clippy::module_inception)]
 mod tests {
     use super::super::*;
-    
-    
+
     use tempfile::NamedTempFile;
 
     fn create_temp_file() -> (NamedTempFile, std::path::PathBuf) {
@@ -175,14 +174,12 @@ mod tests {
     fn test_save_and_load_snippets() {
         let (_temp_file, path) = create_temp_file();
 
-        let original = vec![
-            Snippet {
-                id: "1".to_string(),
-                name: "Test Snippet".to_string(),
-                command: "echo test".to_string(),
-                group: "Test".to_string(),
-            },
-        ];
+        let original = vec![Snippet {
+            id: "1".to_string(),
+            name: "Test Snippet".to_string(),
+            command: "echo test".to_string(),
+            group: "Test".to_string(),
+        }];
 
         save_snippets(&path, &original);
         let loaded = load_snippets(&path);
@@ -239,10 +236,16 @@ mod tests {
         assert!(!shortcuts.is_empty());
 
         // Check that common shortcuts exist
-        assert!(shortcuts.iter().any(|k| k.action == ShortcutAction::SplitHorizontal));
-        assert!(shortcuts.iter().any(|k| k.action == ShortcutAction::SplitVertical));
+        assert!(shortcuts
+            .iter()
+            .any(|k| k.action == ShortcutAction::SplitHorizontal));
+        assert!(shortcuts
+            .iter()
+            .any(|k| k.action == ShortcutAction::SplitVertical));
         assert!(shortcuts.iter().any(|k| k.action == ShortcutAction::NewTab));
-        assert!(shortcuts.iter().any(|k| k.action == ShortcutAction::CloseTab));
+        assert!(shortcuts
+            .iter()
+            .any(|k| k.action == ShortcutAction::CloseTab));
     }
 
     #[test]
@@ -253,7 +256,10 @@ mod tests {
         assert_eq!(settings.scrollback_limit_mb, 100);
         assert_eq!(settings.ssh_keepalive_interval, 30);
         assert!(!settings.keyboard_shortcuts.is_empty());
-        assert_eq!(settings.llm.backend, crate::llm::types::LlmBackend::OpenAiCompatible);
+        assert_eq!(
+            settings.llm.backend,
+            crate::llm::types::LlmBackend::OpenAiCompatible
+        );
         assert!(!settings.llm.has_api_key);
         assert!(settings.terminal_background_image.is_none());
         assert!((settings.terminal_background_opacity - 0.35).abs() < 1e-6);
@@ -273,7 +279,10 @@ mod tests {
                 "terminal_background_opacity":0.8}"#,
         )
         .unwrap();
-        assert_eq!(configured.terminal_background_image.as_deref(), Some("/tmp/x.png"));
+        assert_eq!(
+            configured.terminal_background_image.as_deref(),
+            Some("/tmp/x.png")
+        );
         assert!((configured.terminal_background_opacity - 0.8).abs() < 1e-6);
     }
 
@@ -281,7 +290,9 @@ mod tests {
     fn test_credential_new_password() {
         let cred = Credential::new_password("Test Password".to_string(), "testuser".to_string());
         assert_eq!(cred.name, "Test Password");
-        assert!(matches!(cred.credential_type, CredentialType::Password { username: u } if u == "testuser"));
+        assert!(
+            matches!(cred.credential_type, CredentialType::Password { username: u } if u == "testuser")
+        );
         assert!(!cred.id.is_empty());
         assert!(cred.created_at > 0);
     }
@@ -319,14 +330,19 @@ mod tests {
             r#"{"id":"abc","name":"old","credential_type":{"type":"password","username":"u"},"created_at":1}"#,
         )
         .unwrap();
-        assert!(matches!(legacy.credential_type, CredentialType::Password { .. }));
+        assert!(matches!(
+            legacy.credential_type,
+            CredentialType::Password { .. }
+        ));
 
         // Agent JSON with a missing username field defaults to empty.
         let no_user: Credential = serde_json::from_str(
             r#"{"id":"d","name":"agent cred","credential_type":{"type":"agent"},"created_at":2}"#,
         )
         .unwrap();
-        assert!(matches!(no_user.credential_type, CredentialType::Agent { username } if username.is_empty()));
+        assert!(
+            matches!(no_user.credential_type, CredentialType::Agent { username } if username.is_empty())
+        );
     }
 
     #[test]
@@ -338,7 +354,10 @@ mod tests {
         // Legacy host-level AuthMethod::Agent resolves the same.
         let mut host = HostEntry::new_local();
         host.auth = AuthMethod::Agent;
-        assert!(matches!(resolve_auth(&host, &[]), ResolvedAuth::Agent));
+        assert!(matches!(
+            resolve_deferred_auth(&classify_auth(&host, &[])),
+            ResolvedAuth::Agent
+        ));
 
         // And serializes with the agent tag for the legacy hosts.json path.
         let json = serde_json::to_string(&host.auth).unwrap();
@@ -364,7 +383,10 @@ mod tests {
             false,
         );
         match resolve_credential(&cred) {
-            ResolvedAuth::Key { key_content, passphrase } => {
+            ResolvedAuth::Key {
+                key_content,
+                passphrase,
+            } => {
                 assert_eq!(key_content, "FAKE-KEY-CONTENT\n");
                 assert!(passphrase.is_none());
             }
@@ -494,14 +516,24 @@ mod tests {
 
         save_hosts(&path, &[host]);
         let json = std::fs::read_to_string(&path).unwrap();
-        assert!(!json.contains("SECRET"), "key material leaked into hosts.json: {json}");
+        assert!(
+            !json.contains("SECRET"),
+            "key material leaked into hosts.json: {json}"
+        );
 
         // Roundtrip: the host still loads (with an empty JSON-side key).
         // load_hosts appends the implicit LOCAL entry, so look ours up by name.
         let loaded = crate::config::load_hosts(&path);
-        let keyed = loaded.iter().find(|h| h.name == "keyed").expect("saved host missing");
+        let keyed = loaded
+            .iter()
+            .find(|h| h.name == "keyed")
+            .expect("saved host missing");
         match &keyed.auth {
-            AuthMethod::Key { key_content, key_in_keychain, .. } => {
+            AuthMethod::Key {
+                key_content,
+                key_in_keychain,
+                ..
+            } => {
                 assert!(key_content.is_empty());
                 assert!(*key_in_keychain);
             }

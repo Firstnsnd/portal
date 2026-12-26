@@ -5,7 +5,7 @@
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-use crate::config::{ResolvedAuth, ResolvedProxy};
+use crate::config::{DeferredAuth, DeferredProxy};
 use crate::sftp::types::{
     safe_download_name, SftpCommand, SftpEntry, SftpEntryKind, SftpResponse, TransferProgress,
 };
@@ -73,14 +73,14 @@ pub async fn sftp_task_with_initial_path(
     host: String,
     port: u16,
     username: String,
-    auth: ResolvedAuth,
+    auth: DeferredAuth,
     cmd_rx: mpsc::UnboundedReceiver<SftpCommand>,
     resp_tx: mpsc::UnboundedSender<SftpResponse>,
     cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     auth_prompt: std::sync::Arc<AuthPromptBridge>,
     host_key_policy: crate::ssh::HostKeyPolicy,
     initial_path: Option<String>,
-    proxy: Option<ResolvedProxy>,
+    proxy: DeferredProxy,
 ) {
     sftp_task_inner(
         host,
@@ -104,13 +104,13 @@ pub async fn sftp_task(
     host: String,
     port: u16,
     username: String,
-    auth: ResolvedAuth,
+    auth: DeferredAuth,
     cmd_rx: mpsc::UnboundedReceiver<SftpCommand>,
     resp_tx: mpsc::UnboundedSender<SftpResponse>,
     cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     auth_prompt: std::sync::Arc<AuthPromptBridge>,
     host_key_policy: crate::ssh::HostKeyPolicy,
-    proxy: Option<ResolvedProxy>,
+    proxy: DeferredProxy,
 ) {
     sftp_task_inner(
         host,
@@ -134,16 +134,21 @@ async fn sftp_task_inner(
     host: String,
     port: u16,
     username: String,
-    auth: ResolvedAuth,
+    auth: DeferredAuth,
     mut cmd_rx: mpsc::UnboundedReceiver<SftpCommand>,
     resp_tx: mpsc::UnboundedSender<SftpResponse>,
     cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     auth_prompt: std::sync::Arc<AuthPromptBridge>,
     host_key_policy: crate::ssh::HostKeyPolicy,
     initial_path: Option<String>,
-    proxy: Option<ResolvedProxy>,
+    proxy: DeferredProxy,
 ) {
     const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+    // Secret loads (keychain spawns, key-file reads) run here in the connect
+    // task, never on the UI thread.
+    let auth = crate::config::resolve_deferred_auth(&auth);
+    let proxy = crate::config::resolve_deferred_proxy(&proxy);
 
     // Helper: check if the user cancelled
     let cancelled = || cancel_flag.load(std::sync::atomic::Ordering::Relaxed);
@@ -665,7 +670,7 @@ async fn list_dir_entries(
         .await
         .map_err(|e| format!("Failed to list directory: {}", e))?;
 
-    let mut entries: Vec<SftpEntry> = read_dir
+    let entries: Vec<SftpEntry> = read_dir
         .map(|entry| {
             let meta = entry.metadata();
             let ft = entry.file_type();
@@ -687,14 +692,22 @@ async fn list_dir_entries(
         })
         .collect();
 
-    // Sort: directories first (alphabetical), then files (alphabetical)
-    entries.sort_by(|a, b| {
-        let a_dir = a.kind == SftpEntryKind::Directory;
-        let b_dir = b.kind == SftpEntryKind::Directory;
-        b_dir
-            .cmp(&a_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    // Sort: directories first (alphabetical), then files (alphabetical).
+    // Decorate-sort-undecorate: the case-folded key is computed once per
+    // entry instead of two heap Strings per comparison (O(n log n)
+    // comparisons churned tens of MB of allocations on 10k-entry listings).
+    let mut decorated: Vec<(SftpEntry, (u8, String))> = entries
+        .into_iter()
+        .map(|e| {
+            let key = (
+                u8::from(e.kind != SftpEntryKind::Directory),
+                e.name.to_lowercase(),
+            );
+            (e, key)
+        })
+        .collect();
+    decorated.sort_by(|a, b| a.1.cmp(&b.1));
+    let entries: Vec<SftpEntry> = decorated.into_iter().map(|(e, _)| e).collect();
     Ok(entries)
 }
 

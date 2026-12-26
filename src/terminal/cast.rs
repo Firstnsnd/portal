@@ -130,8 +130,19 @@ impl CastRecorder {
         if self.failed {
             return;
         }
-        let event = serde_json::json!([self.start.elapsed().as_secs_f64(), kind, data]);
-        if writeln!(self.writer, "{event}").is_err() {
+        // Hand-rolled NDJSON line. The old `serde_json::json!` + Display path
+        // built a full Value tree per chunk (String clone, Vec allocs) just
+        // to emit one small array — the fixed event shape can be written
+        // directly for a few times less per-MB overhead while recording.
+        let result = (|| -> std::io::Result<()> {
+            write!(self.writer, "[{}", self.start.elapsed().as_secs_f64())?;
+            self.writer.write_all(b",\"")?;
+            self.writer.write_all(kind.as_bytes())?;
+            self.writer.write_all(b"\",")?;
+            write_json_escaped(&mut self.writer, data)?;
+            self.writer.write_all(b"]\n")
+        })();
+        if result.is_err() {
             // A half-failed recording is not worth UI noise: stop writing and
             // log once; Drop still flushes what made it to the buffer.
             self.failed = true;
@@ -165,6 +176,42 @@ impl Drop for CastRecorder {
         // Best-effort flush on drop (session closed, tab closed, reconnect).
         let _ = self.writer.flush();
     }
+}
+
+/// Write `s` as a JSON string literal (RFC 8259 escaping: quote, backslash,
+/// and C0 controls; everything else passes through as raw UTF-8 — matching
+/// what `serde_json` emitted). Splits at escape boundaries, so runs of
+/// ordinary bytes are written in one call.
+fn write_json_escaped<W: std::io::Write>(w: &mut W, s: &str) -> std::io::Result<()> {
+    w.write_all(b"\"")?;
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        // Escape arms only match ASCII (< 0x80), so slicing at these
+        // positions is always a valid UTF-8 boundary.
+        let esc: &[u8] = match b {
+            b'"' => b"\\\"",
+            b'\\' => b"\\\\",
+            b'\n' => b"\\n",
+            b'\r' => b"\\r",
+            b'\t' => b"\\t",
+            0x08 => b"\\b",
+            0x0C => b"\\f",
+            b if b < 0x20 => {
+                w.write_all(&bytes[start..i])?;
+                start = i + 1;
+                write!(w, "\\u{:04x}", b)?;
+                continue;
+            }
+            _ => continue,
+        };
+        w.write_all(&bytes[start..i])?;
+        start = i + 1;
+        w.write_all(esc)?;
+    }
+    w.write_all(&bytes[start..])?;
+    w.write_all(b"\"")?;
+    Ok(())
 }
 
 /// Directory where recordings are stored — also the target of the replay

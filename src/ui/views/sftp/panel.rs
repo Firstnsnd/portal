@@ -276,10 +276,7 @@ pub fn render_file_panel(
     );
 
     // Keyboard handling (only for active panel and no other UI wants keyboard input and editor is not open)
-    if is_active_panel
-        && !visible.is_empty()
-        && !ui.ctx().wants_keyboard_input()
-        && !editor_is_open
+    if is_active_panel && !visible.is_empty() && !ui.ctx().wants_keyboard_input() && !editor_is_open
     {
         let modifiers = ui.ctx().input(|i| i.modifiers);
         let cmd = modifiers.command; // Cmd on macOS, Ctrl on others
@@ -345,9 +342,11 @@ pub fn render_file_panel(
     // are laid out, formatted, and painted each frame (large directories no
     // longer pay O(all rows) per frame).
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
-        egui::ScrollArea::vertical()
-            .id_salt(panel_id)
-            .show_rows(ui, row_height, visible.len(), |ui, rows| {
+        egui::ScrollArea::vertical().id_salt(panel_id).show_rows(
+            ui,
+            row_height,
+            visible.len(),
+            |ui, rows| {
                 for i in rows {
                     let vi = visible[i];
                     let entry = &entries[vi as usize];
@@ -580,7 +579,8 @@ pub fn render_file_panel(
                 } else if blank_resp.clicked() {
                     *selection_action = Some(SelectionAction::DeselectAll);
                 }
-            });
+            },
+        );
     });
 
     // Status bar at the bottom
@@ -589,8 +589,7 @@ pub fn render_file_panel(
             .rect_filled(status_rect, 0.0, theme.bg_secondary);
 
         let sel_count = selection.count();
-        let visible_entries =
-            || visible.iter().filter_map(|&vi| entries.get(vi as usize));
+        let visible_entries = || visible.iter().filter_map(|&vi| entries.get(vi as usize));
         let dir_count = visible_entries()
             .filter(|e| e.kind == SftpEntryKind::Directory)
             .count();

@@ -1,7 +1,7 @@
 //! Tab management functionality for PortalApp
 
 use super::PortalApp;
-use crate::config::{resolve_auth, resolve_proxy, HostEntry, ResolvedAuth};
+use crate::config::{classify_auth, classify_proxy, HostEntry};
 use crate::ssh::JumpHostInfo;
 use crate::ui::pane::{PaneNode, SplitDirection, Tab};
 use crate::ui::types::{
@@ -147,16 +147,16 @@ impl PortalApp {
     pub(crate) fn resolve_jump_host(&self, host: &HostEntry) -> Option<JumpHostInfo> {
         let jump_name = host.jump_host.as_ref()?;
         let jump_entry = self.hosts.iter().find(|h| &h.name == jump_name)?;
-        let jump_auth = resolve_auth(jump_entry, &self.credentials);
-        if matches!(jump_auth, ResolvedAuth::None) {
-            return None;
-        }
         Some(JumpHostInfo {
             host: jump_entry.host.clone(),
             port: jump_entry.port,
             username: TerminalSession::get_effective_username(&jump_entry.username),
-            auth: jump_auth,
-            proxy: resolve_proxy(jump_entry),
+            // Classified only; secrets (and the jump proxy password) resolve
+            // inside the connect task. A jump host whose credentials are
+            // missing fails the connect loudly there instead of being
+            // silently bypassed here.
+            auth: classify_auth(jump_entry, &self.credentials),
+            proxy: classify_proxy(jump_entry),
         })
     }
 
@@ -167,8 +167,9 @@ impl PortalApp {
 
     /// Add a new SSH terminal tab to a specific window
     pub fn add_tab_ssh_to_window(&mut self, window_idx: usize, host: &HostEntry) {
-        // First, collect all data needed before borrowing windows
-        let auth = resolve_auth(host, &self.credentials);
+        // First, collect all data needed before borrowing windows. Only the
+        // cheap classification runs here — secrets load in the connect task.
+        let auth = classify_auth(host, &self.credentials);
         let jump = self.resolve_jump_host(host);
         let session = TerminalSession::new_ssh(host, auth, &self.runtime, jump);
         let tab = Tab {
@@ -195,7 +196,16 @@ impl PortalApp {
         window.tabs.push(tab);
         window.active_tab = window.tabs.len() - 1;
         window.current_view = AppView::Terminal;
-        self.connection_history = crate::config::load_history();
+        // Mirror the record new_ssh just appended (off-thread) into the
+        // in-memory list directly — re-reading the file here raced the
+        // background write and paid a full read+parse per connect for a
+        // list the append already knows.
+        self.connection_history
+            .push(TerminalSession::connection_record(host));
+        if self.connection_history.len() > 200 {
+            let drain_count = self.connection_history.len() - 200;
+            self.connection_history.drain(..drain_count);
+        }
         self.mark_sessions_dirty();
     }
 
