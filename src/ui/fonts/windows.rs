@@ -28,7 +28,7 @@ pub fn install_platform_monospace(fonts: &mut egui::FontDefinitions) {
 /// Korean/Japanese coverage.
 pub fn cjk_font_candidates() -> Vec<String> {
     let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-    [
+    vec![
         format!("{system_root}\\Fonts\\msyh.ttc"),
         format!("{system_root}\\Fonts\\msyhbd.ttc"),
         format!("{system_root}\\Fonts\\simhei.ttf"),
