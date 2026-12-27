@@ -27,6 +27,7 @@ use crate::ui::views::sftp::editor::{
 use crate::ui::views::sftp::paste::{
     capture_clipboard, execute_paste, handle_clipboard_request, paste_target_ready,
 };
+use crate::ui::views::sftp::progress::{render_transfer_failed, FailedStripAction};
 use crate::ui::views::sftp::render_transfer_progress;
 use crate::ui::views::sftp::{apply_selection_action, render_breadcrumbs, render_file_panel};
 use crate::ui::views::sftp::{ClipboardRequest, DragPayload, MoveToDirRequest, SelectionAction};
@@ -41,6 +42,28 @@ fn visible_entry<'a>(
     i: usize,
 ) -> Option<&'a crate::sftp::SftpEntry> {
     visible.get(i).and_then(|&vi| entries.get(vi as usize))
+}
+
+/// Build the message body for the directory-transfer completion dialog:
+/// the skipped tally plus the capped per-file failure list.
+fn summary_dialog_message(
+    summary: &crate::sftp::TransferSummary,
+    language: &crate::ui::i18n::Language,
+) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if summary.files_skipped > 0 {
+        lines.push(language.tf("skipped_existing", &summary.files_skipped.to_string()));
+    }
+    if !summary.failed.is_empty() {
+        lines.push(language.t("failed_files").to_string());
+        for f in &summary.failed {
+            lines.push(format!("• {} — {}", f.path, f.error));
+        }
+    }
+    if summary.failed_beyond_cap > 0 {
+        lines.push(language.tf("and_more_files", &summary.failed_beyond_cap.to_string()));
+    }
+    lines.join("\n")
 }
 
 /// Render SFTP view for this window
@@ -1405,18 +1428,86 @@ pub fn render_sftp_view(
             }
         }
 
-        // Transfer progress bar
-        let mut should_cancel = false;
+        // Transfer progress bars + failed strips. Each remote panel gets its
+        // own bar anchored to its own half (two transfers can run at once);
+        // previously only the right panel showed one.
+        let mut cancel_right = false;
+        let mut cancel_left = false;
+        let mut failed_action_right = FailedStripAction::None;
+        let mut failed_action_left = FailedStripAction::None;
         if let Some(browser) = window.sftp_browser.as_ref() {
             if let Some(ref progress) = browser.transfer {
-                should_cancel =
-                    render_transfer_progress(ui, progress, available, cx.theme, &cx.language);
+                cancel_right = render_transfer_progress(
+                    ui,
+                    progress,
+                    right_panel_rect,
+                    cx.theme,
+                    &cx.language,
+                );
+            } else if let Some(ref failed) = browser.failed_transfer {
+                failed_action_right =
+                    render_transfer_failed(ui, failed, right_panel_rect, cx.theme, &cx.language);
             }
         }
-        if should_cancel {
+        if let Some(browser) = window.sftp_browser_left.as_ref() {
+            if let Some(ref progress) = browser.transfer {
+                cancel_left =
+                    render_transfer_progress(ui, progress, left_panel_rect, cx.theme, &cx.language);
+            } else if let Some(ref failed) = browser.failed_transfer {
+                failed_action_left =
+                    render_transfer_failed(ui, failed, left_panel_rect, cx.theme, &cx.language);
+            }
+        }
+        if cancel_right {
             if let Some(ref mut b) = window.sftp_browser.as_mut() {
                 b.cancel_transfer();
             }
+        }
+        if cancel_left {
+            if let Some(ref mut b) = window.sftp_browser_left.as_mut() {
+                b.cancel_transfer();
+            }
+        }
+        match failed_action_right {
+            FailedStripAction::Resume => {
+                if let Some(ref mut b) = window.sftp_browser.as_mut() {
+                    b.resume_failed_transfer();
+                }
+            }
+            FailedStripAction::Dismiss => {
+                if let Some(ref mut b) = window.sftp_browser.as_mut() {
+                    b.dismiss_failed_transfer();
+                }
+            }
+            FailedStripAction::None => {}
+        }
+        match failed_action_left {
+            FailedStripAction::Resume => {
+                if let Some(ref mut b) = window.sftp_browser_left.as_mut() {
+                    b.resume_failed_transfer();
+                }
+            }
+            FailedStripAction::Dismiss => {
+                if let Some(ref mut b) = window.sftp_browser_left.as_mut() {
+                    b.dismiss_failed_transfer();
+                }
+            }
+            FailedStripAction::None => {}
+        }
+
+        // Directory-transfer completion: surface the failure tally as the
+        // shared error dialog (shown once; skipped-only completions are
+        // routine and stay silent).
+        let summary_dialog = window
+            .sftp_browser
+            .iter_mut()
+            .chain(window.sftp_browser_left.iter_mut())
+            .find_map(|b| b.take_completed_summary().map(|s| (s, b)));
+        if let Some((summary, _)) = summary_dialog {
+            window.sftp_error_dialog = Some(SftpErrorDialog {
+                title: cx.language.t("transfer_incomplete").to_string(),
+                message: summary_dialog_message(&summary, &cx.language),
+            });
         }
     }
 

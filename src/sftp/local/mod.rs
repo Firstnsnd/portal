@@ -15,7 +15,7 @@ pub use unix::{entry_permissions, is_hidden};
 #[cfg(windows)]
 pub use windows::{entry_permissions, is_hidden};
 
-use crate::sftp::types::{SftpEntry, SftpEntryKind};
+use crate::sftp::types::{is_transfer_artifact, SftpEntry, SftpEntryKind};
 
 /// Directory read + entry build + decorate-sort. The single listing
 /// implementation, shared by the synchronous and the background refresh.
@@ -25,6 +25,11 @@ fn list_dir(path: &str, show_hidden_files: bool) -> Vec<SftpEntry> {
         for dir_entry in read_dir.flatten() {
             let name = dir_entry.file_name().to_string_lossy().to_string();
             let meta = dir_entry.metadata().ok();
+            // Transfer artifacts (in-flight upload parts, resume sidecars)
+            // are never listed, regardless of the hidden-files toggle.
+            if is_transfer_artifact(&name) {
+                continue;
+            }
             // Hidden entries are dropped here (not at render time) so the
             // per-OS predicate has the metadata it needs.
             if !show_hidden_files && is_hidden(&name, meta.as_ref()) {

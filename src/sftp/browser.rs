@@ -7,7 +7,8 @@ use tokio::sync::mpsc;
 use crate::config::{DeferredAuth, DeferredProxy};
 use crate::sftp::selection::FileSelection;
 use crate::sftp::types::{
-    SftpCommand, SftpConnectionState, SftpEntry, SftpResponse, TransferProgress,
+    FailedTransfer, SftpCommand, SftpConnectionState, SftpEntry, SftpResponse, TransferPhase,
+    TransferProgress, TransferSummary,
 };
 
 /// SFTP file browser state, driven from the GUI
@@ -18,6 +19,12 @@ pub struct SftpBrowser {
     pub current_path: String,
     pub entries: Vec<SftpEntry>,
     pub transfer: Option<TransferProgress>,
+    /// A transfer that failed for good; shown as a failed-strip with Resume
+    /// until resumed or dismissed. Cleared on success and on navigation.
+    pub failed_transfer: Option<FailedTransfer>,
+    /// Summary of a directory transfer that just completed, for the
+    /// completion dialog (only surfaced when files failed).
+    pub completed_summary: Option<TransferSummary>,
     pub host_name: String,
     pub selection: FileSelection,
     pub path_input: String,
@@ -29,6 +36,7 @@ pub struct SftpBrowser {
     runtime: tokio::runtime::Handle,
     conn_host: String,
     conn_port: u16,
+    conn_keepalive_interval: u32,
     conn_username: String,
     conn_auth: DeferredAuth,
     conn_proxy: DeferredProxy,
@@ -39,10 +47,12 @@ pub struct SftpBrowser {
 
 impl SftpBrowser {
     /// Spawn a new SFTP connection task and return the browser handle.
+    #[allow(clippy::too_many_arguments)]
     pub fn connect(
         runtime: &tokio::runtime::Runtime,
         host: String,
         port: u16,
+        keepalive_interval: u32,
         username: String,
         auth: DeferredAuth,
         host_name: String,
@@ -58,6 +68,7 @@ impl SftpBrowser {
         runtime.spawn(crate::sftp::task::sftp_task(
             host.clone(),
             port,
+            keepalive_interval,
             username.clone(),
             auth.clone(),
             cmd_rx,
@@ -75,6 +86,8 @@ impl SftpBrowser {
             current_path: String::new(),
             entries: Vec::new(),
             transfer: None,
+            failed_transfer: None,
+            completed_summary: None,
             host_name: host_name.clone(),
             selection: FileSelection::default(),
             path_input: String::new(),
@@ -85,6 +98,7 @@ impl SftpBrowser {
             runtime: runtime.handle().clone(),
             conn_host: host,
             conn_port: port,
+            conn_keepalive_interval: keepalive_interval,
             conn_username: username,
             conn_auth: auth,
             conn_proxy: proxy,
@@ -104,14 +118,38 @@ impl SftpBrowser {
                     self.state = SftpConnectionState::Connected;
                 }
                 SftpResponse::Progress(p) => {
-                    self.transfer = Some(p);
+                    // A Reconnecting snapshot zeroes the byte counters; merge
+                    // its phase into the last-known progress so the frozen
+                    // bar holds its position during recovery.
+                    if let (Some(existing), TransferPhase::Reconnecting { .. }) =
+                        (&self.transfer, &p.phase)
+                    {
+                        let mut merged = existing.clone();
+                        merged.phase = p.phase;
+                        self.transfer = Some(merged);
+                    } else {
+                        self.transfer = Some(p);
+                    }
                 }
-                SftpResponse::TransferComplete => {
+                SftpResponse::TransferComplete { summary } => {
                     self.transfer = None;
+                    // Success clears any stale failed-strip for this panel.
+                    self.failed_transfer = None;
+                    // Completion dialog only when some files failed;
+                    // skipped-only means routine (already-present targets).
+                    self.completed_summary = summary.filter(|s| s.files_failed > 0);
                     // Refresh current directory after transfer
                     let _ = self
                         .cmd_tx
                         .send(SftpCommand::ListDir(self.current_path.clone()));
+                }
+                SftpResponse::TransferFailed { error, job } => {
+                    // Retries exhausted (or a final error): park the job so
+                    // the UI can offer one-click Resume; partial artifacts
+                    // stay on disk either way.
+                    log::error!("SFTP transfer failed: {}", error);
+                    self.failed_transfer = Some(FailedTransfer { job, error });
+                    self.transfer = None;
                 }
                 SftpResponse::OperationComplete => {
                     // Refresh current directory after rename/delete/mkdir
@@ -173,6 +211,7 @@ impl SftpBrowser {
             .spawn(crate::sftp::task::sftp_task_with_initial_path(
                 self.conn_host.clone(),
                 self.conn_port,
+                self.conn_keepalive_interval,
                 self.conn_username.clone(),
                 self.conn_auth.clone(),
                 cmd_rx,
@@ -206,6 +245,8 @@ impl SftpBrowser {
     /// Navigate to a directory path.
     pub fn navigate(&mut self, path: &str) {
         self.ensure_reconnected();
+        self.failed_transfer = None;
+        self.completed_summary = None;
         let _ = self.cmd_tx.send(SftpCommand::ListDir(path.to_string()));
     }
 
@@ -353,6 +394,27 @@ impl SftpBrowser {
         self.cancel_flag
             .store(true, std::sync::atomic::Ordering::Relaxed);
         self.transfer = None;
+    }
+
+    /// Re-issue a failed transfer. Works whether the task is still alive
+    /// (it stays in its command loop after `TransferFailed`) or the
+    /// connection died (lazy reconnect first).
+    pub fn resume_failed_transfer(&mut self) {
+        let Some(failed) = self.failed_transfer.take() else {
+            return;
+        };
+        self.ensure_reconnected();
+        let _ = self.cmd_tx.send(SftpCommand::from(failed.job));
+    }
+
+    /// Drop the failed-strip without resuming.
+    pub fn dismiss_failed_transfer(&mut self) {
+        self.failed_transfer = None;
+    }
+
+    /// Consume the completed-transfer summary (shown once as a dialog).
+    pub fn take_completed_summary(&mut self) -> Option<TransferSummary> {
+        self.completed_summary.take()
     }
 
     /// Toggle visibility of hidden files (files starting with .).

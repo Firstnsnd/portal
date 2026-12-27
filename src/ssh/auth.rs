@@ -227,17 +227,24 @@ pub async fn connect_and_authenticate(
     port: u16,
     username: &str,
     auth: &ResolvedAuth,
-    _keepalive_interval: u32,
+    keepalive_interval: u32,
     _agent_forwarding: bool,
     bridge: &AuthPromptBridge,
     remote_forwards: Arc<Mutex<Vec<PortForwardConfig>>>,
     proxy: Option<&crate::config::ResolvedProxy>,
 ) -> Result<russh::client::Handle<SshClient>, String> {
+    // Honor the configured keepalive interval (0 = off). The probe budget is
+    // 3 missed keepalives before russh declares the connection dead.
+    let keepalive = if keepalive_interval > 0 {
+        Some((Duration::from_secs(keepalive_interval as u64), 3))
+    } else {
+        None
+    };
     let mut handle = open_ssh_connection(
         host,
         port,
         HostKeyPolicy::Learn,
-        Some((Duration::from_secs(15), 30)),
+        keepalive,
         remote_forwards,
         proxy,
     )

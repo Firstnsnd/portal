@@ -30,8 +30,8 @@ pub use local::LocalBrowser;
 pub use selection::FileSelection;
 #[allow(unused_imports)]
 pub use types::{
-    safe_download_name, SftpCommand, SftpConnectionState, SftpEntry, SftpEntryKind, SftpResponse,
-    TransferProgress,
+    safe_download_name, FailedTransfer, SftpCommand, SftpConnectionState, SftpEntry, SftpEntryKind,
+    SftpResponse, TransferJob, TransferPhase, TransferProgress, TransferSummary,
 };
 // Task entry points (integration tests drive these directly with the
 // AcceptAll host-key policy against mock servers).

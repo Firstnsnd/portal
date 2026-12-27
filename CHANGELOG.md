@@ -2,6 +2,16 @@
 
 All notable changes to Portal will be documented in this file.
 
+## [0.19.18] - 2026-12-27
+
+### Added
+
+- **SFTP transfer resilience: auto-reconnect with full resume** - Large transfers no longer die with the connection. Every transfer runs inside a recovery loop: on a dropped link the task backs off exponentially (2/4/8/16/30 s ±20 % jitter, 5 attempts, cancellable at every step), re-establishes the transport (auth bounded to 60 s), and re-issues the *same job* — downloads continue from the `.portal-partial` sidecar's offset, uploads continue inside a `.filepart` temp name against the `.portal-upart` identity marker (size + mtime + target must all match, else a fresh start; a part already holding the full size finalizes without recopying), and directory transfers walk their queue again with already-matching targets skipped by size while collecting per-file failures (details capped at 5, everything counted) instead of aborting the queue. The progress bar shows the recovery as a **Reconnecting attempt n/5** phase (frozen bar in the warning color, speed/ETA read `--`); when retries exhaust, a failed strip appears at the panel's bottom with the job name, the error, and one-click **Resume** (re-issues the parked job over the same or a lazily re-established connection) or dismiss. Directory completions with failures surface a tally dialog (skipped count, failed files, "…and N more"); skipped-only completions stay silent. Uploads now shield identity end-to-end — the destination never shows a half-written file — and fsync-before-rename/close replaces the old fire-and-forget close; the completion rename is remove-then-rename (plain SFTPv3 rename refuses existing targets; posix-rename is unreachable through russh-sftp's session). Transfer artifact names (`.filepart`, `.portal-partial`, `.portal-upart`) are filtered from both panels' listings regardless of the hidden-files toggle. The SFTP connection path finally honors the settings' keepalive interval (previously hardcoded; the terminal's keepalive probe cap drops 30 → 3 to detect dead NATs sooner).
+
+### Fixed
+
+- **The left SFTP panel never showed a transfer progress bar** - Only the right panel rendered one (and on the full-view rect, not its own half). Both remote panels now render their own progress bar and failed strip anchored to their own panel rect, so two transfers can be watched (and cancelled/resumed) independently.
+
 ## [0.19.13] - 2026-12-25
 
 ### Added
