@@ -1,6 +1,6 @@
 [package]
 name = "portal"
-version = "0.19.18"
+version = "0.19.19"
 edition = "2021"
 description = "A modern terminal emulator with GUI"
 
@@ -77,6 +77,8 @@ pageant = "0.2"
 windows = { version = "0.62", features = [
     "Win32_Foundation",         # HANDLE, CloseHandle, WAIT_OBJECT_0, ERROR_*
     "Win32_System_Console",     # Create/Resize/ClosePseudoConsole, COORD
+    "Win32_System_SystemInformation", # GetTickCount — attention module (system idle)
+    "Win32_UI_Input_KeyboardAndMouse", # GetLastInputInfo/LASTINPUTINFO — attention module
     "Win32_System_Threading",   # CreateProcessW, STARTUPINFOEXW, proc-thread attributes,
                                 # WaitForSingleObject, TerminateProcess, GetExitCodeProcess
     "Win32_System_Pipes",       # CreatePipe
@@ -89,6 +91,9 @@ windows = { version = "0.62", features = [
                                 # separate Logon feature exists)
     "Win32_Security_Credentials", # CredRead/Write/DeleteW — Credential Manager keychain backend
     "Win32_System_Registry",      # RegCreateKeyExW etc — Explorer context-menu integration
+    "Win32_System_Com",           # CoInitializeEx — WinRT toast (notify module)
+    "UI_Notifications",           # ToastNotificationManager — notify module
+    "Data_Xml_Dom",               # XmlDocument (toast content) — notify module
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -97,6 +102,16 @@ windows = { version = "0.62", features = [
 # encryption (no system OpenSSL); vendored: statically linked libdbus, so no
 # system -dev packages are needed at build time.
 keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust", "vendored"] }
+# Attention module (system idle), per session type:
+# x11-dl dlopens libX11/libXss at runtime — no build-time linkage, machines
+# without them answer "unknown" instead of failing.
+x11-dl = "2"
+# Wayland ext-idle-notify-v1 (freedesktop standard idle notification).
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging"] }
+# Desktop notifications (org.freedesktop.Notifications over zbus; pure Rust,
+# no GTK linkage) — notify module.
+notify-rust = "4"
 
 [build-dependencies]
 # Windows VERSIONINFO + icon embedding (see build.rs). Only `compile()` needs
@@ -106,7 +121,7 @@ winresource = "0.1"
 [package.metadata.bundle]
 name = "Portal"
 identifier = "com.portal.app"
-version = "0.19.18"
+version = "0.19.19"
 copyright = "Copyright © 2024 Portal"
 category = "public.app-category.developer-tools"
 short_description = "A modern terminal emulator with GUI"
