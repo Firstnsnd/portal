@@ -863,8 +863,10 @@ mod tests {
         fn capture_to_message_uses_counts_for_directories() {
             let lang = Language::English;
             let p = TransferProgress::preparing("last-walked.txt", false);
-            let mut s = TransferSummary::default();
-            s.files_total = 4;
+            let mut s = TransferSummary {
+                files_total: 4,
+                ..TransferSummary::default()
+            };
             s.push_failed("/locked", "denied");
             let n = TransferNotice::from_complete(Some(&p), Some(&s)).unwrap();
             let msg = transfer_message(&lang, &n);

@@ -382,6 +382,12 @@ impl PortalApp {
                 ipc::IpcRequest::OpenWindow(path) => {
                     if let Some(cwd) = path.to_str() {
                         self.open_local_window_here(cwd);
+                        // Front the app: a window created while Portal sits
+                        // inactive in the background stays behind otherwise,
+                        // and Focus doubles as activate-inside-winit.
+                        if let Some(w) = self.windows.last() {
+                            ctx.send_viewport_cmd_to(w.viewport_id, egui::ViewportCommand::Focus);
+                        }
                     }
                 }
             }
