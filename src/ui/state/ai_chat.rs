@@ -88,6 +88,12 @@ pub struct AiChatState {
     /// Draft saved when history recall starts, restored when navigating past
     /// the newest entry.
     pub history_draft: Option<String>,
+    /// The run phase this scan last observed, for the job-notification
+    /// completion edge (prev running → cur Idle/Failed). Written every frame
+    /// by `poll_agent_notifications`; lives here so it travels with the tab
+    /// when the tab detaches to another window, and so a closed tab takes
+    /// its state with it — no map on `PortalApp` to go stale.
+    pub last_seen_phase: crate::agent::types::AgentPhase,
 }
 
 /// Cap on [`AiChatState::input_history`] — oldest entries drop first.
@@ -127,6 +133,7 @@ impl Default for AiChatState {
             input_history: Vec::new(),
             history_pos: None,
             history_draft: None,
+            last_seen_phase: crate::agent::types::AgentPhase::Idle,
         }
     }
 }

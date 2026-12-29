@@ -200,6 +200,10 @@ pub fn run_agent_loop(
         s.status = RunStatus::Streaming;
         s.error = None;
         s.decisions = Some(decision_tx);
+        // Run clock + clear any residue from a previous run that ended in a
+        // user stop (same reason `begin_ai_turn` resets the abort flag).
+        s.started_at = Some(std::time::Instant::now());
+        s.stopped_by_user = false;
     }
     repaint();
 
@@ -847,6 +851,9 @@ fn finalize_stopped(handle: &AgentRunHandle) {
     });
     s.status = RunStatus::Idle;
     s.decisions = None;
+    // Mark the stop as user-caused: the completion scan routes on the
+    // Idle edge, and a run the user ended themselves is not news.
+    s.stopped_by_user = true;
     repaint();
 }
 
@@ -1217,6 +1224,8 @@ mod tests {
             TranscriptEntry::Assistant { .. }
         ));
         assert_eq!(s.status, RunStatus::Idle);
+        // The stop is user-caused — the completion scan must suppress it.
+        assert!(s.stopped_by_user);
     }
 
     /// A provider that raises the run's abort flag mid-request and then
@@ -1257,6 +1266,7 @@ mod tests {
         assert_eq!(s.status, RunStatus::Idle);
         assert!(s.error.is_none());
         assert!(s.streaming_text.is_none());
+        assert!(s.stopped_by_user);
         assert!(matches!(
             s.entries.last().unwrap(),
             TranscriptEntry::Assistant { .. } // the "Stopped by user." note
@@ -1322,6 +1332,10 @@ mod tests {
             other => panic!("expected tool results, got {other:?}"),
         }
         assert_eq!(s.status, RunStatus::Idle);
+        // A run that ended on its own is not a user stop, and the run clock
+        // (used by the completion notification) must be set.
+        assert!(!s.stopped_by_user);
+        assert!(s.started_at.is_some());
     }
 
     #[test]

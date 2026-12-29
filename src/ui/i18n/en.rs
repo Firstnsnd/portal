@@ -430,7 +430,7 @@ pub fn tf(key: &str, arg: &str) -> String {
         "replay_none_for_host" => format!("No recordings for {arg} yet."),
         "zmodem_failed" => format!("Transfer failed: {}", arg),
         "required_fields_error" => format!("Required: {arg}"),
-        "job.notify.burst" => format!("{} long-running commands finished", arg),
+        "job.notify.burst" => format!("{} long-running tasks finished", arg),
         "job.notify.interrupted_detail" => format!("interrupted after {}", arg),
         _ => format!("{}: {}", key, arg),
     }
@@ -442,6 +442,14 @@ pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
         "job.notify.success" => format!("{} finished ({})", arg1, arg2),
         "job.notify.failed" => format!("{} — {}", arg1, arg2),
         "job.notify.exit_after" => format!("exit code {} after {}", arg1, arg2),
+        "job.notify.agent_success" => format!("Agent task in {} finished ({})", arg1, arg2),
+        "job.notify.agent_failed" => format!("Agent task in {} failed — {}", arg1, arg2),
+        "job.notify.sftp_upload" => format!("Uploaded {} ({})", arg1, arg2),
+        "job.notify.sftp_download" => format!("Downloaded {} ({})", arg1, arg2),
+        "job.notify.sftp_dir_upload" => format!("Uploaded {} files ({})", arg1, arg2),
+        "job.notify.sftp_dir_download" => format!("Downloaded {} files ({})", arg1, arg2),
+        "job.notify.sftp_upload_failed" => format!("Upload of {} failed — {}", arg1, arg2),
+        "job.notify.sftp_download_failed" => format!("Download of {} failed — {}", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

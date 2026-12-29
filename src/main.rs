@@ -218,8 +218,17 @@ impl eframe::App for PortalApp {
             }
         }
 
+        // ── Agent-run completion scan (all windows, hidden root included) ───────────────
+        // Runs after the render pass, so each window's `focused` flag is
+        // fresh from this frame; the runner's repaint-on-finalize
+        // guarantees this scan sees every completion.
+        self.poll_agent_notifications(ctx);
+
         // ── Poll SFTP browsers (per-window) ──────────────────────────────────────────────
         let mut sftp_active = false;
+        // Finished-transfer notices, parked with their window index and
+        // routed after the loop (the sink borrows self.windows).
+        let mut transfer_notices: Vec<(usize, sftp::TransferNotice)> = Vec::new();
         for window_idx in 0..self.windows.len() {
             let window = &mut self.windows[window_idx];
 
@@ -244,6 +253,9 @@ impl eframe::App for PortalApp {
                 // Park async editor reads; delivered after the borrow ends.
                 pending_content = browser.pending_file_content.take();
                 pending_too_large = browser.pending_file_too_large.take();
+                if let Some(n) = browser.pending_notice.take() {
+                    transfer_notices.push((window_idx, n));
+                }
             }
 
             // Handle async file read results for the editor
@@ -275,6 +287,9 @@ impl eframe::App for PortalApp {
                 // Park async editor reads; delivered after the borrow ends.
                 pending_content = browser.pending_file_content.take();
                 pending_too_large = browser.pending_file_too_large.take();
+                if let Some(n) = browser.pending_notice.take() {
+                    transfer_notices.push((window_idx, n));
+                }
             }
 
             // Handle async file read results for the editor
@@ -294,6 +309,19 @@ impl eframe::App for PortalApp {
         // active, since the app no longer repaints unconditionally.
         if sftp_active {
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+
+        // Route parked transfer notifications now that the browser borrow
+        // has ended. The last transfer's completion is exactly the case
+        // where nothing else will repaint — the routed burst schedules its
+        // own wake.
+        for (window_idx, notice) in transfer_notices {
+            let focused = self.window_focus(window_idx);
+            let Some(window) = self.windows.get(window_idx) else {
+                continue;
+            };
+            let viewport_key = window.viewport_id.0.value();
+            self.route_transfer_completion(ctx, viewport_key, focused, notice);
         }
     }
 

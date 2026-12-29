@@ -6,6 +6,7 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use super::diff::DiffView;
 use crate::llm::types::ChatItem;
@@ -145,6 +146,33 @@ pub enum RunStatus {
     Failed(String),
 }
 
+/// [`RunStatus`] with the [`RunStatus::Failed`] error payload stripped — the
+/// payload-carrying variant makes per-frame status comparison clone the error
+/// string, and the job-notification scan only cares about which phase the run
+/// is in, never what the error said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AgentPhase {
+    #[default]
+    Idle,
+    Streaming,
+    ExecutingTools,
+    WaitingApproval,
+    Failed,
+}
+
+impl RunStatus {
+    /// The payload-free phase of this status (see [`AgentPhase`]).
+    pub fn phase(&self) -> AgentPhase {
+        match self {
+            RunStatus::Idle => AgentPhase::Idle,
+            RunStatus::Streaming => AgentPhase::Streaming,
+            RunStatus::ExecutingTools => AgentPhase::ExecutingTools,
+            RunStatus::WaitingApproval => AgentPhase::WaitingApproval,
+            RunStatus::Failed(_) => AgentPhase::Failed,
+        }
+    }
+}
+
 /// Default cap on agent loop iterations (one model turn each).
 pub const MAX_AGENT_TURNS: usize = 15;
 
@@ -170,6 +198,13 @@ pub struct AgentRunState {
     pub decisions: Option<Sender<ApprovalDecision>>,
     /// Last error surfaced by the runner (transport, key, max turns…).
     pub error: Option<String>,
+    /// When the current run started (set once per run, at the first turn's
+    /// spawn). The job-notification scan reports how long the run took.
+    pub started_at: Option<Instant>,
+    /// The runner reached a terminal state because the user pressed Stop —
+    /// as opposed to the run finishing or failing on its own. A completion
+    /// the user caused themselves is not worth a notification.
+    pub stopped_by_user: bool,
 }
 
 /// Shared handle used by both the runner thread and the UI.
@@ -203,5 +238,29 @@ mod tests {
         assert!(s.pending.is_none());
         assert!(s.decisions.is_none());
         assert!(!s.auto_apply);
+        assert!(s.started_at.is_none());
+        assert!(!s.stopped_by_user);
+    }
+
+    #[test]
+    fn phase_strips_the_error_payload() {
+        // Every phase maps 1:1; Failed drops its error string so per-frame
+        // comparisons never clone.
+        assert_eq!(RunStatus::Idle.phase(), AgentPhase::Idle);
+        assert_eq!(RunStatus::Streaming.phase(), AgentPhase::Streaming);
+        assert_eq!(
+            RunStatus::ExecutingTools.phase(),
+            AgentPhase::ExecutingTools
+        );
+        assert_eq!(
+            RunStatus::WaitingApproval.phase(),
+            AgentPhase::WaitingApproval
+        );
+        assert_eq!(
+            RunStatus::Failed("boom".to_string()).phase(),
+            AgentPhase::Failed
+        );
+        // Default is Idle: a never-run state must not look like a phase change.
+        assert_eq!(AgentPhase::default(), AgentPhase::Idle);
     }
 }

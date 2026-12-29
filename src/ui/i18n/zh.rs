@@ -427,7 +427,7 @@ pub fn tf(key: &str, arg: &str) -> String {
         "replay_none_for_host" => format!("主机 {arg} 暂无录制。"),
         "zmodem_failed" => format!("传输失败：{}", arg),
         "required_fields_error" => format!("必填项未填写：{arg}"),
-        "job.notify.burst" => format!("{} 个长命令已完成", arg),
+        "job.notify.burst" => format!("{} 个长任务已完成", arg),
         "job.notify.interrupted_detail" => format!("已中断，用时 {}", arg),
         _ => format!("{}: {}", key, arg),
     }
@@ -439,6 +439,14 @@ pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
         "job.notify.success" => format!("{} 已完成（用时 {}）", arg1, arg2),
         "job.notify.failed" => format!("{} —— {}", arg1, arg2),
         "job.notify.exit_after" => format!("退出码 {}，用时 {}", arg1, arg2),
+        "job.notify.agent_success" => format!("{} 的智能体任务已完成（用时 {}）", arg1, arg2),
+        "job.notify.agent_failed" => format!("{} 的智能体任务失败 —— {}", arg1, arg2),
+        "job.notify.sftp_upload" => format!("已上传 {}（用时 {}）", arg1, arg2),
+        "job.notify.sftp_download" => format!("已下载 {}（用时 {}）", arg1, arg2),
+        "job.notify.sftp_dir_upload" => format!("已上传 {} 个文件（用时 {}）", arg1, arg2),
+        "job.notify.sftp_dir_download" => format!("已下载 {} 个文件（用时 {}）", arg1, arg2),
+        "job.notify.sftp_upload_failed" => format!("上传 {} 失败 —— {}", arg1, arg2),
+        "job.notify.sftp_download_failed" => format!("下载 {} 失败 —— {}", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

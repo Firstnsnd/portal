@@ -406,7 +406,7 @@ pub fn tf(key: &str, arg: &str) -> String {
         "replay_none_for_host" => format!("{arg} の録画はまだありません。"),
         "zmodem_failed" => format!("転送に失敗しました: {}", arg),
         "required_fields_error" => format!("必須項目が未入力です：{arg}"),
-        "job.notify.burst" => format!("長時間コマンド {}件が完了しました", arg),
+        "job.notify.burst" => format!("長時間タスク {}件が完了しました", arg),
                 "job.notify.interrupted_detail" => format!("中断されました（{}）", arg),
         _ => format!("{}: {}", key, arg),
     }
@@ -418,6 +418,26 @@ pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
         "job.notify.success" => format!("{} が完了しました（{}）", arg1, arg2),
         "job.notify.failed" => format!("{} —— {}", arg1, arg2),
         "job.notify.exit_after" => format!("終了コード {}（所要 {}）", arg1, arg2),
+        "job.notify.agent_success" => {
+            format!("{} のエージェントタスクが完了しました（{}）", arg1, arg2)
+        }
+        "job.notify.agent_failed" => {
+            format!("{} のエージェントタスクが失敗しました — {}", arg1, arg2)
+        }
+        "job.notify.sftp_upload" => format!("{} をアップロードしました（{}）", arg1, arg2),
+        "job.notify.sftp_download" => format!("{} をダウンロードしました（{}）", arg1, arg2),
+        "job.notify.sftp_dir_upload" => {
+            format!("{} 件のファイルをアップロードしました（{}）", arg1, arg2)
+        }
+        "job.notify.sftp_dir_download" => {
+            format!("{} 件のファイルをダウンロードしました（{}）", arg1, arg2)
+        }
+        "job.notify.sftp_upload_failed" => {
+            format!("{} のアップロードに失敗しました — {}", arg1, arg2)
+        }
+        "job.notify.sftp_download_failed" => {
+            format!("{} のダウンロードに失敗しました — {}", arg1, arg2)
+        }
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

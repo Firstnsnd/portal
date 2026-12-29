@@ -412,7 +412,7 @@ pub fn tf(key: &str, arg: &str) -> String {
         "replay_none_for_host" => format!("{arg} 녹화가 없습니다."),
         "zmodem_failed" => format!("전송 실패: {}", arg),
         "required_fields_error" => format!("필수 항목이 비어 있습니다: {arg}"),
-        "job.notify.burst" => format!("장기 실행 명령 {}개가 완료되었습니다", arg),
+        "job.notify.burst" => format!("장기 실행 작업 {}개가 완료되었습니다", arg),
         "job.notify.interrupted_detail" => format!("중단됨 ({})", arg),
         _ => format!("{}: {}", key, arg),
     }
@@ -424,6 +424,14 @@ pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
         "job.notify.success" => format!("{} 완료 ({})", arg1, arg2),
         "job.notify.failed" => format!("{} — {}", arg1, arg2),
         "job.notify.exit_after" => format!("종료 코드 {} ({})", arg1, arg2),
+        "job.notify.agent_success" => format!("{} 탭의 에이전트 작업 완료 ({})", arg1, arg2),
+        "job.notify.agent_failed" => format!("{} 탭의 에이전트 작업 실패 — {}", arg1, arg2),
+        "job.notify.sftp_upload" => format!("{} 업로드 완료 ({})", arg1, arg2),
+        "job.notify.sftp_download" => format!("{} 다운로드 완료 ({})", arg1, arg2),
+        "job.notify.sftp_dir_upload" => format!("파일 {}개 업로드 완료 ({})", arg1, arg2),
+        "job.notify.sftp_dir_download" => format!("파일 {}개 다운로드 완료 ({})", arg1, arg2),
+        "job.notify.sftp_upload_failed" => format!("{} 업로드 실패 — {}", arg1, arg2),
+        "job.notify.sftp_download_failed" => format!("{} 다운로드 실패 — {}", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

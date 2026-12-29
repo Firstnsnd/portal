@@ -188,6 +188,90 @@ impl TransferSummary {
     }
 }
 
+/// How a finished transfer ended — the notification-facing projection of the
+/// terminal response. `Partial` is a directory job that completed with some
+/// per-file failures; `Done` covers everything that finished cleanly
+/// (already-present skips included).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferOutcome {
+    Done,
+    Partial,
+    Failed,
+}
+
+/// One finished transfer, ready for the job-notification sink. Captured at
+/// the instant the terminal response arrives — the live progress snapshot
+/// its name/direction/duration come from is cleared right after.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferNotice {
+    /// File name for single-file jobs (directory failures echo the job's
+    /// own label; directory successes are count-based, see [`Self::dir_files`]).
+    pub name: String,
+    pub is_upload: bool,
+    /// Wall-clock duration of the job. Always `0` for failures: the echoed
+    /// job carries no start time, and the error text is the useful part.
+    pub secs: u64,
+    /// `Some(n)` for a directory job of n files — completion wording is
+    /// count-based because the progress slot at completion time names the
+    /// last file walked, not the directory.
+    pub dir_files: Option<usize>,
+    pub outcome: TransferOutcome,
+    /// Failure detail (`None` on success); the message surfaces its first line.
+    pub error: Option<String>,
+}
+
+impl TransferNotice {
+    /// From a successful completion. Returns `None` — no notice — when:
+    /// - `snapshot` is `None`: the UI's Cancel button cleared the progress
+    ///   slot before the response arrived, the only signal separating a
+    ///   user-cancelled single-file transfer from a real success;
+    /// - the summary says the job was cancelled (directory jobs report it
+    ///   there).
+    pub fn from_complete(
+        snapshot: Option<&TransferProgress>,
+        summary: Option<&TransferSummary>,
+    ) -> Option<Self> {
+        let progress = snapshot?;
+        if summary.is_some_and(|s| s.cancelled) {
+            return None;
+        }
+        // `summary` is `Some` exactly for directory jobs (single-file jobs
+        // pass `None`), so the count-based wording keys off its presence.
+        let (dir_files, outcome) = match summary {
+            Some(s) => (
+                Some(s.files_total),
+                if s.files_failed > 0 {
+                    TransferOutcome::Partial
+                } else {
+                    TransferOutcome::Done
+                },
+            ),
+            None => (None, TransferOutcome::Done),
+        };
+        Some(Self {
+            name: progress.filename.clone(),
+            is_upload: progress.is_upload,
+            secs: progress.started_at.elapsed().as_secs(),
+            dir_files,
+            outcome,
+            error: None,
+        })
+    }
+
+    /// From a failed transfer — the terminal response echoes the full job,
+    /// which knows its own name and direction.
+    pub fn from_failed(job: &TransferJob, error: &str) -> Self {
+        Self {
+            name: job.display_name().to_string(),
+            is_upload: job.is_upload(),
+            secs: 0,
+            dir_files: None,
+            outcome: TransferOutcome::Failed,
+            error: Some(error.to_string()),
+        }
+    }
+}
+
 /// A transfer job, self-describing so the task can re-issue it after a
 /// reconnect and the UI can offer one-click Resume after retries exhaust.
 #[derive(Clone, Debug)]
@@ -525,5 +609,80 @@ mod tests {
         };
         assert_eq!(copy.display_name(), "b.txt");
         assert!(!copy.is_upload());
+    }
+
+    /// Transfer notices: what the notification sink learns about a finished
+    /// transfer — and the two silence rules (user-cancelled single file,
+    /// cancelled directory job).
+    mod notice {
+        // Two glob hops don't transmit (`notice` → `tests` → `types`),
+        // so reach the production module directly.
+        use super::super::*;
+
+        #[test]
+        fn single_file_completion_carries_name_direction_duration() {
+            let p = TransferProgress::preparing("dump.tar", false);
+            let n = TransferNotice::from_complete(Some(&p), None).expect("success is a notice");
+            assert_eq!(n.name, "dump.tar");
+            assert!(!n.is_upload);
+            assert_eq!(n.dir_files, None);
+            assert_eq!(n.outcome, TransferOutcome::Done);
+            assert_eq!(n.error, None);
+            assert!(n.secs <= 1, "fresh clock, near-zero duration");
+        }
+
+        #[test]
+        fn directory_completion_is_count_based() {
+            let p = TransferProgress::preparing("last-file-walked.txt", true);
+            let mut s = TransferSummary::default();
+            s.files_total = 12;
+            s.files_done = 12;
+            let n = TransferNotice::from_complete(Some(&p), Some(&s)).expect("success");
+            // The snapshot's filename is the last file walked, not the dir —
+            // the count is what the message must use.
+            assert_eq!(n.dir_files, Some(12));
+            assert_eq!(n.outcome, TransferOutcome::Done);
+        }
+
+        #[test]
+        fn directory_with_failures_is_partial() {
+            let p = TransferProgress::preparing("x.txt", true);
+            let mut s = TransferSummary::default();
+            s.files_total = 5;
+            s.push_failed("/locked.bin", "permission denied");
+            let n = TransferNotice::from_complete(Some(&p), Some(&s)).expect("partial is a notice");
+            assert_eq!(n.outcome, TransferOutcome::Partial);
+            assert_eq!(n.dir_files, Some(5));
+        }
+
+        #[test]
+        fn missing_snapshot_suppresses_the_notice() {
+            // UI cancel cleared the progress slot before the response
+            // arrived: indistinguishable from a cancel, so no notice.
+            assert_eq!(TransferNotice::from_complete(None, None), None);
+        }
+
+        #[test]
+        fn cancelled_directory_suppresses_the_notice() {
+            let p = TransferProgress::preparing("x.txt", true);
+            let mut s = TransferSummary::default();
+            s.files_total = 3;
+            s.cancelled = true;
+            assert_eq!(TransferNotice::from_complete(Some(&p), Some(&s)), None);
+        }
+
+        #[test]
+        fn failure_echoes_the_job_label_and_error() {
+            let job = TransferJob::Download {
+                remote: "/srv/data/dump.tar".to_string(),
+                local: "/tmp/dump.tar".to_string(),
+            };
+            let n = TransferNotice::from_failed(&job, "connection lost");
+            assert_eq!(n.name, "dump.tar");
+            assert!(!n.is_upload);
+            assert_eq!(n.outcome, TransferOutcome::Failed);
+            assert_eq!(n.error.as_deref(), Some("connection lost"));
+            assert_eq!(n.secs, 0);
+        }
     }
 }

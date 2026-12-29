@@ -7,8 +7,8 @@ use tokio::sync::mpsc;
 use crate::config::{DeferredAuth, DeferredProxy};
 use crate::sftp::selection::FileSelection;
 use crate::sftp::types::{
-    FailedTransfer, SftpCommand, SftpConnectionState, SftpEntry, SftpResponse, TransferPhase,
-    TransferProgress, TransferSummary,
+    FailedTransfer, SftpCommand, SftpConnectionState, SftpEntry, SftpResponse, TransferNotice,
+    TransferPhase, TransferProgress, TransferSummary,
 };
 
 /// SFTP file browser state, driven from the GUI
@@ -25,6 +25,11 @@ pub struct SftpBrowser {
     /// Summary of a directory transfer that just completed, for the
     /// completion dialog (only surfaced when files failed).
     pub completed_summary: Option<TransferSummary>,
+    /// One finished-transfer notice for the job-notification sink, captured
+    /// in [`Self::poll`] and drained by the app's per-frame loop. A single
+    /// slot, overwritten — a queued batch of transfers notifies on the last
+    /// one observed, same as the progress bar already shows.
+    pub pending_notice: Option<TransferNotice>,
     pub host_name: String,
     pub selection: FileSelection,
     pub path_input: String,
@@ -88,6 +93,7 @@ impl SftpBrowser {
             transfer: None,
             failed_transfer: None,
             completed_summary: None,
+            pending_notice: None,
             host_name: host_name.clone(),
             selection: FileSelection::default(),
             path_input: String::new(),
@@ -132,6 +138,15 @@ impl SftpBrowser {
                     }
                 }
                 SftpResponse::TransferComplete { summary } => {
+                    // Capture the notification while the progress snapshot
+                    // is still alive — it is this arm's source of name,
+                    // direction, and duration. `None` (user-cancelled
+                    // single file, or a cancelled directory summary)
+                    // deliberately clears any older notice too.
+                    let snapshot = self.transfer.clone();
+                    self.pending_notice =
+                        TransferNotice::from_complete(snapshot.as_ref(), summary.as_ref())
+                            .or(self.pending_notice.take());
                     self.transfer = None;
                     // Success clears any stale failed-strip for this panel.
                     self.failed_transfer = None;
@@ -148,6 +163,7 @@ impl SftpBrowser {
                     // the UI can offer one-click Resume; partial artifacts
                     // stay on disk either way.
                     log::error!("SFTP transfer failed: {}", error);
+                    self.pending_notice = Some(TransferNotice::from_failed(&job, &error));
                     self.failed_transfer = Some(FailedTransfer { job, error });
                     self.transfer = None;
                 }
