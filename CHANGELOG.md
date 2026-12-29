@@ -2,6 +2,17 @@
 
 All notable changes to Portal will be documented in this file.
 
+## [0.19.20] - 2026-12-29
+
+### Added
+
+- **Agent runs and SFTP transfers now feed the job-notification system** - The completion notices previously covered only terminal commands (OSC 133 shell integration), so an AI agent writing files or an SFTP transfer finishing while Portal sat in the tray produced nothing — agent file writes go through direct file I/O and never touch the shell, so the terminal's detection layer cannot see them. Both sources now share the same sink: the same focus matrix (unfocused → OS notification with click-through, focused on another tab → in-app toast, focused on the job's own tab → silent), the 2 s OS-side burst coalescing, the click-through activation, and the Settings master switch. The agent source detects completion as an edge between payload-free phases (Idle / Streaming / ExecutingTools / WaitingApproval / Failed) sampled per tab every frame — comparing `is_running()` would swallow the failure edge, because it counts `Failed` as still running — and the last-seen phase lives on the tab's shared state so it travels intact when the tab detaches to another window. A run the user stopped themselves stays silent (`stopped_by_user`, set in the stop finalizer, cleared at run start); a success arrives at the Info level with the elapsed time, a failure at the Error level (time-sensitive / urgent where the OS offers it) with the error's first line. Waiting on an approval dialog is not a completion and says nothing (an approval-arrival notice is a separate future project). The SFTP source classifies outcomes: a finished file names itself with its duration (Info), a finished directory speaks in file counts — the progress slot's filename at completion time is the last file walked, not the directory; a directory with some failed files arrives as a Warning with the tally, and an exhausted transfer as Error with the error's first line. Cancellations stay silent: a single-file cancel clears the progress slot before the completion event, and that missing snapshot *is* the suppression rule, while directory cancels arrive flagged and are dropped; connection drops are connection events, not transfer completions, and deliberately say nothing. The master switch gates delivery only, never the scan — the per-tab phase tracker keeps advancing while disabled, so re-enabling never replays stale completions.
+
+### Changed
+
+- **The burst summary no longer says "commands"** - With agent runs and SFTP transfers joining the coalesced summary notification, "N long-running commands finished" became wrong; the wording is neutralized to tasks / タスク / задачи / … in all seven languages.
+- **Notifications no longer sit undelivered when the UI goes idle** - When the last activity finishes while Portal is in the tray, the 100 ms repaint loop stops, and a coalesced OS notification could wait forever for a frame that never comes. The burst coalescer now schedules a repaint at its next due time with a 100 ms margin — waking exactly at the window boundary can land a millisecond early, find nothing due, and never reschedule.
+
 ## [0.19.19] - 2026-12-28
 
 ### Added
