@@ -19,6 +19,18 @@ use super::session::SshClient;
 /// auth task forever.
 pub const MAX_KBDINT_ROUNDS: usize = 20;
 
+/// Budget for the SSH banner/key-exchange leg once TCP is established — a
+/// server that accepts the connection but never completes the handshake
+/// must not hang the connect task. Applies to direct dials and proxied
+/// tunnels alike.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Bound on one authentication round-trip (method attempt, kbd-int round).
+/// Only server responses are bounded — the interactive prompt wait through
+/// the bridge is deliberately exempt, so a user taking their time on a
+/// 2FA code is never penalized.
+const AUTH_ROUNDTRIP_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// How `check_server_key` treats host keys.
 ///
 /// * `Learn` — production behavior: known keys pass, unknown keys are
@@ -53,31 +65,77 @@ pub async fn open_ssh_connection(
         config.keepalive_max = max;
     }
     let config = Arc::new(config);
-    let addr = format!("{}:{}", host, port);
 
     let client = SshClient::with_policy(host, port, policy, remote_forwards);
 
-    let connect_result = match proxy {
-        None => russh::client::connect(config.clone(), &addr, client)
-            .await
-            .map_err(|e| e.to_string()),
+    match proxy {
+        // Direct: bounded dial (per-attempt budget + Happy Eyeballs race),
+        // then the SSH handshake over the established stream.
+        None => match super::dial::connect(host, port).await {
+            Ok(stream) => russh_handshake(config, stream, client, host, port).await,
+            Err(e) => Err(e.to_string()),
+        },
         Some(proxy) => {
             let stream = super::proxy::connect_through_proxy(proxy, host, port)
                 .await
                 .map_err(|e| format!("Proxy connect failed: {}", e))?;
-            russh::client::connect_stream(config, stream, client)
-                .await
-                .map_err(|e| e.to_string())
+            russh_handshake(config, stream, client, host, port).await
         }
-    };
+    }
+}
 
-    connect_result.map_err(|msg| {
-        if msg.contains("KeyChanged") || msg.contains("key changed") {
-            format!("Host key verification failed: server key has changed for {}:{}.\nThis could indicate a MITM attack.\nRemove the old key from ~/.ssh/known_hosts to connect.", host, port)
-        } else {
-            format!("Connect failed: {}", msg)
-        }
-    })
+/// Classify a handshake failure: a changed host key is a hard MITM error
+/// with its own message; anything else keeps the established
+/// "Connect failed" prefix.
+fn connect_error(msg: String, host: &str, port: u16) -> String {
+    if msg.contains("KeyChanged") || msg.contains("key changed") {
+        format!("Host key verification failed: server key has changed for {host}:{port}.\nThis could indicate a MITM attack.\nRemove the old key from ~/.ssh/known_hosts to connect.")
+    } else {
+        format!("Connect failed: {msg}")
+    }
+}
+
+/// Run the SSH handshake (banner + KEX + server key check) over an
+/// established stream, bounded by [`HANDSHAKE_TIMEOUT`]. Shared by the
+/// direct path (after [`super::dial::connect`]) and proxied tunnels.
+async fn russh_handshake(
+    config: Arc<russh::client::Config>,
+    stream: tokio::net::TcpStream,
+    client: SshClient,
+    host: &str,
+    port: u16,
+) -> Result<russh::client::Handle<SshClient>, String> {
+    match tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        russh::client::connect_stream(config, stream, client),
+    )
+    .await
+    {
+        Ok(Ok(handle)) => Ok(handle),
+        Ok(Err(e)) => Err(connect_error(e.to_string(), host, port)),
+        Err(_elapsed) => Err(format!(
+            "SSH handshake with {host}:{port} timed out after {} s — the server accepted \
+             the TCP connection but never completed the SSH banner/key exchange.",
+            HANDSHAKE_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+/// One authentication round-trip, bounded by [`AUTH_ROUNDTRIP_TIMEOUT`]:
+/// a server that accepted TCP and KEX but goes quiet mid-auth (throttling,
+/// dead link) must not hang the auth task forever. Prompt waits through
+/// the bridge are deliberately NOT bounded here — they wait for a human.
+async fn bounded_auth<T>(
+    fut: impl std::future::Future<Output = Result<T, russh::Error>>,
+) -> Result<T, String> {
+    match tokio::time::timeout(AUTH_ROUNDTRIP_TIMEOUT, fut).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(e)) => Err(format!("Auth error: {e}")),
+        Err(_elapsed) => Err(
+            "Authentication timed out: the server stopped responding during authentication."
+                .to_string(),
+        ),
+    }
 }
 
 /// Authenticate an open transport:
@@ -92,10 +150,9 @@ pub async fn authenticate(
     bridge: &AuthPromptBridge,
 ) -> Result<(), String> {
     let result: russh::client::AuthResult = match auth {
-        ResolvedAuth::Password { password } => handle
-            .authenticate_password(username, password)
-            .await
-            .map_err(|e| format!("Auth error: {}", e))?,
+        ResolvedAuth::Password { password } => {
+            bounded_auth(handle.authenticate_password(username, password)).await?
+        }
         ResolvedAuth::Key {
             key_content,
             passphrase,
@@ -109,19 +166,13 @@ pub async fn authenticate(
                 return Err("No key content available for authentication".to_string());
             };
 
-            let rsa_hash = handle
-                .best_supported_rsa_hash()
-                .await
-                .ok()
-                .flatten()
+            let rsa_hash = bounded_auth(handle.best_supported_rsa_hash())
+                .await?
                 .flatten();
             let key_with_hash =
                 russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key_pair), rsa_hash);
 
-            handle
-                .authenticate_publickey(username, key_with_hash)
-                .await
-                .map_err(|e| format!("Auth error: {}", e))?
+            bounded_auth(handle.authenticate_publickey(username, key_with_hash)).await?
         }
         ResolvedAuth::Agent => {
             match super::agent::authenticate(handle, username).await {
@@ -161,10 +212,10 @@ async fn keyboard_interactive(
 ) -> Result<(), String> {
     // Note: submethods must be None::<String> — a bare `None` (or `&str`)
     // cannot satisfy russh's `S: Into<Option<String>>` bound.
-    let mut resp = handle
-        .authenticate_keyboard_interactive_start(username.to_string(), None::<String>)
-        .await
-        .map_err(|e| format!("Auth error: {}", e))?;
+    let mut resp = bounded_auth(
+        handle.authenticate_keyboard_interactive_start(username.to_string(), None::<String>),
+    )
+    .await?;
 
     for _round in 0..MAX_KBDINT_ROUNDS {
         match resp {
@@ -206,10 +257,8 @@ async fn keyboard_interactive(
                         }
                     }
                 };
-                resp = handle
-                    .authenticate_keyboard_interactive_respond(answers)
-                    .await
-                    .map_err(|e| format!("Auth error: {}", e))?;
+                resp =
+                    bounded_auth(handle.authenticate_keyboard_interactive_respond(answers)).await?;
             }
         }
     }

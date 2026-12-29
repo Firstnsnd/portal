@@ -297,6 +297,27 @@ impl SessionKind {
         }
     }
 
+    /// Drain finished long-running commands (OSC 133 job tracking — both
+    /// transports feed the same tracker during output parse).
+    pub fn drain_finished_jobs(&self) -> Vec<crate::terminal::jobs::FinishedJob> {
+        match self {
+            SessionKind::Local(real, _) => {
+                if let Ok(mut tracker) = real.jobs.lock() {
+                    tracker.take_finished()
+                } else {
+                    Vec::new()
+                }
+            }
+            SessionKind::Ssh(ssh, _, _) => {
+                if let Ok(mut tracker) = ssh.jobs.lock() {
+                    tracker.take_finished()
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+
     /// Whether this pane is an SSH session. The agent's file tools default
     /// to the remote scope for an SSH pane's host even while its SFTP
     /// channel is still opening — an omitted-scope call then fails cleanly
@@ -328,7 +349,7 @@ impl SessionKind {
                             .unwrap_or_else(|| fallback_shell.clone())
                     });
                 ExecutionEnvironment {
-                    os: crate::ui::state::ai_chat::os_label().to_string(),
+                    os: crate::llm::types::os_label().to_string(),
                     arch: std::env::consts::ARCH.to_string(),
                     shell,
                     cwd: String::new(),
@@ -1019,10 +1040,7 @@ mod tests {
             let mut p = Parser::new();
             let mut a = CellAttrs::default();
             for &b in b"\x1b[?2026h".iter() {
-                let mut h = VteHandler {
-                    grid: &mut g,
-                    attrs: &mut a,
-                };
+                let mut h = VteHandler::new(&mut g, &mut a);
                 p.advance(&mut h, b);
             }
         }
@@ -1044,10 +1062,7 @@ mod tests {
             let mut p = Parser::new();
             let mut a = CellAttrs::default();
             for &b in b"\x1b[?2026l".iter() {
-                let mut h = VteHandler {
-                    grid: &mut g,
-                    attrs: &mut a,
-                };
+                let mut h = VteHandler::new(&mut g, &mut a);
                 p.advance(&mut h, b);
             }
         }
@@ -1082,7 +1097,7 @@ mod sync_defer {
 
     fn feed(grid: &mut crate::terminal::TerminalGrid, p: &mut Parser, a: &mut CellAttrs, s: &str) {
         for &b in s.as_bytes() {
-            let mut h = VteHandler { grid, attrs: a };
+            let mut h = VteHandler::new(grid, a);
             p.advance(&mut h, b);
         }
     }
@@ -1178,10 +1193,7 @@ mod sync_defer_e2e {
             // old status at bottom, then claude's redraw batch: clear all + redraw
             // status at old bottom, still inside ?2026h
             for &b in b"\x1b[30;1HSTATUS\x1b[?2026h\x1b[H\x1b[2J\x1b[30;1HSTATUS".iter() {
-                let mut h = VteHandler {
-                    grid: &mut g,
-                    attrs: &mut a,
-                };
+                let mut h = VteHandler::new(&mut g, &mut a);
                 p.advance(&mut h, b);
             }
             assert!(g.in_sync_update);
@@ -1200,10 +1212,7 @@ mod sync_defer_e2e {
             let mut p = Parser::new();
             let mut a = CellAttrs::default();
             for &b in b"\x1b[?2026l".iter() {
-                let mut h = VteHandler {
-                    grid: &mut g,
-                    attrs: &mut a,
-                };
+                let mut h = VteHandler::new(&mut g, &mut a);
                 p.advance(&mut h, b);
             }
         }
@@ -1215,10 +1224,7 @@ mod sync_defer_e2e {
             let mut p = Parser::new();
             let mut a = CellAttrs::default();
             for &b in b"\x1b[H\x1b[2J\x1b[40;1HSTATUS".iter() {
-                let mut h = VteHandler {
-                    grid: &mut g,
-                    attrs: &mut a,
-                };
+                let mut h = VteHandler::new(&mut g, &mut a);
                 p.advance(&mut h, b);
             }
         }

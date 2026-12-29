@@ -5,6 +5,7 @@
 #![allow(unexpected_cfgs)]
 
 pub(crate) mod ai_session_bridge;
+mod job_notify;
 mod owner_gate;
 mod session_restore;
 mod tab_management;
@@ -35,14 +36,16 @@ pub struct PortalApp {
     pub runtime: tokio::runtime::Runtime,
     pub snippets: Vec<Snippet>,
 
-    // Settings
+    // Settings. `settings` is the single persisted source of truth; the UI
+    // binds its fields directly except for the three `String` editor buffers
+    // below, which sync back into their `Option<String>` settings fields at
+    // save time (see [`PortalApp::save_settings_to_disk`]).
+    pub settings: crate::config::PortalSettings,
     pub theme: ThemeColors,
     pub theme_preset: ThemePreset, // For UI selection only, not persisted
     pub language: Language,
-    pub font_size: f32,
+    /// Editor buffer for `settings.custom_font_path` (empty = default font).
     pub custom_font_path: String,
-    pub scrollback_limit_mb: u64,
-    pub ssh_keepalive_interval: u32,
     pub fonts_dirty: bool,
     /// Deferred CJK fallback loader (boot): lands the multi-MB CJK font
     /// off the startup path. Cleared once delivered or after apply_fonts
@@ -58,22 +61,19 @@ pub struct PortalApp {
     // Update checking
     pub update_state: std::sync::Arc<std::sync::Mutex<crate::update::UpdateState>>,
     pub next_update_check: std::time::Instant,
-    pub check_for_updates: bool,
-    pub last_dismissed_update_version: Option<String>,
-    /// Mirror of PortalSettings.auto_record_sessions (Settings → Terminal).
-    pub auto_record_sessions: bool,
-    /// Mirror of PortalSettings.recordings_retention_days (Settings → Terminal).
-    pub recordings_retention_days: u32,
-    /// Mirror of PortalSettings.recordings_max_total_mb (Settings → Terminal).
-    pub recordings_max_total_mb: u32,
-    /// Mirror of PortalSettings.restore_sessions (Settings → General).
-    pub restore_sessions: bool,
-    /// Mirror of PortalSettings.zmodem_download_dir (Settings → General).
+    /// Receiver half of the notification-permission read-back channel;
+    /// platform callbacks push, the settings page drains per frame.
+    pub notify_status_rx: Option<std::sync::mpsc::Receiver<crate::notify::PermissionStatus>>,
+    /// Last permission answer, shown next to the toggle on the settings
+    /// page (`None` = nothing reported yet / no API on this platform).
+    pub notify_status: Option<crate::notify::PermissionStatus>,
+    /// When the status was last probed — throttles re-querying to once per
+    /// visibility interval instead of every frame.
+    pub notify_status_queried_at: Option<std::time::Instant>,
+    /// Editor buffer for `settings.zmodem_download_dir` (empty = default).
     pub zmodem_download_dir: String,
-    /// Mirror of PortalSettings.terminal_background_image (empty = off).
+    /// Editor buffer for `settings.terminal_background_image` (empty = off).
     pub terminal_background_image: String,
-    /// Mirror of PortalSettings.terminal_background_opacity.
-    pub terminal_background_opacity: f32,
     /// Decoded background-animation playback state: `None` = disabled or the
     /// last load attempt failed (do not retry). Re-decodes only when the path
     /// key changes; animated files advance frames in place from here.
@@ -86,8 +86,7 @@ pub struct PortalApp {
     terminal_bg_failed_key: Option<String>,
     /// Next periodic retention sweep (hourly; startup already swept).
     pub next_retention_check: std::time::Instant,
-    // LLM integration
-    pub llm_config: crate::llm::types::LlmConfig,
+    // LLM integration (config persisted under `settings.llm`)
     /// Draft API key text in the settings input (never shown back once stored).
     pub llm_key_draft: String,
     /// Active settings page section (left-hand nav, non-persisted).
@@ -111,6 +110,17 @@ pub struct PortalApp {
     /// Process-wide owner-verification grace window (protected hosts). Shared
     /// by all windows — sudo semantics, not per-window.
     pub owner_verified: crate::ui::state::owner_gate::OwnerVerification,
+    /// Window-focus + system-wide user-activity sensing, refreshed every
+    /// frame (window focus free, OS idle probe throttled to ~1 Hz). Feature
+    /// callers read [`AttentionSnapshot`]; nothing consumes it at boot.
+    pub attention: crate::attention::AttentionMonitor,
+    /// OS-bound job completions waiting out the burst-coalescing window
+    /// before one summary or individual pings go out. See `job_notify`.
+    os_burst: job_notify::OsBurst,
+    /// Click-through half: OS notification taps arrive on platform
+    /// callback threads and land here; the app loop drains per frame and
+    /// focuses the target window/tab. Sender installed on `crate::notify`.
+    activation_rx: std::sync::mpsc::Receiver<crate::notify::Activation>,
 }
 
 /// Categories shown in the Settings page's left-hand navigation.
@@ -171,33 +181,35 @@ impl PortalApp {
             }
         }
 
-        // Load settings
+        // Load settings. Scalar fields stay on `settings` (the UI binds them
+        // directly); the three String mirrors below are TextEdit editor
+        // buffers over their `Option<String>` settings fields and only sync
+        // back at save time.
         let settings = crate::config::load_settings();
         let language = Language::from_id(&settings.language);
-        let font_size = settings.font_size;
         let custom_font_path = settings.custom_font_path.clone().unwrap_or_default();
-        let scrollback_limit_mb = settings.scrollback_limit_mb;
-        let ssh_keepalive_interval = settings.ssh_keepalive_interval;
         let shortcut_resolver = ShortcutResolver::new(settings.keyboard_shortcuts.clone());
-        let check_for_updates = settings.check_for_updates;
-        let last_dismissed_update_version = settings.last_dismissed_update_version.clone();
-        let auto_record_sessions = settings.auto_record_sessions;
-        let recordings_retention_days = settings.recordings_retention_days;
-        let recordings_max_total_mb = settings.recordings_max_total_mb;
-        let restore_sessions = settings.restore_sessions;
         let zmodem_download_dir = settings.zmodem_download_dir.clone().unwrap_or_default();
         let terminal_background_image = settings
             .terminal_background_image
             .clone()
             .unwrap_or_default();
-        let terminal_background_opacity = settings.terminal_background_opacity;
+
+        // Ask macOS for notification authorization once, up front, when the
+        // feature flag is on. Idempotent (a recorded decision is reported
+        // back without a second prompt); Windows/freedesktop are documented
+        // no-ops. Without this, fresh installs (flag default-on) never see
+        // the authorization prompt — the only other call site runs on toggle.
+        if settings.job_notifications {
+            crate::notify::request_permission();
+        }
 
         // Retention sweep at startup: with auto-record on, recordings would
         // otherwise accumulate forever. Cheap no-op when both limits are 0.
         let removed = crate::terminal::cast::enforce_retention(
             &crate::terminal::cast::recordings_dir(),
-            recordings_retention_days,
-            recordings_max_total_mb,
+            settings.recordings_retention_days,
+            settings.recordings_max_total_mb,
         );
         if !removed.is_empty() {
             log::info!(
@@ -205,7 +217,6 @@ impl PortalApp {
                 removed.len()
             );
         }
-        let llm_config = settings.llm.clone();
         // Use default theme preset (Tokyo Night)
         let theme_preset = ThemePreset::TokyoNight;
         let theme = theme_preset.colors();
@@ -292,13 +303,11 @@ impl PortalApp {
             credentials,
             credentials_file,
             runtime,
+            settings,
             theme,
             theme_preset,
             language,
-            font_size,
             custom_font_path,
-            scrollback_limit_mb,
-            ssh_keepalive_interval,
             fonts_dirty: false,
             cjk_font_rx: Some(cjk_font_rx),
             visuals_dirty: true,
@@ -311,21 +320,13 @@ impl PortalApp {
                 crate::update::UpdateState::Idle,
             )),
             next_update_check: std::time::Instant::now(),
-            check_for_updates,
-            last_dismissed_update_version,
-            auto_record_sessions,
-            recordings_retention_days,
-            recordings_max_total_mb,
-            restore_sessions,
             zmodem_download_dir,
             terminal_background_image,
-            terminal_background_opacity,
             terminal_bg_cache: None,
             terminal_bg_pending: None,
             terminal_bg_failed_key: None,
             // First periodic sweep one hour after launch (startup already swept).
             next_retention_check: std::time::Instant::now() + std::time::Duration::from_secs(3600),
-            llm_config,
             llm_key_draft: String::new(),
             settings_section: SettingsSection::General,
             sessions_dirty: false,
@@ -334,6 +335,24 @@ impl PortalApp {
             host_sftp_support: std::collections::HashMap::new(),
             last_session_save: std::time::Instant::now(),
             owner_verified: crate::ui::state::owner_gate::OwnerVerification::default(),
+            attention: crate::attention::AttentionMonitor::new(),
+            os_burst: job_notify::OsBurst::default(),
+            // Click-through channel: platform callbacks send, the update
+            // loop drains on the UI thread.
+            activation_rx: {
+                let (tx, rx) = std::sync::mpsc::channel();
+                crate::notify::install_activation_sender(tx);
+                rx
+            },
+            // Permission read-back, same shape: platform probes push, the
+            // settings page drains per frame.
+            notify_status_rx: {
+                let (tx, rx) = std::sync::mpsc::channel();
+                crate::notify::install_status_sender(tx);
+                Some(rx)
+            },
+            notify_status: None,
+            notify_status_queried_at: None,
         }
     }
 
@@ -448,7 +467,7 @@ impl PortalApp {
                 .terminal_bg_cache
                 .as_ref()
                 .and_then(|p| p.texture.clone()),
-            opacity: self.terminal_background_opacity.clamp(0.0, 1.0),
+            opacity: self.settings.terminal_background_opacity.clamp(0.0, 1.0),
         }
     }
 
@@ -524,11 +543,42 @@ impl PortalApp {
         }
     }
 
+    /// Persist the current settings. Lives here — next to the debounce and
+    /// dismiss paths that call it — instead of in the settings view: it is
+    /// app state management, not rendering.
+    ///
+    /// Most UI state binds `self.settings` directly; the three `String`
+    /// editor buffers below are the exception (egui TextEdits need an owned
+    /// buffer — binding an `Option<String>` field through a per-frame copy
+    /// resets the cursor) and are folded back into their settings fields
+    /// here, preserving each one's original empty-means-default semantics.
+    pub fn save_settings_to_disk(&mut self) {
+        if self.custom_font_path.is_empty() {
+            self.settings.custom_font_path = None;
+        } else {
+            self.settings.custom_font_path = Some(self.custom_font_path.clone());
+        }
+        if self.zmodem_download_dir.trim().is_empty() {
+            self.settings.zmodem_download_dir = None;
+        } else {
+            self.settings.zmodem_download_dir = Some(self.zmodem_download_dir.trim().to_string());
+        }
+        if self.terminal_background_image.is_empty() {
+            self.settings.terminal_background_image = None;
+        } else {
+            self.settings.terminal_background_image = Some(self.terminal_background_image.clone());
+        }
+        // Derived caches over settings, synced at the single save point.
+        self.settings.language = self.language.id().to_string();
+        self.settings.keyboard_shortcuts = self.shortcut_resolver.bindings().to_vec();
+        crate::config::save_settings(&self.settings);
+    }
+
     /// Called once per frame. When the toggle is on and enough time has passed
     /// since the last check, kick off a background GitHub check — but never
     /// while a check/download is in flight or a dialog is showing.
     pub fn maybe_check_for_updates(&mut self) {
-        if !self.check_for_updates {
+        if !self.settings.check_for_updates {
             return;
         }
         if std::time::Instant::now() < self.next_update_check {
@@ -616,7 +666,7 @@ impl PortalApp {
 
     /// Record a dismissed version and return the update state to `Idle`.
     pub fn dismiss_update(&mut self, version: &str) {
-        self.last_dismissed_update_version = Some(version.to_string());
+        self.settings.last_dismissed_update_version = Some(version.to_string());
         self.save_settings_to_disk();
         if let Ok(mut guard) = self.update_state.lock() {
             *guard = crate::update::UpdateState::Idle;
@@ -630,7 +680,7 @@ impl PortalApp {
     pub fn cleanup_sessions(&mut self) {
         // Snapshot BEFORE clearing: the whole point of a clean exit is that
         // the next launch puts the tabs back.
-        if self.restore_sessions {
+        if self.settings.restore_sessions {
             self.save_sessions_now();
         }
         for window in &mut self.windows {

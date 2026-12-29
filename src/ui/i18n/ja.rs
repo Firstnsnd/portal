@@ -364,6 +364,16 @@ pub fn t(key: &str) -> &'static str {
         "owner_verify_reason_sftp" => "ファイルパネルをこの保護されたホストに接続するには、このコンピュータの所有者であることを確認してください",
         "owner_verify_reason_reconnect" => "この保護されたホストに再接続するには、このコンピュータの所有者であることを確認してください",
         "owner_verify_reason_keychain" => "キーチェーンの認証情報を管理するには、このコンピュータの所有者であることを確認してください",
+        "notifications" => "通知",
+        "job_notifications" => "長時間コマンドの完了を通知",
+        "job_notifications_desc" => "10 秒以上かかったコマンドが完了したとき、Portal が前面にない場合や別のタブ表示中でも通知します。有効な場合、起動時に通知権限を求めます。",
+        "notification_permission" => "通知権限",
+        "notification_permission_granted" => "許可済み",
+        "notification_permission_denied" => "拒否",
+        "notification_permission_not_determined" => "未確認",
+        "request_notification_permission" => "通知権限をリクエスト",
+        "notification_permission_dev_hint" => "開発ビルドは未バンドルのため、macOS は権限ダイアログを表示できず、システム設定にも表示されません。.app としてパッケージ化すれば、有効化した時点でシステムの承認ダイアログが表示されます。",
+        "open_notification_settings" => "システムの通知設定を開く",
         _ => "???",
     }
 }
@@ -396,6 +406,8 @@ pub fn tf(key: &str, arg: &str) -> String {
         "replay_none_for_host" => format!("{arg} の録画はまだありません。"),
         "zmodem_failed" => format!("転送に失敗しました: {}", arg),
         "required_fields_error" => format!("必須項目が未入力です：{arg}"),
+        "job.notify.burst" => format!("長時間コマンド {}件が完了しました", arg),
+                "job.notify.interrupted_detail" => format!("中断されました（{}）", arg),
         _ => format!("{}: {}", key, arg),
     }
 }
@@ -403,6 +415,9 @@ pub fn tf(key: &str, arg: &str) -> String {
 pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
     match key {
         "lines_and_chars" => format!("{} 行  {} 文字", arg1, arg2),
+        "job.notify.success" => format!("{} が完了しました（{}）", arg1, arg2),
+        "job.notify.failed" => format!("{} —— {}", arg1, arg2),
+        "job.notify.exit_after" => format!("終了コード {}（所要 {}）", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

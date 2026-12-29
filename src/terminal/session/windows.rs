@@ -69,6 +69,10 @@ impl RealPtySession {
         let recorder_clone = Arc::clone(&recorder);
         let ai_capture: crate::terminal::ai_capture::AiCaptureSlot = Arc::new(Mutex::new(None));
         let ai_capture_clone = Arc::clone(&ai_capture);
+        // Job tracking from OSC 133 marks — written by the parser tap in the
+        // reader thread, drained by the UI per frame.
+        let jobs = Arc::new(Mutex::new(crate::terminal::jobs::JobTracker::new()));
+        let jobs_clone = Arc::clone(&jobs);
 
         let reader_thread = thread::Builder::new()
             .name(format!("pty-reader-{}", id))
@@ -109,6 +113,7 @@ impl RealPtySession {
                                 &grid_clone,
                                 &recorder_clone,
                                 &ai_capture_clone,
+                                &jobs_clone,
                                 &data,
                             );
                             // Wake the UI so the new output is painted promptly.
@@ -145,6 +150,7 @@ impl RealPtySession {
             metrics_enabled,
             recorder,
             ai_capture,
+            jobs,
             zmodem_tap,
             zmodem_bridge,
             zmodem_transfer,

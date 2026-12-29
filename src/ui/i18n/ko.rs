@@ -364,6 +364,16 @@ pub fn t(key: &str) -> &'static str {
         "owner_verify_reason_sftp" => "파일 패널을 보호된 호스트에 연결하려면 이 컴퓨터의 소유자임을 확인하세요",
         "owner_verify_reason_reconnect" => "보호된 호스트에 다시 연결하려면 이 컴퓨터의 소유자임을 확인하세요",
         "owner_verify_reason_keychain" => "키체인 자격 증명을 관리하려면 이 컴퓨터의 소유자임을 확인하세요",
+        "notifications" => "알림",
+        "job_notifications" => "장시간 명령 완료 시 알림",
+        "job_notifications_desc" => "10초 이상 실행된 명령은 Portal이 포커스되지 않았거나 다른 탭을 볼 때 완료를 알려줍니다. 활성화된 경우 시작 시 알림 권한을 요청합니다.",
+        "notification_permission" => "알림 권한",
+        "notification_permission_granted" => "허용됨",
+        "notification_permission_denied" => "거부됨",
+        "notification_permission_not_determined" => "요청 안 됨",
+        "request_notification_permission" => "알림 권한 요청",
+        "notification_permission_dev_hint" => "개발 빌드는 번들링되지 않아 macOS가 권한 대화상자를 표시할 수 없고 시스템 설정에도 나타나지 않습니다. .app으로 패키징하면 이 옵션을 켜는 즉시 시스템 승인 대화상자가 나타납니다.",
+        "open_notification_settings" => "시스템 알림 설정 열기",
         _ => "???",
     }
 }
@@ -402,6 +412,8 @@ pub fn tf(key: &str, arg: &str) -> String {
         "replay_none_for_host" => format!("{arg} 녹화가 없습니다."),
         "zmodem_failed" => format!("전송 실패: {}", arg),
         "required_fields_error" => format!("필수 항목이 비어 있습니다: {arg}"),
+        "job.notify.burst" => format!("장기 실행 명령 {}개가 완료되었습니다", arg),
+        "job.notify.interrupted_detail" => format!("중단됨 ({})", arg),
         _ => format!("{}: {}", key, arg),
     }
 }
@@ -409,6 +421,9 @@ pub fn tf(key: &str, arg: &str) -> String {
 pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
     match key {
         "lines_and_chars" => format!("{} 줄  {} 문자", arg1, arg2),
+        "job.notify.success" => format!("{} 완료 ({})", arg1, arg2),
+        "job.notify.failed" => format!("{} — {}", arg1, arg2),
+        "job.notify.exit_after" => format!("종료 코드 {} ({})", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

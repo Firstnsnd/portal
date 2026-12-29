@@ -425,6 +425,10 @@ pub struct SshSession {
     /// output is being captured for the chat. Cloned into ssh_task at spawn,
     /// like the recorder slot.
     pub ai_capture: crate::terminal::ai_capture::AiCaptureSlot,
+    /// Job tracker fed by OSC 133 shell-integration marks during parse.
+    /// ssh_task writes; the UI polls completions each frame, like the
+    /// recorder slot.
+    pub jobs: Arc<Mutex<crate::terminal::jobs::JobTracker>>,
     /// ZMODEM tap: watches output for a remote `sz` ZRQINIT and, once armed
     /// or triggered, diverts all output into the transfer bridge. Cloned
     /// into ssh_task at spawn, like the recorder slot. (Windows carries the
@@ -582,6 +586,8 @@ impl SshSession {
         let recorder_clone = Arc::clone(&recorder);
         let ai_capture = Arc::new(Mutex::new(None));
         let ai_capture_task = Arc::clone(&ai_capture);
+        let jobs = Arc::new(Mutex::new(crate::terminal::jobs::JobTracker::new()));
+        let jobs_task = Arc::clone(&jobs);
 
         // ZMODEM slots — cloned into ssh_task like the recorder.
         let zmodem_tap = Arc::new(Mutex::new(None));
@@ -620,6 +626,7 @@ impl SshSession {
                 auth_prompt_clone,
                 recorder_clone,
                 ai_capture_task,
+                jobs_task,
                 zmodem_tap_task,
                 zmodem_bridge_task,
                 zmodem_support_probe,
@@ -646,6 +653,7 @@ impl SshSession {
             auth_prompt,
             recorder,
             ai_capture,
+            jobs,
             zmodem_tap,
             zmodem_bridge,
             zmodem_transfer,
@@ -661,13 +669,13 @@ impl SshSession {
     /// An inert, never-connected session for pane-routing tests — no task is
     /// spawned and the state stays at whatever the test sets it to.
     ///
-    /// `#[allow(dead_code)]`: `main.rs` re-declares the crate's modules, so
-    /// this file compiles twice — the lib's test build has no UI code to call
-    /// these helpers (the pane-routing tests live in the bin's `ui` tree),
-    /// which is a dead-code false positive by construction.
-    #[cfg(test)]
+    /// Lives un-gated (not `#[cfg(test)]`) because the tests that call it
+    /// compile in the bin, which links this module non-test — a cfg(test)
+    /// item would be invisible there. `#[doc(hidden)]` + `#[allow(dead_code)]`:
+    /// no production caller, and the lib's own test build doesn't exercise it.
+    #[doc(hidden)]
     #[allow(dead_code)]
-    pub(crate) fn detached_for_test() -> Self {
+    pub fn detached_for_test() -> Self {
         Self {
             grid: Arc::new(Mutex::new(TerminalGrid::with_scrollback_limit(
                 80,
@@ -689,6 +697,7 @@ impl SshSession {
             auth_prompt: Arc::new(super::auth_prompt::AuthPromptBridge::new()),
             recorder: Arc::new(Mutex::new(None)),
             ai_capture: Arc::new(Mutex::new(None)),
+            jobs: Arc::new(Mutex::new(crate::terminal::jobs::JobTracker::new())),
             zmodem_tap: Arc::new(Mutex::new(None)),
             zmodem_bridge: Arc::new(Mutex::new(None)),
             zmodem_transfer: Arc::new(Mutex::new(None)),
@@ -727,6 +736,7 @@ impl SshSession {
         auth_bridge: Arc<super::auth_prompt::AuthPromptBridge>,
         recorder: Arc<Mutex<Option<crate::terminal::cast::CastRecorder>>>,
         ai_capture: crate::terminal::ai_capture::AiCaptureSlot,
+        jobs: Arc<Mutex<crate::terminal::jobs::JobTracker>>,
         zmodem_tap: Arc<Mutex<Option<crate::terminal::zmodem::ZmodemTap>>>,
         zmodem_bridge: Arc<Mutex<Option<crate::terminal::zmodem::ZmodemBridge>>>,
         zmodem_support: Arc<std::sync::atomic::AtomicU8>,
@@ -1224,6 +1234,7 @@ impl SshSession {
                                         &grid,
                                         &recorder,
                                         &ai_capture,
+                                        &jobs,
                                         bytes,
                                     );
                                 },
@@ -1470,11 +1481,10 @@ impl SshSession {
 
     /// Pre-install an agent file channel without a live connection — tests
     /// only, so pane-routing tests can exercise the context builder. (Same
-    /// dual-compilation `#[allow(dead_code)]` rationale as
-    /// [`Self::detached_for_test`].)
-    #[cfg(test)]
+    /// un-gated `#[doc(hidden)]` rationale as [`Self::detached_for_test`].)
+    #[doc(hidden)]
     #[allow(dead_code)]
-    pub(crate) fn install_agent_sftp_for_test(
+    pub fn install_agent_sftp_for_test(
         &self,
         tx: tokio::sync::mpsc::UnboundedSender<crate::sftp::SftpCommand>,
     ) {

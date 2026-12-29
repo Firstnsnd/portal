@@ -364,6 +364,16 @@ pub fn t(key: &str) -> &'static str {
         "owner_verify_reason_sftp" => "Подтвердите, что вы владелец этого компьютера, чтобы подключить файловую панель к защищённому хосту",
         "owner_verify_reason_reconnect" => "Подтвердите, что вы владелец этого компьютера, чтобы переподключить защищённый хост",
         "owner_verify_reason_keychain" => "Подтвердите, что вы владелец этого компьютера, чтобы управлять учётными данными из keychain",
+        "notifications" => "Уведомления",
+        "job_notifications" => "Сообщать о завершении долгих команд",
+        "job_notifications_desc" => "Команды, выполнявшиеся не менее 10 секунд, сообщают о завершении, когда Portal не в фокусе или открыт другой таб. Если функция включена, разрешение на уведомления запрашивается при запуске.",
+        "notification_permission" => "Разрешение на уведомления",
+        "notification_permission_granted" => "Разрешено",
+        "notification_permission_denied" => "Отклонено",
+        "notification_permission_not_determined" => "Не запрашивалось",
+        "request_notification_permission" => "Запросить разрешение на уведомления",
+        "notification_permission_dev_hint" => "Сборка для разработки не упакована в .app: macOS не может показать диалог авторизации, а приложение не появится в системных настройках. В упакованном виде диалог появится сразу при включении этой опции.",
+        "open_notification_settings" => "Открыть настройки уведомлений системы",
         _ => "???",
     }
 }
@@ -396,6 +406,8 @@ pub fn tf(key: &str, arg: &str) -> String {
         "replay_none_for_host" => format!("Записей для {arg} пока нет."),
         "zmodem_failed" => format!("Ошибка передачи: {}", arg),
         "required_fields_error" => format!("Обязательные поля: {arg}"),
+        "job.notify.burst" => format!("Долгие команды завершены: {}", arg),
+                "job.notify.interrupted_detail" => format!("прервано через {}", arg),
         _ => format!("{}: {}", key, arg),
     }
 }
@@ -403,6 +415,9 @@ pub fn tf(key: &str, arg: &str) -> String {
 pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
     match key {
         "lines_and_chars" => format!("{} строк  {} символов", arg1, arg2),
+        "job.notify.success" => format!("{} завершено ({})", arg1, arg2),
+        "job.notify.failed" => format!("{} — {}", arg1, arg2),
+        "job.notify.exit_after" => format!("код выхода {} за {}", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

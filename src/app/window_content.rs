@@ -51,6 +51,11 @@ impl PortalApp {
     ) -> WindowContentResult {
         let mut result = WindowContentResult::default();
 
+        // Per-window focus reading (viewport-local `ctx`, not the root
+        // window's): job-notification routing compares this against the
+        // job's tab to decide OS ping vs in-app toast.
+        self.windows[window_idx].focused = ctx.input(|i| i.viewport().focused);
+
         // ── Keyboard shortcuts (terminal view only) ─────────────────────
         let current_view = self.windows[window_idx].current_view;
 
@@ -248,6 +253,11 @@ impl PortalApp {
                 }
             }
         }
+
+        // ── Route finished long-running commands (OSC 133 jobs) ──
+        // OS ping / hold-until-active / in-app toast / silent, per the
+        // attention matrix in job_notify.
+        self.poll_job_notifications(ctx, window_idx);
 
         // ── Toast notifications (shadcn/ui style, top-right) ──
         {
@@ -447,8 +457,8 @@ impl PortalApp {
                 &self.theme,
                 self.language,
                 &self.runtime,
-                self.font_size,
-                &self.llm_config,
+                self.settings.font_size,
+                &self.settings.llm,
                 &self.host_sftp_support,
             );
             self.windows[window_idx].render_drawers(ctx, &mut cx);
@@ -508,8 +518,8 @@ impl PortalApp {
                                 &self.theme,
                                 self.language,
                                 &self.runtime,
-                                self.font_size,
-                                &self.llm_config,
+                                self.settings.font_size,
+                                &self.settings.llm,
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -529,8 +539,8 @@ impl PortalApp {
                                 &self.theme,
                                 self.language,
                                 &self.runtime,
-                                self.font_size,
-                                &self.llm_config,
+                                self.settings.font_size,
+                                &self.settings.llm,
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -549,8 +559,8 @@ impl PortalApp {
                                 &self.theme,
                                 self.language,
                                 &self.runtime,
-                                self.font_size,
-                                &self.llm_config,
+                                self.settings.font_size,
+                                &self.settings.llm,
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -572,8 +582,8 @@ impl PortalApp {
                                 &self.theme,
                                 self.language,
                                 &self.runtime,
-                                self.font_size,
-                                &self.llm_config,
+                                self.settings.font_size,
+                                &self.settings.llm,
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -592,8 +602,8 @@ impl PortalApp {
                                 &self.theme,
                                 self.language,
                                 &self.runtime,
-                                self.font_size,
-                                &self.llm_config,
+                                self.settings.font_size,
+                                &self.settings.llm,
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -606,7 +616,7 @@ impl PortalApp {
                             ctx,
                             ui,
                             &self.theme,
-                            self.font_size,
+                            self.settings.font_size,
                             self.language,
                         );
                     }
@@ -747,7 +757,8 @@ impl PortalApp {
             UpdateState::Checking => {}
             UpdateState::Available { version, .. } => {
                 // Never re-prompt for a version the user already dismissed.
-                if self.last_dismissed_update_version.as_deref() == Some(version.as_str()) {
+                if self.settings.last_dismissed_update_version.as_deref() == Some(version.as_str())
+                {
                     if let Ok(mut g) = self.update_state.lock() {
                         *g = UpdateState::Idle;
                     }
@@ -1500,7 +1511,7 @@ impl PortalApp {
                 &mut window.key_char_suppress,
                 can_close,
                 &self.theme,
-                self.font_size,
+                self.settings.font_size,
                 &self.language,
                 &self.shortcut_resolver,
                 background,
@@ -1932,7 +1943,7 @@ impl PortalApp {
                 let slot = armed.slot;
 
                 let ai = std::sync::Arc::clone(&tab.ai_chat);
-                let llm_config = self.llm_config.clone();
+                let llm_config = self.settings.llm.clone();
                 // The drawer shares the right rail with the tools drawer; the
                 // feedback will re-open the AI drawer when it lands.
                 tab.tools_drawer_open = false;

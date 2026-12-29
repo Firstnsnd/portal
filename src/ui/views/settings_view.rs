@@ -8,6 +8,10 @@ use crate::ui::theme::ThemePreset;
 use crate::ui::tokens::*;
 use crate::ui::widgets;
 
+/// How often the notifications section re-probes the platform's permission
+/// state while visible (cheap enough per probe, pointless per frame).
+const NOTIFY_STATUS_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl PortalApp {
     pub fn apply_visuals(&self, ctx: &egui::Context) {
         // Use light or dark base visuals depending on theme
@@ -78,40 +82,6 @@ impl PortalApp {
         ctx.set_fonts(fonts);
         self.fonts_dirty = false;
         self.cjk_font_rx = None;
-    }
-
-    pub fn save_settings_to_disk(&self) {
-        let settings = crate::config::PortalSettings {
-            font_size: self.font_size,
-            custom_font_path: if self.custom_font_path.is_empty() {
-                None
-            } else {
-                Some(self.custom_font_path.clone())
-            },
-            language: self.language.id().to_string(),
-            scrollback_limit_mb: self.scrollback_limit_mb,
-            ssh_keepalive_interval: self.ssh_keepalive_interval,
-            keyboard_shortcuts: self.shortcut_resolver.bindings().to_vec(),
-            check_for_updates: self.check_for_updates,
-            last_dismissed_update_version: self.last_dismissed_update_version.clone(),
-            auto_record_sessions: self.auto_record_sessions,
-            recordings_retention_days: self.recordings_retention_days,
-            recordings_max_total_mb: self.recordings_max_total_mb,
-            restore_sessions: self.restore_sessions,
-            zmodem_download_dir: if self.zmodem_download_dir.trim().is_empty() {
-                None
-            } else {
-                Some(self.zmodem_download_dir.trim().to_string())
-            },
-            terminal_background_image: if self.terminal_background_image.is_empty() {
-                None
-            } else {
-                Some(self.terminal_background_image.clone())
-            },
-            terminal_background_opacity: self.terminal_background_opacity,
-            llm: self.llm_config.clone(),
-        };
-        crate::config::save_settings(&settings);
     }
 
     pub fn show_settings_view(
@@ -271,7 +241,7 @@ impl PortalApp {
             ui.label(widgets::field_label(lang.t("font_size"), theme));
             ui.add_space(SPACE_SM);
             let slider = ui.add(
-                egui::Slider::new(&mut self.font_size, 8.0..=32.0)
+                egui::Slider::new(&mut self.settings.font_size, 8.0..=32.0)
                     .step_by(1.0)
                     .text("px"),
             );
@@ -377,7 +347,7 @@ impl PortalApp {
             ui.label(widgets::field_label(lang.t("background_opacity"), theme));
             ui.add_space(SPACE_SM);
             let slider = ui.add(
-                egui::Slider::new(&mut self.terminal_background_opacity, 0.0..=1.0)
+                egui::Slider::new(&mut self.settings.terminal_background_opacity, 0.0..=1.0)
                     .custom_formatter(|v, _| format!("{}%", (v * 100.0).round() as i32))
                     .custom_parser(|s| {
                         s.trim()
@@ -413,7 +383,7 @@ impl PortalApp {
             ui.label(widgets::field_label(lang.t("scrollback_limit"), theme));
             ui.add_space(SPACE_SM);
             let slider = ui.add(
-                egui::Slider::new(&mut self.scrollback_limit_mb, 10..=1000)
+                egui::Slider::new(&mut self.settings.scrollback_limit_mb, 10..=1000)
                     .step_by(10.0)
                     .text("MB"),
             );
@@ -425,7 +395,10 @@ impl PortalApp {
         // Auto-record: every new session records as asciicast from byte zero.
         ui.add_space(SPACE_SM);
         if ui
-            .checkbox(&mut self.auto_record_sessions, lang.t("auto_record"))
+            .checkbox(
+                &mut self.settings.auto_record_sessions,
+                lang.t("auto_record"),
+            )
             .changed()
         {
             *changed = true;
@@ -454,7 +427,7 @@ impl PortalApp {
             ui.label(widgets::field_label(lang.t("recordings_retention"), theme));
             ui.add_space(SPACE_SM);
             let slider = ui.add(
-                egui::Slider::new(&mut self.recordings_retention_days, 0..=365)
+                egui::Slider::new(&mut self.settings.recordings_retention_days, 0..=365)
                     .step_by(1.0)
                     .text(lang.t("unit_days")),
             );
@@ -473,7 +446,7 @@ impl PortalApp {
             ui.label(widgets::field_label(lang.t("recordings_max_total"), theme));
             ui.add_space(SPACE_SM);
             let slider = ui.add(
-                egui::Slider::new(&mut self.recordings_max_total_mb, 0..=10240)
+                egui::Slider::new(&mut self.settings.recordings_max_total_mb, 0..=10240)
                     .step_by(100.0)
                     .text("MB"),
             );
@@ -530,7 +503,7 @@ impl PortalApp {
             ui.label(widgets::field_label(lang.t("ssh_keepalive"), theme));
             ui.add_space(SPACE_SM);
             let slider = ui.add(
-                egui::Slider::new(&mut self.ssh_keepalive_interval, 0..=300)
+                egui::Slider::new(&mut self.settings.ssh_keepalive_interval, 0..=300)
                     .step_by(5.0)
                     .text("s"),
             );
@@ -566,7 +539,7 @@ impl PortalApp {
         ui.horizontal(|ui| {
             ui.label(widgets::field_label(lang.t("llm_provider"), theme));
             ui.add_space(SPACE_SM);
-            let backend = self.llm_config.backend;
+            let backend = self.settings.llm.backend;
             let selected = match backend {
                 crate::llm::types::LlmBackend::OpenAiCompatible => lang.t("llm_provider_openai"),
                 crate::llm::types::LlmBackend::Anthropic => lang.t("llm_provider_anthropic"),
@@ -589,7 +562,7 @@ impl PortalApp {
                     )
                     .clicked()
                     {
-                        self.llm_config.backend = crate::llm::types::LlmBackend::OpenAiCompatible;
+                        self.settings.llm.backend = crate::llm::types::LlmBackend::OpenAiCompatible;
                         *changed = true;
                         ui.close_menu();
                     }
@@ -601,7 +574,7 @@ impl PortalApp {
                     )
                     .clicked()
                     {
-                        self.llm_config.backend = crate::llm::types::LlmBackend::Anthropic;
+                        self.settings.llm.backend = crate::llm::types::LlmBackend::Anthropic;
                         *changed = true;
                         ui.close_menu();
                     }
@@ -611,7 +584,7 @@ impl PortalApp {
         // Base URL — required for OpenAI-compatible, optional for Anthropic
         // (blank falls back to https://api.anthropic.com).
         let base_url_hint: &str =
-            if self.llm_config.backend == crate::llm::types::LlmBackend::OpenAiCompatible {
+            if self.settings.llm.backend == crate::llm::types::LlmBackend::OpenAiCompatible {
                 "https://api.openai.com/v1"
             } else {
                 "https://api.anthropic.com"
@@ -620,7 +593,7 @@ impl PortalApp {
             ui.label(widgets::field_label(lang.t("llm_base_url"), theme));
             ui.add_space(SPACE_SM);
             let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.llm_config.base_url)
+                egui::TextEdit::singleline(&mut self.settings.llm.base_url)
                     .hint_text(base_url_hint)
                     .desired_width(280.0)
                     .font(egui::FontId::proportional(FONT_BASE))
@@ -636,7 +609,7 @@ impl PortalApp {
             ui.label(widgets::field_label(lang.t("llm_model"), theme));
             ui.add_space(SPACE_SM);
             let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.llm_config.model)
+                egui::TextEdit::singleline(&mut self.settings.llm.model)
                     .hint_text("gpt-4o / claude-sonnet-4-5")
                     .desired_width(280.0)
                     .font(egui::FontId::proportional(FONT_BASE))
@@ -654,7 +627,7 @@ impl PortalApp {
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.llm_key_draft)
                     .password(true)
-                    .hint_text(if self.llm_config.has_api_key {
+                    .hint_text(if self.settings.llm.has_api_key {
                         "••••••••"
                     } else {
                         ""
@@ -693,7 +666,7 @@ impl PortalApp {
                     .color(theme.fg_dim)
                     .size(FONT_SM),
             );
-            let clear_clicked = self.llm_config.has_api_key
+            let clear_clicked = self.settings.llm.has_api_key
                 && ui
                     .add(
                         egui::Button::new(
@@ -719,12 +692,12 @@ impl PortalApp {
     /// The keychain write behind the AI API-key save button — shared by the
     /// immediate (already-verified) path and the gate dispatch.
     pub(crate) fn store_llm_key_from_draft(&mut self) {
-        let backend = match self.llm_config.backend {
+        let backend = match self.settings.llm.backend {
             crate::llm::types::LlmBackend::OpenAiCompatible => "openai",
             crate::llm::types::LlmBackend::Anthropic => "anthropic",
         };
         if crate::config::store_llm_api_key(backend, self.llm_key_draft.trim()) {
-            self.llm_config.has_api_key = true;
+            self.settings.llm.has_api_key = true;
             self.llm_key_draft.clear();
             self.save_settings_to_disk();
         }
@@ -732,12 +705,12 @@ impl PortalApp {
 
     /// The keychain delete behind the AI API-key clear button.
     pub(crate) fn clear_llm_key_now(&mut self) {
-        let backend = match self.llm_config.backend {
+        let backend = match self.settings.llm.backend {
             crate::llm::types::LlmBackend::OpenAiCompatible => "openai",
             crate::llm::types::LlmBackend::Anthropic => "anthropic",
         };
         crate::config::delete_llm_api_key(backend);
-        self.llm_config.has_api_key = false;
+        self.settings.llm.has_api_key = false;
         self.save_settings_to_disk();
     }
 
@@ -942,10 +915,13 @@ impl PortalApp {
                 .strong(),
         );
         ui.add_space(SPACE_XS);
-        let check = ui.checkbox(&mut self.check_for_updates, lang.t("check_for_updates"));
+        let check = ui.checkbox(
+            &mut self.settings.check_for_updates,
+            lang.t("check_for_updates"),
+        );
         if check.changed() {
             *changed = true;
-            if self.check_for_updates {
+            if self.settings.check_for_updates {
                 self.next_update_check = std::time::Instant::now();
             }
         }
@@ -966,7 +942,10 @@ impl PortalApp {
                 .strong(),
         );
         ui.add_space(SPACE_XS);
-        let restore = ui.checkbox(&mut self.restore_sessions, lang.t("restore_sessions"));
+        let restore = ui.checkbox(
+            &mut self.settings.restore_sessions,
+            lang.t("restore_sessions"),
+        );
         if restore.changed() {
             *changed = true;
         }
@@ -975,6 +954,117 @@ impl PortalApp {
                 .color(theme.fg_dim)
                 .size(FONT_SM),
         );
+
+        ui.add_space(SPACE_LG);
+        ui.separator();
+        ui.add_space(SPACE_SM);
+
+        ui.label(
+            egui::RichText::new(lang.t("notifications"))
+                .color(theme.fg_primary)
+                .size(14.0)
+                .strong(),
+        );
+        ui.add_space(SPACE_XS);
+        let job = ui.checkbox(
+            &mut self.settings.job_notifications,
+            lang.t("job_notifications"),
+        );
+        if job.changed() {
+            // Route through the setter so the queue and the OS grant stay
+            // consistent with the flag (encapsulated — the pending queue is
+            // private to the app module).
+            self.set_job_notifications(self.settings.job_notifications);
+            *changed = true;
+        }
+        ui.label(
+            egui::RichText::new(lang.t("job_notifications_desc"))
+                .color(theme.fg_dim)
+                .size(FONT_SM),
+        );
+
+        if self.settings.job_notifications {
+            // Drain the permission read-back channel (platform callbacks
+            // push from their own threads). Borrowing only the rx keeps the
+            // disjoint-field rule: the loop writes self.notify_status and
+            // never touches self.notify_status_rx.
+            if let Some(rx) = self.notify_status_rx.as_ref() {
+                while let Ok(status) = rx.try_recv() {
+                    self.notify_status = Some(status);
+                }
+            }
+            // Re-probe on a throttle, not per frame — the probe runs on a
+            // worker thread (Windows initializes COM for its query), so an
+            // unbundled dev build skips it entirely rather than spawning a
+            // no-op every 5 s.
+            if crate::notify::can_request_permission() {
+                let stale = self
+                    .notify_status_queried_at
+                    .map_or(true, |t| t.elapsed() > NOTIFY_STATUS_PROBE_INTERVAL);
+                if stale {
+                    crate::notify::query_permission_status();
+                    self.notify_status_queried_at = Some(std::time::Instant::now());
+                }
+            }
+
+            if let Some(status) = self.notify_status {
+                if status != crate::notify::PermissionStatus::Unknown {
+                    let status_key = match status {
+                        crate::notify::PermissionStatus::Granted => {
+                            "notification_permission_granted"
+                        }
+                        crate::notify::PermissionStatus::Denied => "notification_permission_denied",
+                        crate::notify::PermissionStatus::NotDetermined => {
+                            "notification_permission_not_determined"
+                        }
+                        crate::notify::PermissionStatus::Unknown => "notification_permission",
+                    };
+                    let color = if status == crate::notify::PermissionStatus::Denied {
+                        theme.warning
+                    } else {
+                        theme.fg_dim
+                    };
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}: {}",
+                            lang.t("notification_permission"),
+                            lang.t(status_key)
+                        ))
+                        .color(color)
+                        .size(FONT_SM),
+                    );
+                }
+            }
+
+            // The action row follows the state: not asked → pop the system
+            // grant dialog (one click, the app is named right in it);
+            // denied → the settings pane is macOS's only remaining path (no
+            // re-prompt API, no per-app deep link); granted → nothing;
+            // unbundled dev build → explain, instead of pointing at a
+            // settings list the app doesn't appear in.
+            if !crate::notify::can_request_permission() {
+                ui.label(
+                    egui::RichText::new(lang.t("notification_permission_dev_hint"))
+                        .color(theme.fg_dim)
+                        .size(FONT_SM),
+                );
+            } else if self.notify_status == Some(crate::notify::PermissionStatus::NotDetermined) {
+                if ui
+                    .button(lang.t("request_notification_permission"))
+                    .clicked()
+                {
+                    // Idempotent while undecided: the system pops its grant
+                    // dialog again; a recorded answer is just reported back.
+                    crate::notify::request_permission();
+                }
+            } else if crate::notify::can_open_system_settings() {
+                if ui.button(lang.t("open_notification_settings")).clicked() {
+                    if let Err(e) = crate::notify::open_system_settings() {
+                        log::warn!("notify: opening system settings failed: {e}");
+                    }
+                }
+            }
+        }
 
         // ZMODEM download directory — only where the transfer engine exists
         // (see terminal::zmodem); the section vanishes elsewhere.

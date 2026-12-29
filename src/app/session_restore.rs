@@ -279,10 +279,7 @@ fn print_banner_line(session: &TerminalSession, text: &str) {
     let mut parser = vte::Parser::new();
     let mut attrs = crate::terminal::CellAttrs::default();
     if let Ok(mut grid) = session.grid.lock() {
-        let mut handler = crate::terminal::VteHandler {
-            grid: &mut grid,
-            attrs: &mut attrs,
-        };
+        let mut handler = crate::terminal::VteHandler::new(&mut grid, &mut attrs);
         for byte in format!("{text}\r\n").as_bytes() {
             parser.advance(&mut handler, *byte);
         }

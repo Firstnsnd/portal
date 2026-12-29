@@ -16,9 +16,9 @@ mod types;
 // compiled into the lib so `pub mod sftp` (lib.rs) links, but it has no
 // lib-side callers — hence the dead_code allowance.
 #[allow(dead_code)]
-pub(crate) mod drag_out;
+pub mod drag_out;
 #[allow(dead_code)]
-pub(crate) mod drop_planner;
+pub mod drop_planner;
 
 // Re-export public types
 // The lib crate re-exports these for integration tests (`portal::sftp::…`);

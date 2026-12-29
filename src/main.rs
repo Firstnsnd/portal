@@ -3,23 +3,20 @@
 
 #![allow(unexpected_cfgs)] // Suppress warnings from objc crate's macros
 
-mod agent;
+// UI layer and bin-only glue. Everything UI-agnostic lives in the
+// `portal` library and is re-exported below, so the binary compiles the
+// core exactly once (previously both targets compiled these 13 modules,
+// producing two distinct type universes and double the compile work).
 mod app;
-mod config;
-mod file_security;
 mod integration;
 mod ipc;
-mod llm;
-mod local_auth;
-mod opener;
 mod platform_hooks;
-mod repaint;
-mod secret_store;
-mod sftp;
-mod ssh;
-mod terminal;
 mod ui;
 mod update;
+
+use portal::{
+    agent, attention, config, llm, local_auth, notify, opener, repaint, sftp, ssh, terminal,
+};
 
 use app::PortalApp;
 use std::time::Duration;
@@ -38,6 +35,17 @@ impl eframe::App for PortalApp {
         }
         self.poll_deferred_cjk_font(ctx);
 
+        // Attention sensing: window focus is free every frame; the OS idle
+        // probe is throttled inside the monitor (~1 Hz). Transitions are
+        // logged so the sensing layer is observable before any feature
+        // consumes it.
+        let focused = ctx.input(|i| i.viewport().focused);
+        if focused != self.attention.snapshot().window_focused {
+            log::debug!("attention: window focus -> {focused:?}");
+        }
+        self.attention.update(focused);
+        self.handle_notification_activations(ctx);
+
         self.maybe_check_for_updates();
 
         // Hourly retention sweep: auto-record accumulates .cast files while
@@ -48,8 +56,8 @@ impl eframe::App for PortalApp {
                 std::time::Instant::now() + std::time::Duration::from_secs(3600);
             let removed = portal::terminal::cast::enforce_retention(
                 &portal::terminal::cast::recordings_dir(),
-                self.recordings_retention_days,
-                self.recordings_max_total_mb,
+                self.settings.recordings_retention_days,
+                self.settings.recordings_max_total_mb,
             );
             if !removed.is_empty() {
                 log::info!("retention: removed {} recording(s)", removed.len());
@@ -116,6 +124,11 @@ impl eframe::App for PortalApp {
         // Keep first window alive (but hidden) while other windows exist
         if first_window_hidden && !self.windows.is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // The hidden root never renders, so its finished jobs would sit
+            // undelivered until reshown. Route them here: the root viewport's
+            // focus reading is `false` in this state, so the matrix yields
+            // the same verdicts as any unfocused window (OS ping).
+            self.poll_job_notifications(ctx, 0);
         }
 
         // ── Render windows ───────────────────────────────────────────────────────────────

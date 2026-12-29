@@ -382,6 +382,16 @@ pub fn t(key: &str) -> &'static str {
         "owner_verify_reason_sftp" => "验证你是本机拥有者后，才能将文件面板连接到此受保护主机",
         "owner_verify_reason_reconnect" => "验证你是本机拥有者后，才能重新连接此受保护主机",
         "owner_verify_reason_keychain" => "验证你是本机拥有者后，才能管理钥匙串凭据",
+        "notifications" => "通知",
+        "job_notifications" => "长命令完成时通知我",
+        "job_notifications_desc" => "运行至少 10 秒的命令,在 Portal 未处于前台或不在对应标签页时提醒完成。开启此功能时,Portal 启动即会请求通知权限。",
+        "notification_permission" => "通知权限",
+        "notification_permission_granted" => "已允许",
+        "notification_permission_denied" => "已拒绝",
+        "notification_permission_not_determined" => "未询问",
+        "request_notification_permission" => "请求通知权限",
+        "notification_permission_dev_hint" => "开发构建未打包为 .app:macOS 无法弹出授权提示,应用也不会出现在系统设置中。打包后开启此开关即会直接弹出系统授权框。",
+        "open_notification_settings" => "打开系统通知设置",
         _ => "???",
     }
 }
@@ -417,6 +427,8 @@ pub fn tf(key: &str, arg: &str) -> String {
         "replay_none_for_host" => format!("主机 {arg} 暂无录制。"),
         "zmodem_failed" => format!("传输失败：{}", arg),
         "required_fields_error" => format!("必填项未填写：{arg}"),
+        "job.notify.burst" => format!("{} 个长命令已完成", arg),
+        "job.notify.interrupted_detail" => format!("已中断，用时 {}", arg),
         _ => format!("{}: {}", key, arg),
     }
 }
@@ -424,6 +436,9 @@ pub fn tf(key: &str, arg: &str) -> String {
 pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
     match key {
         "lines_and_chars" => format!("{} 行  {} 字符", arg1, arg2),
+        "job.notify.success" => format!("{} 已完成（用时 {}）", arg1, arg2),
+        "job.notify.failed" => format!("{} —— {}", arg1, arg2),
+        "job.notify.exit_after" => format!("退出码 {}，用时 {}", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

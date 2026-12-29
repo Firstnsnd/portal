@@ -1406,6 +1406,12 @@ pub struct PortalSettings {
     /// Opacity of the terminal background image, 0.0–1.0.
     #[serde(default = "default_terminal_background_opacity")]
     pub terminal_background_opacity: f32,
+    /// Announce ≥10 s command completions (OSC 133 jobs) via OS
+    /// notifications and in-app toasts. Turning it on asks macOS for
+    /// notification authorization (idempotent); Windows/Linux deliver
+    /// without a grant.
+    #[serde(default = "default_true")]
+    pub job_notifications: bool,
 }
 
 fn default_true() -> bool {
@@ -1443,6 +1449,7 @@ impl Default for PortalSettings {
             zmodem_download_dir: None,
             terminal_background_image: None,
             terminal_background_opacity: default_terminal_background_opacity(),
+            job_notifications: true,
         }
     }
 }
@@ -1669,10 +1676,7 @@ fn quarantine_corrupt_file(path: &Path, context: &str, error: &serde_json::Error
 /// the same temp + fsync + rename as [`atomic_write_private_file`], but the
 /// replacement keeps the destination's existing permissions instead of
 /// forcing owner-only — saving an executable script must not drop +x.
-pub(crate) fn atomic_write_file_preserving_mode(
-    path: &Path,
-    contents: &[u8],
-) -> std::io::Result<()> {
+pub fn atomic_write_file_preserving_mode(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     atomic_write_with(path, contents, PermissionPolicy::PreserveExisting)
 }
 

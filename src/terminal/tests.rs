@@ -1611,10 +1611,7 @@ mod vte_ls_tests {
     fn feed_vte_data(grid: &mut TerminalGrid, data: &[u8]) {
         let mut parser = vte::Parser::new();
         let mut attrs = CellAttrs::default();
-        let mut handler = VteHandler {
-            grid,
-            attrs: &mut attrs,
-        };
+        let mut handler = VteHandler::new(grid, &mut attrs);
         for byte in data {
             parser.advance(&mut handler, *byte);
         }
@@ -2342,7 +2339,7 @@ mod replay_harness {
         }
         fn feed(&mut self, bytes: &[u8]) {
             for &b in bytes {
-                let mut h = VteHandler { grid: &mut self.grid, attrs: &mut self.attrs };
+                let mut h = VteHandler::new(&mut self.grid, &mut self.attrs);
                 self.parser.advance(&mut h, b);
             }
         }
@@ -2597,7 +2594,7 @@ mod spinner_dump {
         let mut max_stacked = 0usize;
         let mut stacked_offsets = 0usize;
         for &b in SPIN {
-            let mut h = VteHandler { grid: &mut grid, attrs: &mut a };
+            let mut h = VteHandler::new(&mut grid, &mut a);
             p.advance(&mut h, b);
             let mut thoughts = 0usize;
             for r in 0..grid.rows {
@@ -2638,7 +2635,7 @@ mod reflow_rejoin {
             Self { grid: TerminalGrid::with_scrollback_limit(cols, rows, 1024 * 1024), p: Parser::new(), a: CellAttrs::default() }
         }
         fn feed(&mut self, b: &[u8]) {
-            for &x in b { let mut h = VteHandler { grid: &mut self.grid, attrs: &mut self.a }; self.p.advance(&mut h, x); }
+            for &x in b { let mut h = VteHandler::new(&mut self.grid, &mut self.a); self.p.advance(&mut h, x); }
         }
         fn reflow_resize(&mut self, cols: usize, rows: usize) {
             self.grid.program_uses_positioning = false; // force reflow path
@@ -2710,7 +2707,7 @@ mod inplace_roundtrip {
         let mut p = Parser::new();
         let mut a = CellAttrs::default();
         for &b in WELCOME {
-            let mut h = VteHandler { grid: &mut grid, attrs: &mut a };
+            let mut h = VteHandler::new(&mut grid, &mut a);
             p.advance(&mut h, b);
         }
         assert!(grid.program_uses_positioning, "welcome sets positioning");
@@ -2718,13 +2715,13 @@ mod inplace_roundtrip {
 
         // shrink: grid jumps to 80 (settle fired), claude redraws at 80
         grid.resize(80, 30);
-        for &b in REDRAW { let mut h = VteHandler { grid: &mut grid, attrs: &mut a }; p.advance(&mut h, b); }
+        for &b in REDRAW { let mut h = VteHandler::new(&mut grid, &mut a); p.advance(&mut h, b); }
         assert!(grid.cells[0][79].c == '╮' || grid.cells[0].iter().any(|c| c.c == '╮'),
             "after shrink+redraw the box must be intact (right edge present)");
 
         // widen: grid jumps to 100, claude redraws at 100
         grid.resize(100, 30);
-        for &b in REDRAW { let mut h = VteHandler { grid: &mut grid, attrs: &mut a }; p.advance(&mut h, b); }
+        for &b in REDRAW { let mut h = VteHandler::new(&mut grid, &mut a); p.advance(&mut h, b); }
         let r0: String = grid.cells[0].iter().map(|c| c.c).collect();
         assert!(r0.trim_start().starts_with('╭'), "after widen+redraw top-left restored: {:?}", &r0[..r0.len().min(20)]);
         assert!(r0.trim_end().ends_with('╮'), "after widen+redraw right edge restored");
@@ -2751,20 +2748,20 @@ mod interleaved_resize {
         let mut p = Parser::new();
         let mut a = CellAttrs::default();
         for &b in WELCOME {
-            let mut h = VteHandler { grid: &mut grid, attrs: &mut a };
+            let mut h = VteHandler::new(&mut grid, &mut a);
             p.advance(&mut h, b);
         }
         let mid = REDRAW.len() / 2;
         // feed first half of the redraw
         for &b in &REDRAW[..mid] {
-            let mut h = VteHandler { grid: &mut grid, attrs: &mut a };
+            let mut h = VteHandler::new(&mut grid, &mut a);
             p.advance(&mut h, b);
         }
         // render thread resizes mid-redraw
         grid.resize(80, 24);
         // feed the rest
         for &b in &REDRAW[mid..] {
-            let mut h = VteHandler { grid: &mut grid, attrs: &mut a };
+            let mut h = VteHandler::new(&mut grid, &mut a);
             p.advance(&mut h, b);
         }
         // frame must be intact
@@ -2842,7 +2839,7 @@ mod user_repro {
         let mut p = Parser::new();
         let mut a = CellAttrs::default();
         for &b in WELCOME {
-            let mut h = VteHandler { grid: &mut grid, attrs: &mut a };
+            let mut h = VteHandler::new(&mut grid, &mut a);
             p.advance(&mut h, b);
         }
         assert!(grid.program_uses_positioning, "welcome positions");
@@ -2903,7 +2900,7 @@ mod concurrency_resize {
             let mut attrs = CellAttrs::default();
             while !s2.load(std::sync::atomic::Ordering::Relaxed) {
                 let mut grid = g2.lock().unwrap();
-                let mut h = VteHandler { grid: &mut grid, attrs: &mut attrs };
+                let mut h = VteHandler::new(&mut grid, &mut attrs);
                 for &b in WELCOME {
                     parser.advance(&mut h, b);
                 }
@@ -2965,7 +2962,7 @@ mod render_scan {
         let mut p = Parser::new();
         let mut a = CellAttrs::default();
         for &b in WELCOME {
-            let mut h = VteHandler { grid: &mut grid, attrs: &mut a };
+            let mut h = VteHandler::new(&mut grid, &mut a);
             p.advance(&mut h, b);
         }
         // push the box into scrollback
@@ -3035,7 +3032,7 @@ mod claude_visible_overlap {
         let mut p = Parser::new();
         let mut a = CellAttrs::default();
         for &b in WELCOME {
-            let mut h = VteHandler { grid: &mut grid, attrs: &mut a };
+            let mut h = VteHandler::new(&mut grid, &mut a);
             p.advance(&mut h, b);
         }
         // push the frame into scrollback
@@ -3075,7 +3072,7 @@ mod user_repro_exact {
         let mut p = Parser::new();
         let mut a = CellAttrs::default();
         for &b in WELCOME {
-            let mut h = VteHandler { grid: &mut grid, attrs: &mut a };
+            let mut h = VteHandler::new(&mut grid, &mut a);
             p.advance(&mut h, b);
         }
         // push the whole frame into scrollback
@@ -3150,7 +3147,7 @@ mod duplicate_render {
         let mut p = Parser::new();
         let mut a = CellAttrs::default();
         for &b in WELCOME {
-            let mut h = VteHandler { grid: &mut grid, attrs: &mut a };
+            let mut h = VteHandler::new(&mut grid, &mut a);
             p.advance(&mut h, b);
         }
         // push the frame into scrollback
@@ -3189,7 +3186,7 @@ mod no_duplicate_visible {
         let mut p = Parser::new();
         let mut a = CellAttrs::default();
         for &b in WELCOME {
-            let mut h = VteHandler { grid: &mut grid, attrs: &mut a };
+            let mut h = VteHandler::new(&mut grid, &mut a);
             p.advance(&mut h, b);
         }
         // push part of the frame into scrollback
@@ -3233,7 +3230,7 @@ mod statusline_dup {
         let mut a = CellAttrs::default();
         let mid = SPIN.len() / 2;
         for &b in &SPIN[..mid] {
-            let mut h = VteHandler { grid: &mut grid, attrs: &mut a };
+            let mut h = VteHandler::new(&mut grid, &mut a);
             p.advance(&mut h, b);
         }
         // resize mid-stream: drag NARROWER (cols AND rows) then WIDER back
@@ -3241,7 +3238,7 @@ mod statusline_dup {
         grid.resize(100, 30);
         // rest of the stream (more status-line redraws)
         for &b in &SPIN[mid..] {
-            let mut h = VteHandler { grid: &mut grid, attrs: &mut a };
+            let mut h = VteHandler::new(&mut grid, &mut a);
             p.advance(&mut h, b);
         }
         // count status lines in the visible grid
@@ -3271,7 +3268,7 @@ mod curl_cloudflare_output {
     fn feed(grid: &mut TerminalGrid, data: &[u8]) {
         let mut parser = vte::Parser::new();
         let mut attrs = CellAttrs::default();
-        let mut handler = VteHandler { grid, attrs: &mut attrs };
+        let mut handler = VteHandler::new(grid, &mut attrs);
         for byte in data {
             parser.advance(&mut handler, *byte);
         }
@@ -3439,3 +3436,77 @@ mod curl_cloudflare_output {
 
 
 
+
+/// OSC 133 shell-integration marks → job tracker: the byte-level parse path
+/// (dispatch routing + exit-code extraction). State-machine and threshold
+/// semantics are covered by terminal::jobs' own unit tests.
+#[cfg(test)]
+mod osc133_job_tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::super::vte::osc133_exit_code;
+    use crate::terminal::jobs::JobTracker;
+    use crate::terminal::types::CellAttrs;
+    use crate::terminal::{TerminalGrid, VteHandler};
+
+    fn create_test_grid(cols: usize, rows: usize) -> TerminalGrid {
+        TerminalGrid::with_scrollback_limit(cols, rows, 1024 * 1024)
+    }
+
+    fn parse_with_tap(grid: &mut TerminalGrid, jobs: &Arc<Mutex<JobTracker>>, data: &[u8]) {
+        let mut parser = vte::Parser::new();
+        let mut attrs = CellAttrs::default();
+        let mut handler = VteHandler::new(grid, &mut attrs);
+        // Bind the guard so the &mut handed to the handler outlives the parse.
+        let mut job_guard = jobs.lock().ok();
+        handler.job_tap = job_guard.as_deref_mut();
+        for byte in data {
+            parser.advance(&mut handler, *byte);
+        }
+    }
+
+    #[test]
+    fn exit_code_extraction_from_the_d_mark() {
+        assert_eq!(osc133_exit_code(&[&b"133"[..], &b"D"[..], &b"0"[..]]), Some(0));
+        assert_eq!(osc133_exit_code(&[&b"133"[..], &b"D"[..], &b"137"[..]]), Some(137));
+        assert_eq!(osc133_exit_code(&[&b"133"[..], &b"D"[..], &b" 1 "[..]]), Some(1));
+        assert_eq!(osc133_exit_code(&[&b"133"[..], &b"D"[..]]), None);
+        assert_eq!(osc133_exit_code(&[&b"133"[..], &b"D"[..], &b"segfault"[..]]), None);
+    }
+
+    #[test]
+    fn marks_drive_the_tracker_through_a_real_parse() {
+        let mut grid = create_test_grid(80, 24);
+        let jobs = Arc::new(Mutex::new(JobTracker::new()));
+
+        // A alone: the prompt is back, nothing running.
+        parse_with_tap(&mut grid, &jobs, b"\x1b]133;A\x07$ ");
+        assert!(!jobs.lock().unwrap().running());
+
+        // B starts a job.
+        parse_with_tap(&mut grid, &jobs, b"\x1b]133;B\x07cargo build");
+        assert!(jobs.lock().unwrap().running(), "B must open a job");
+
+        // D closes it; the completion sits in the queue behind
+        // MIN_JOB_DURATION (the parse path can't inject timestamps).
+        parse_with_tap(&mut grid, &jobs, b"\x1b]133;D;0\x07");
+        assert!(!jobs.lock().unwrap().running(), "D must close the job");
+        // A 0-second test job sits below MIN_JOB_DURATION, so the completion
+        // queue stays empty by design (threshold covered by jobs units).
+        assert_eq!(jobs.lock().unwrap().finished_len(), 0);
+    }
+
+    #[test]
+    fn parse_without_a_tap_ignores_the_marks() {
+        let mut grid = create_test_grid(80, 24);
+        let mut parser = vte::Parser::new();
+        let mut attrs = CellAttrs::default();
+        let mut handler = VteHandler::new(&mut grid, &mut attrs);
+        for byte in b"\x1b]133;B\x07ls\x1b]133;D;0\x07".iter() {
+            parser.advance(&mut handler, *byte);
+        }
+        // Command text still renders; no tap, no job state anywhere.
+        assert_eq!(grid.cells[0][0].c, 'l');
+        assert_eq!(grid.cells[0][1].c, 's');
+    }
+}

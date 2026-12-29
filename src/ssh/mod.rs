@@ -4,6 +4,7 @@ pub mod agent;
 mod auth;
 mod auth_prompt;
 pub mod capability;
+mod dial;
 pub mod port_forward;
 pub mod proxy;
 mod session;

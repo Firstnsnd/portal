@@ -131,48 +131,6 @@ impl Default for AiChatState {
     }
 }
 
-/// Human-readable OS label for the current platform.
-pub fn os_label() -> &'static str {
-    match std::env::consts::OS {
-        "macos" => "macOS",
-        "windows" => "Windows",
-        "linux" => "Linux",
-        other => other,
-    }
-}
-
-/// Human-readable shell name (basename of the platform default shell).
-pub fn shell_label() -> String {
-    let base = shell_basename(&crate::terminal::default_shell_path());
-    match base.trim_end_matches(".exe").to_ascii_lowercase().as_str() {
-        "powershell" => "PowerShell".to_string(),
-        other => other.to_string(),
-    }
-}
-
-/// Return the basename of a shell path (e.g. `/bin/zsh` → `zsh`).
-fn shell_basename(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_string())
-}
-
-impl ExecutionEnvironment {
-    /// Local-host environment (the portal process itself).
-    pub fn local() -> Self {
-        ExecutionEnvironment {
-            os: os_label().to_string(),
-            arch: std::env::consts::ARCH.to_string(),
-            shell: shell_label(),
-            cwd: std::env::current_dir()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| "?".to_string()),
-            host: None,
-        }
-    }
-}
-
 /// Everything the agent system prompt needs about the current context.
 ///
 /// `local_root` / `remote_root` are the SFTP panels' current directories —
@@ -426,6 +384,7 @@ pub fn begin_ai_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::types::{os_label, shell_label};
 
     fn agent_ctx() -> AgentContext {
         AgentContext {

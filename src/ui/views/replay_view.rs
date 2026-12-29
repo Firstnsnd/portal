@@ -112,7 +112,7 @@ impl ReplayState {
             let event = &recording.events[*cursor];
             match event.kind {
                 EventKind::Output => {
-                    let mut handler = VteHandler { grid, attrs };
+                    let mut handler = VteHandler::new(grid, attrs);
                     for &b in event.data.as_bytes() {
                         parser.advance(&mut handler, b);
                     }

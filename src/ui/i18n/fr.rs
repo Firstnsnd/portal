@@ -364,6 +364,16 @@ pub fn t(key: &str) -> &'static str {
         "owner_verify_reason_sftp" => "Vérifiez que vous êtes le propriétaire de cet ordinateur pour connecter le panneau de fichiers à cet hôte protégé",
         "owner_verify_reason_reconnect" => "Vérifiez que vous êtes le propriétaire de cet ordinateur pour reconnecter cet hôte protégé",
         "owner_verify_reason_keychain" => "Vérifiez que vous êtes le propriétaire de cet ordinateur pour gérer les identifiants du trousseau",
+        "notifications" => "Notifications",
+        "job_notifications" => "Prévenir à la fin des commandes longues",
+        "job_notifications_desc" => "Les commandes de 10 secondes ou plus annoncent leur fin lorsque Portal n'est pas au premier plan ou affiche un autre onglet. Lorsque l'option est activée, l'autorisation de notification est demandée au démarrage.",
+        "notification_permission" => "Autorisation de notification",
+        "notification_permission_granted" => "Accordée",
+        "notification_permission_denied" => "Refusée",
+        "notification_permission_not_determined" => "Pas encore demandée",
+        "request_notification_permission" => "Demander l'autorisation de notification",
+        "notification_permission_dev_hint" => "Les builds de développement ne sont pas packagés : macOS ne peut pas afficher la boîte de dialogue d'autorisation et l'app n'apparaît pas dans Réglages Système. Une fois packagée en .app, la boîte apparaît dès l'activation de cette option.",
+        "open_notification_settings" => "Ouvrir les réglages de notification du système",
         _ => "???",
     }
 }
@@ -396,6 +406,8 @@ pub fn tf(key: &str, arg: &str) -> String {
         "replay_none_for_host" => format!("Aucun enregistrement pour {arg} pour l'instant."),
         "zmodem_failed" => format!("Échec du transfert : {}", arg),
         "required_fields_error" => format!("Obligatoire : {arg}"),
+        "job.notify.burst" => format!("{} commandes longues terminées", arg),
+                "job.notify.interrupted_detail" => format!("interrompu après {}", arg),
         _ => format!("{}: {}", key, arg),
     }
 }
@@ -403,6 +415,9 @@ pub fn tf(key: &str, arg: &str) -> String {
 pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
     match key {
         "lines_and_chars" => format!("{} lignes  {} caractères", arg1, arg2),
+        "job.notify.success" => format!("{} terminé ({})", arg1, arg2),
+        "job.notify.failed" => format!("{} — {}", arg1, arg2),
+        "job.notify.exit_after" => format!("code de sortie {} après {}", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

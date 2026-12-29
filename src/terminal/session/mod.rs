@@ -33,6 +33,7 @@ pub use super::{Pty, PtySize, Result};
 pub use unix::PtyWriter;
 
 use super::grid::TerminalGrid;
+use super::jobs::JobTracker;
 use super::types::CellAttrs;
 use super::vte::VteHandler;
 use vte::Parser;
@@ -77,14 +78,16 @@ fn make_recorder_slot(
 }
 
 /// Shared reader-side chunk handling: AI display rewrite → VTE parse into the
-/// grid → version bump → asciicast tap → AI capture tap. Both local platform
-/// constructors AND the SSH task call this so the choreography can't drift.
+/// grid → version bump → asciicast tap → AI capture tap → job tap. Both local
+/// platform constructors AND the SSH task call this so the choreography can't
+/// drift.
 pub(crate) fn feed_chunk(
     parser: &mut Parser,
     attrs: &mut CellAttrs,
     grid: &Arc<Mutex<TerminalGrid>>,
     recorder: &Arc<Mutex<Option<crate::terminal::cast::CastRecorder>>>,
     ai_capture: &crate::terminal::ai_capture::AiCaptureSlot,
+    jobs: &Arc<Mutex<JobTracker>>,
     bytes: &[u8],
 ) {
     // Display path goes through the AI capture's echo rewrite when armed
@@ -92,10 +95,12 @@ pub(crate) fn feed_chunk(
     // see the raw bytes.
     let display = crate::terminal::ai_capture::display_bytes(ai_capture, bytes);
     let mut grid = grid.lock().unwrap();
-    let mut handler = VteHandler {
-        grid: &mut grid,
-        attrs,
-    };
+    let mut handler = VteHandler::new(&mut grid, attrs);
+    // Job tap (OSC 133 marks): poison-tolerant like the recorder — a wedged
+    // job lock must never take down the display path. The guard is bound so
+    // the &mut handed to the handler lives for the whole parse.
+    let mut job_guard = jobs.lock().ok();
+    handler.job_tap = job_guard.as_deref_mut();
     for &byte in display.iter() {
         parser.advance(&mut handler, byte);
     }
@@ -226,6 +231,10 @@ pub struct RealPtySession {
     /// output is being captured for the chat. Cloned into the reader thread
     /// like the recorder slot.
     pub ai_capture: crate::terminal::ai_capture::AiCaptureSlot,
+    /// Job tracker fed by OSC 133 shell-integration marks during parse.
+    /// The reader thread writes; the UI polls completions each frame.
+    /// Cloned into the reader thread like the recorder slot.
+    pub jobs: Arc<Mutex<JobTracker>>,
     /// ZMODEM tap: watches output for a remote `sz` ZRQINIT and, once armed
     /// or triggered, diverts all output into the transfer bridge. Cloned
     /// into the reader thread at spawn, like the recorder slot. (Windows
@@ -275,6 +284,7 @@ impl RealPtySession {
             metrics_enabled: Arc::new(AtomicBool::new(false)),
             recorder: Arc::new(Mutex::new(None)),
             ai_capture: Arc::new(Mutex::new(None)),
+            jobs: Arc::new(Mutex::new(JobTracker::new())),
             zmodem_tap: Arc::new(Mutex::new(None)),
             zmodem_bridge: Arc::new(Mutex::new(None)),
             zmodem_transfer: Arc::new(Mutex::new(None)),
@@ -688,6 +698,7 @@ mod tests {
             metrics_enabled: Arc::new(AtomicBool::new(false)),
             recorder: Arc::new(Mutex::new(None)),
             ai_capture: Arc::new(Mutex::new(None)),
+            jobs: Arc::new(Mutex::new(JobTracker::new())),
             zmodem_tap: Arc::new(Mutex::new(None)),
             zmodem_bridge: Arc::new(Mutex::new(None)),
             zmodem_transfer: Arc::new(Mutex::new(None)),
@@ -725,6 +736,7 @@ mod tests {
             metrics_enabled: Arc::new(AtomicBool::new(false)),
             recorder: Arc::new(Mutex::new(None)),
             ai_capture: Arc::new(Mutex::new(None)),
+            jobs: Arc::new(Mutex::new(JobTracker::new())),
             zmodem_tap: Arc::new(Mutex::new(None)),
             zmodem_bridge: Arc::new(Mutex::new(None)),
             zmodem_transfer: Arc::new(Mutex::new(None)),
@@ -761,6 +773,7 @@ mod tests {
             metrics_enabled: Arc::new(AtomicBool::new(false)),
             recorder: Arc::new(Mutex::new(None)),
             ai_capture: Arc::new(Mutex::new(None)),
+            jobs: Arc::new(Mutex::new(JobTracker::new())),
             zmodem_tap: Arc::new(Mutex::new(None)),
             zmodem_bridge: Arc::new(Mutex::new(None)),
             zmodem_transfer: Arc::new(Mutex::new(None)),
@@ -797,6 +810,7 @@ mod tests {
                 metrics_enabled: Arc::new(AtomicBool::new(false)),
                 recorder: Arc::new(Mutex::new(None)),
                 ai_capture: Arc::new(Mutex::new(None)),
+                jobs: Arc::new(Mutex::new(JobTracker::new())),
                 zmodem_tap: Arc::new(Mutex::new(None)),
                 zmodem_bridge: Arc::new(Mutex::new(None)),
                 zmodem_transfer: Arc::new(Mutex::new(None)),

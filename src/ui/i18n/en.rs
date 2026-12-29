@@ -382,6 +382,16 @@ pub fn t(key: &str) -> &'static str {
         "owner_verify_reason_sftp" => "Verify you own this computer to connect the file panel to this protected host",
         "owner_verify_reason_reconnect" => "Verify you own this computer to reconnect this protected host",
         "owner_verify_reason_keychain" => "Verify you own this computer to manage keychain credentials",
+        "notifications" => "Notifications",
+        "job_notifications" => "Notify when long-running commands finish",
+        "job_notifications_desc" => "Commands that run at least 10 s announce completion when Portal is not the focused window or another tab is showing. Notification permission is requested at startup while this is enabled.",
+        "notification_permission" => "Notification permission",
+        "notification_permission_granted" => "Allowed",
+        "notification_permission_denied" => "Denied",
+        "notification_permission_not_determined" => "Not asked",
+        "request_notification_permission" => "Request notification permission",
+        "notification_permission_dev_hint" => "Dev builds run unbundled: macOS can't show the grant prompt, and the app doesn't appear in system settings. Packaged as an .app, the prompt appears as soon as you enable this.",
+        "open_notification_settings" => "Open system notification settings",
         _ => "???",
     }
 }
@@ -420,6 +430,8 @@ pub fn tf(key: &str, arg: &str) -> String {
         "replay_none_for_host" => format!("No recordings for {arg} yet."),
         "zmodem_failed" => format!("Transfer failed: {}", arg),
         "required_fields_error" => format!("Required: {arg}"),
+        "job.notify.burst" => format!("{} long-running commands finished", arg),
+        "job.notify.interrupted_detail" => format!("interrupted after {}", arg),
         _ => format!("{}: {}", key, arg),
     }
 }
@@ -427,6 +439,9 @@ pub fn tf(key: &str, arg: &str) -> String {
 pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
     match key {
         "lines_and_chars" => format!("{} lines  {} chars", arg1, arg2),
+        "job.notify.success" => format!("{} finished ({})", arg1, arg2),
+        "job.notify.failed" => format!("{} — {}", arg1, arg2),
+        "job.notify.exit_after" => format!("exit code {} after {}", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

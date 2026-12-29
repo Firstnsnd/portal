@@ -10,60 +10,55 @@ use super::types::SftpCommand;
 
 /// One file offered to the OS during a drag-out.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PromiseSpec {
-    pub(crate) file_name: String,
-    pub(crate) remote_path: String,
-    pub(crate) is_dir: bool,
+pub struct PromiseSpec {
+    pub file_name: String,
+    pub remote_path: String,
+    pub is_dir: bool,
 }
 
 /// A promise registered for delivery, carrying everything needed to fulfill
 /// it: what to download and which connection's command channel to use.
-pub(crate) struct PendingPromise {
-    pub(crate) spec: PromiseSpec,
-    pub(crate) cmd_tx: UnboundedSender<SftpCommand>,
+pub struct PendingPromise {
+    pub spec: PromiseSpec,
+    pub cmd_tx: UnboundedSender<SftpCommand>,
 }
 
 /// Registry of the promises in the current native drag session. Keys are the
 /// native provider object pointers (usize); tests use synthetic keys.
 #[derive(Default)]
-pub(crate) struct PromiseRegistry {
+pub struct PromiseRegistry {
     promises: std::collections::HashMap<usize, PendingPromise>,
 }
 
 impl PromiseRegistry {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// Number of promises awaiting delivery (session may still be running).
     #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.promises.len()
     }
 
     /// Register a promise under a provider key.
-    pub(crate) fn insert(
-        &mut self,
-        key: usize,
-        spec: PromiseSpec,
-        cmd_tx: UnboundedSender<SftpCommand>,
-    ) {
+    pub fn insert(&mut self, key: usize, spec: PromiseSpec, cmd_tx: UnboundedSender<SftpCommand>) {
         self.promises.insert(key, PendingPromise { spec, cmd_tx });
     }
 
     /// File name for a provider (`promiseProvider:fileNameForType:`).
-    pub(crate) fn file_name(&self, key: usize) -> Option<&str> {
+    pub fn file_name(&self, key: usize) -> Option<&str> {
         self.promises.get(&key).map(|p| p.spec.file_name.as_str())
     }
 
     /// Take the promise for delivery (`provideFileForPromiseProvider:`).
     /// Removes it so a repeated callback is a no-op.
-    pub(crate) fn take_for_delivery(&mut self, key: usize) -> Option<PendingPromise> {
+    pub fn take_for_delivery(&mut self, key: usize) -> Option<PendingPromise> {
         self.promises.remove(&key)
     }
 
     /// Drag session ended: drop every promise that was never delivered.
-    pub(crate) fn end_session(&mut self) {
+    pub fn end_session(&mut self) {
         self.promises.clear();
     }
 }
@@ -74,7 +69,7 @@ impl PromiseRegistry {
 mod macos;
 
 #[cfg(target_os = "macos")]
-pub(crate) fn begin_file_promise_drag(
+pub fn begin_file_promise_drag(
     specs: &[PromiseSpec],
     cmd_tx: UnboundedSender<SftpCommand>,
 ) -> bool {
@@ -83,7 +78,7 @@ pub(crate) fn begin_file_promise_drag(
 
 #[cfg(not(target_os = "macos"))]
 #[allow(unused_variables)]
-pub(crate) fn begin_file_promise_drag(
+pub fn begin_file_promise_drag(
     specs: &[PromiseSpec],
     cmd_tx: UnboundedSender<SftpCommand>,
 ) -> bool {
@@ -93,12 +88,12 @@ pub(crate) fn begin_file_promise_drag(
 /// True when the pointer is outside every visible app window. Always false on
 /// non-macOS (drag-out escalation never triggers there).
 #[cfg(target_os = "macos")]
-pub(crate) fn pointer_outside_app_windows() -> bool {
+pub fn pointer_outside_app_windows() -> bool {
     macos::pointer_outside_app_windows()
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn pointer_outside_app_windows() -> bool {
+pub fn pointer_outside_app_windows() -> bool {
     false
 }
 

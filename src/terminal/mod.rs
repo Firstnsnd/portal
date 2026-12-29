@@ -4,6 +4,7 @@ pub mod ai_capture;
 pub mod cast;
 mod color;
 mod grid;
+pub mod jobs;
 pub mod metrics;
 mod search_index;
 mod session;

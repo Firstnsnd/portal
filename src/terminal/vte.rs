@@ -3,10 +3,13 @@
 //! This module contains the VTE parser implementation that processes
 //! ANSI escape sequences and updates the terminal grid state.
 
+use std::time::Instant;
+
 use vte::{Params, Perform};
 
 use super::color::{parse_extended_color, ANSI_COLORS, DEFAULT_BG, DEFAULT_FG};
 use super::grid::TerminalGrid;
+use super::jobs::JobTracker;
 use super::types::CellAttrs;
 use super::types::TerminalCell;
 
@@ -35,6 +38,15 @@ pub fn param_or_one_usize(p: usize) -> usize {
 #[inline]
 fn param_at(params: &Params, i: usize) -> Option<u16> {
     params.iter().nth(i).and_then(|p| p.first().copied())
+}
+
+/// Exit status from an OSC 133 `D;exit` mark (`None` when absent/unparsable).
+/// Split out for tests — the dispatch path can't inject fake timestamps.
+pub(crate) fn osc133_exit_code(params: &[&[u8]]) -> Option<i64> {
+    params
+        .get(2)
+        .and_then(|p| std::str::from_utf8(p).ok())
+        .and_then(|s| s.trim().parse::<i64>().ok())
 }
 
 /// URL decode a percent-encoded string
@@ -67,9 +79,22 @@ pub struct VteHandler<'a> {
     pub grid: &'a mut TerminalGrid,
     /// Reference to current cell attributes
     pub attrs: &'a mut CellAttrs,
+    /// Optional job-completion tap (OSC 133 shell-integration marks).
+    /// `None` for replay, session-restore and test parses — past jobs
+    /// must not surface as notifications.
+    pub job_tap: Option<&'a mut JobTracker>,
 }
 
 impl<'a> VteHandler<'a> {
+    /// Build a handler without the job tap (replay/restore/test parses).
+    pub fn new(grid: &'a mut TerminalGrid, attrs: &'a mut CellAttrs) -> Self {
+        Self {
+            grid,
+            attrs,
+            job_tap: None,
+        }
+    }
+
     /// Parse SGR (Select Graphic Rendition) parameters and update attrs.
     fn handle_sgr(&mut self, params: &Params) {
         let mut iter = params.iter();
@@ -197,6 +222,25 @@ impl<'a> Perform for VteHandler<'a> {
                             let decoded = urlencoding_decode(path);
                             self.grid.cwd = Some(decoded);
                         }
+                    }
+                }
+            } else if cmd == b"133" {
+                // OSC 133: shell-integration command marks (FTCS convention:
+                // A=prompt, B=command start, C=output start, D=finished with
+                // optional `;exit`). Exact job detection — the shell reports
+                // start and end itself, including the true exit code. Without
+                // a tap (replay/restore) the marks are just ignored.
+                if let Some(job) = self.job_tap.as_deref_mut() {
+                    let now = Instant::now();
+                    match params[1].first().copied() {
+                        Some(b'A') => job.on_prompt_start(now),
+                        Some(b'B') => job.on_command_start(now),
+                        Some(b'C') => job.on_output_start(now),
+                        Some(b'D') => {
+                            let exit = osc133_exit_code(params);
+                            job.on_command_end(now, exit);
+                        }
+                        _ => {}
                     }
                 }
             }

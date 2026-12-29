@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 /// Join a remote directory path with an entry name, normalizing away
 /// trailing slashes so the root directory ("/") never yields "//name".
 /// An empty directory is treated as the root.
-pub(crate) fn join_remote_path(dir: &str, name: &str) -> String {
+pub fn join_remote_path(dir: &str, name: &str) -> String {
     let trimmed = dir.trim_end_matches('/');
     if trimmed.is_empty() {
         format!("/{}", name)
@@ -21,7 +21,7 @@ pub(crate) fn join_remote_path(dir: &str, name: &str) -> String {
 /// Which half of the dual-panel view a transfer targets. Defined here (not in
 /// `ui`) so the sftp crate stays UI-agnostic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DropSide {
+pub enum DropSide {
     Left,
     Right,
 }
@@ -29,7 +29,7 @@ pub(crate) enum DropSide {
 /// One planned transfer. Paths are full destination paths (including the file
 /// or directory name), matching `SftpBrowser::{upload,download}` semantics.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PlannedTransfer {
+pub enum PlannedTransfer {
     /// Local file → remote panel, via the given side's connection.
     UploadFile {
         local: PathBuf,
@@ -62,7 +62,7 @@ pub(crate) enum PlannedTransfer {
 
 /// Where an OS-level drop (from Finder) landed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum OsDropTarget {
+pub enum OsDropTarget {
     /// A remote panel: `dir` is its current remote path, `side` routes the
     /// transfer through that side's connection.
     Remote { side: DropSide, dir: String },
@@ -72,19 +72,19 @@ pub(crate) enum OsDropTarget {
 
 /// An ordered list of transfers produced by a planner.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct TransferPlan {
-    pub(crate) transfers: Vec<PlannedTransfer>,
+pub struct TransferPlan {
+    pub transfers: Vec<PlannedTransfer>,
 }
 
 impl TransferPlan {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.transfers.is_empty()
     }
 }
 
 /// Plan transfers for an OS-level drop (Finder → app). `is_dir` is injected so
 /// the planner stays pure; entries without a file name (e.g. `/`) are skipped.
-pub(crate) fn plan_os_drop<F>(paths: &[PathBuf], target: &OsDropTarget, is_dir: F) -> TransferPlan
+pub fn plan_os_drop<F>(paths: &[PathBuf], target: &OsDropTarget, is_dir: F) -> TransferPlan
 where
     F: Fn(&Path) -> bool,
 {
@@ -132,7 +132,7 @@ where
 
 /// Copy one local file, creating the destination's parent directory if needed.
 /// Overwrites an existing destination, matching upload semantics.
-pub(crate) fn copy_local_file(src: &Path, dest: &Path) -> std::io::Result<()> {
+pub fn copy_local_file(src: &Path, dest: &Path) -> std::io::Result<()> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -140,7 +140,7 @@ pub(crate) fn copy_local_file(src: &Path, dest: &Path) -> std::io::Result<()> {
 }
 
 /// Recursively copy a local directory tree. Overwrites colliding files.
-pub(crate) fn copy_local_dir(src: &Path, dest: &Path) -> std::io::Result<()> {
+pub fn copy_local_dir(src: &Path, dest: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dest)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;

@@ -436,6 +436,12 @@ pub struct AppWindow {
     pub host_filter: HostFilter,
     pub confirm_delete_host: Option<usize>,
     pub notifications: Vec<crate::ssh::AppNotification>,
+    /// This window's own last-rendered focus reading — set every frame from
+    /// the viewport-local `ctx.input(...).focused` inside
+    /// `render_window_content`. Used by job-notification routing to tell
+    /// "focused here" from "some other window is in front". `None` until
+    /// first render.
+    pub focused: Option<bool>,
     /// Protected-host owner-verification prompt + parked action (one gated
     /// action at a time per window; the grace cache is global on `PortalApp`).
     pub owner_gate: crate::ui::state::owner_gate::OwnerGate,
@@ -552,6 +558,7 @@ impl AppWindow {
             host_filter: HostFilter::default(),
             confirm_delete_host: None,
             notifications: Vec::new(),
+            focused: None,
             owner_gate: crate::ui::state::owner_gate::OwnerGate::default(),
             last_title_sent: None,
         }

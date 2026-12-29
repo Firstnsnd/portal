@@ -9,8 +9,18 @@ use portal::terminal::TerminalGrid;
 /// crate.
 fn corpus_line(i: usize, width: usize) -> String {
     const WORDS: [&str; 12] = [
-        "error", "connection", "refused", "terminal", "scrollback", "handler",
-        "fleet", "world", "你好世界", "Portal", "SSH", "session",
+        "error",
+        "connection",
+        "refused",
+        "terminal",
+        "scrollback",
+        "handler",
+        "fleet",
+        "world",
+        "你好世界",
+        "Portal",
+        "SSH",
+        "session",
     ];
     let mut line = String::new();
     let mut h = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);

@@ -500,7 +500,7 @@ impl super::PortalApp {
             &self.runtime,
             host.host.clone(),
             host.port,
-            self.ssh_keepalive_interval,
+            self.settings.ssh_keepalive_interval,
             username,
             auth,
             host.name.clone(),
