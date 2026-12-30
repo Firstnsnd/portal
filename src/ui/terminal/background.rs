@@ -241,6 +241,191 @@ fn frame_rgba_bytes(img: &egui::ColorImage) -> u64 {
     (img.width() as u64) * (img.height() as u64) * 4
 }
 
+// ── Per-frame playback state ────────────────────────────────────────────────
+// Decode scheduling + animation advance, owned by the shell so the app
+// struct carries one opaque field instead of egui-typed render state.
+
+/// Hold duration for a frame whose file metadata says `delay_ms`, clamped to
+/// [`MIN_FRAME_DELAY_MS`].
+fn frame_hold_ms(delay_ms: u32) -> std::time::Duration {
+    std::time::Duration::from_millis((delay_ms as u64).max(MIN_FRAME_DELAY_MS))
+}
+
+/// Advance playback past `index` in a `frame_count` sequence: wraps back to 0
+/// after the last frame and holds the upcoming frame for `upcoming_delay_ms`.
+/// Animations loop forever (wallpaper semantics — the file's own loop-count
+/// metadata is ignored). `None` for still images.
+fn next_frame_step(
+    index: usize,
+    frame_count: usize,
+    upcoming_delay_ms: u32,
+) -> Option<(usize, std::time::Duration)> {
+    if frame_count <= 1 {
+        return None;
+    }
+    Some(((index + 1) % frame_count, frame_hold_ms(upcoming_delay_ms)))
+}
+
+/// In-flight background decode on the worker thread.
+struct PendingLoad {
+    key: String,
+    rx: std::sync::mpsc::Receiver<Result<BackgroundAnimation, String>>,
+}
+
+/// Turn a finished decode into playback state, or remember the failure per
+/// key. The frame-0 texture wraps the decoded image's existing `Arc` — no
+/// pixel copy.
+fn playback_from(
+    key: &str,
+    ctx: &egui::Context,
+    result: Result<BackgroundAnimation, String>,
+    failed_key: &mut Option<String>,
+) -> Option<BackgroundPlayback> {
+    match result {
+        Ok(anim) => {
+            *failed_key = None;
+            let texture = ctx.load_texture(
+                "terminal_bg",
+                egui::ImageData::Color(std::sync::Arc::clone(&anim.frames[0])),
+                egui::TextureOptions::LINEAR,
+            );
+            let next_frame_at = if anim.frames.len() > 1 {
+                Some(std::time::Instant::now() + frame_hold_ms(anim.delays_ms[0]))
+            } else {
+                None
+            };
+            Some(BackgroundPlayback {
+                key: key.to_string(),
+                texture: Some(texture),
+                frames: anim.frames,
+                delays_ms: anim.delays_ms,
+                index: 0,
+                next_frame_at,
+            })
+        }
+        Err(e) => {
+            log::warn!("terminal background image {key:?} failed to load: {e}");
+            *failed_key = Some(key.to_string());
+            None
+        }
+    }
+}
+
+/// Shell-side render state for the terminal background: the decoded
+/// playback, the in-flight decode, and the last failed path key. The app
+/// struct holds one `BgUiState`; everything egui about the background
+/// lives behind [`BgUiState::ensure_texture`].
+#[derive(Default)]
+pub struct BgUiState {
+    cache: Option<BackgroundPlayback>,
+    pending: Option<PendingLoad>,
+    /// Path key whose decode last failed — suppresses per-frame retry for a
+    /// bad image path (retrying a failing decode every frame hammers the
+    /// disk and logs a wall of warnings).
+    failed_key: Option<String>,
+}
+
+impl BgUiState {
+    /// Prepare the background layer for this frame: decode `path` (the
+    /// configured image setting) only when it changed, and advance
+    /// animations whose next-frame deadline has passed. `opacity` is the
+    /// configured blend strength.
+    ///
+    /// Decoding runs on a worker thread — a 4096² GIF stalled the frame for
+    /// its whole decode — and the result is picked up here when ready; the
+    /// previous image (if any) keeps showing until then. A failed decode is
+    /// remembered per key so a bad path logs once instead of retrying every
+    /// frame; picking a different file or clearing the setting resets the key
+    /// and recovers.
+    pub fn ensure_texture(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        opacity: f32,
+    ) -> TerminalBackground {
+        let key = path.trim().to_string();
+
+        // Pick up a finished decode — only if it is still for the current key
+        // (a rapid settings change supersedes its own in-flight load).
+        if let Some(load) = &self.pending {
+            if let Ok(result) = load.rx.try_recv() {
+                let load_key = load.key.clone();
+                self.pending = None;
+                if load_key == key {
+                    self.cache = playback_from(&load_key, ctx, result, &mut self.failed_key);
+                }
+            }
+        }
+
+        let needs_load = !key.is_empty()
+            && self.cache.as_ref().is_none_or(|p| p.key != key)
+            && self.failed_key.as_deref() != Some(key.as_str())
+            && self.pending.as_ref().is_none_or(|l| l.key != key);
+        if needs_load {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let key_for_thread = key.clone();
+            match std::thread::Builder::new()
+                .name("terminal-bg-decode".into())
+                .spawn(move || {
+                    let result = load_background_animation(&key_for_thread);
+                    let _ = tx.send(result);
+                }) {
+                Ok(_handle) => {
+                    self.pending = Some(PendingLoad {
+                        key: key.clone(),
+                        rx,
+                    });
+                }
+                // No thread available: fall back to decoding inline (worst
+                // case this frame stalls, which is the pre-thread behavior).
+                Err(_) => {
+                    let result = load_background_animation(&key);
+                    self.cache = playback_from(&key, ctx, result, &mut self.failed_key);
+                }
+            }
+        }
+
+        if let Some(playback) = &mut self.cache {
+            if let Some(next_at) = playback.next_frame_at {
+                let now = std::time::Instant::now();
+                if now >= next_at {
+                    let upcoming = (playback.index + 1) % playback.frames.len();
+                    if let Some((index, hold)) = next_frame_step(
+                        playback.index,
+                        playback.frames.len(),
+                        playback.delays_ms[upcoming],
+                    ) {
+                        playback.index = index;
+                        if let Some(texture) = &mut playback.texture {
+                            // Zero-copy upload: the frame's Arc travels as-is
+                            // (ImageData::Color), so a switch never clones the
+                            // pixels — at 1080p/60 that was ~500 MB/s of memcpy.
+                            texture.set(
+                                egui::ImageData::Color(std::sync::Arc::clone(
+                                    &playback.frames[index],
+                                )),
+                                egui::TextureOptions::LINEAR,
+                            );
+                        }
+                        playback.next_frame_at = Some(std::time::Instant::now() + hold);
+                        ctx.request_repaint_after(hold);
+                    }
+                } else {
+                    ctx.request_repaint_after(next_at.saturating_duration_since(now));
+                }
+            }
+        }
+        TerminalBackground {
+            texture: self.cache.as_ref().and_then(|p| p.texture.clone()),
+            opacity: opacity.clamp(0.0, 1.0),
+        }
+    }
+}
+
+/// Hold duration floor: metadata delays below this would drive a repaint
+/// storm.
+const MIN_FRAME_DELAY_MS: u64 = 16;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,5 +580,35 @@ mod tests {
         // Zero decodable frames is an error, not an empty animation.
         let frames: Vec<Result<(egui::ColorImage, u32), String>> = vec![];
         assert!(collect_animation(frames.into_iter(), u64::MAX).is_err());
+    }
+
+    #[test]
+    fn frame_advance_and_wrap() {
+        let hold = |ms: u32| std::time::Duration::from_millis((ms as u64).max(MIN_FRAME_DELAY_MS));
+        // Mid-sequence advance and wrap-around.
+        assert_eq!(
+            next_frame_step(0, 3, 100),
+            Some((1, hold(100))),
+            "advances within the sequence"
+        );
+        assert_eq!(
+            next_frame_step(2, 3, 100),
+            Some((0, hold(100))),
+            "wraps back to the first frame"
+        );
+        assert_eq!(
+            next_frame_step(0, 2, 0),
+            Some((1, hold(0))),
+            "zero delay clamps to the repaint floor"
+        );
+        // Still images never step.
+        assert_eq!(next_frame_step(0, 1, 100), None);
+        assert_eq!(next_frame_step(0, 0, 100), None);
+        // Clamp floor: 5 ms metadata becomes 16 ms of hold.
+        assert_eq!(
+            next_frame_step(4, 5, 5),
+            Some((0, hold(5))),
+            "sub-floor delay is clamped"
+        );
     }
 }

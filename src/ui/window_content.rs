@@ -1414,7 +1414,11 @@ impl PortalApp {
 
         // Owned value, computed before the pane block below borrows
         // `self.windows` mutably (TextureHandle clones are cheap).
-        let background = self.ensure_background_texture(ctx);
+        let background = self.bg.ensure_texture(
+            ctx,
+            &self.terminal_background_image,
+            self.settings.terminal_background_opacity,
+        );
 
         let pane_result = {
             let window = &mut self.windows[window_idx];
