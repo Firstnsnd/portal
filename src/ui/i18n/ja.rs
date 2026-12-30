@@ -367,6 +367,9 @@ pub fn t(key: &str) -> &'static str {
         "notifications" => "通知",
         "job_notifications" => "長時間コマンドの完了を通知",
         "job_notifications_desc" => "10 秒以上かかったコマンドが完了したとき、Portal が前面にない場合や別のタブ表示中でも通知します。有効な場合、起動時に通知権限を求めます。",
+        "job_notifications_terminal" => "ターミナルコマンド",
+        "job_notifications_agent" => "エージェントの承認と結果",
+        "job_notifications_transfers" => "ファイル転送（SFTP / ZMODEM）",
         "notification_permission" => "通知権限",
         "notification_permission_granted" => "許可済み",
         "notification_permission_denied" => "拒否",
@@ -408,6 +411,8 @@ pub fn tf(key: &str, arg: &str) -> String {
         "required_fields_error" => format!("必須項目が未入力です：{arg}"),
         "job.notify.burst" => format!("長時間タスク {}件が完了しました", arg),
                 "job.notify.interrupted_detail" => format!("中断されました（{}）", arg),
+        "job.notify.zmodem_upload_failed" => format!("ZMODEM アップロードに失敗しました — {}", arg),
+        "job.notify.zmodem_download_failed" => format!("ZMODEM ダウンロードに失敗しました — {}", arg),
         _ => format!("{}: {}", key, arg),
     }
 }
@@ -438,6 +443,14 @@ pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
         "job.notify.sftp_download_failed" => {
             format!("{} のダウンロードに失敗しました — {}", arg1, arg2)
         }
+        "job.notify.agent_approval" => {
+            format!(
+                "{} のエージェントタスクが承認を待っています —— {}",
+                arg1, arg2
+            )
+        }
+        "job.notify.zmodem_upload" => format!("{} をアップロードしました（{}）", arg1, arg2),
+        "job.notify.zmodem_download" => format!("{} をダウンロードしました（{}）", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

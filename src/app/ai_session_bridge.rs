@@ -418,6 +418,7 @@ mod tests {
             last_non_ascii_input: false,
             cwd: Some(cwd.to_string()),
             search_state: None,
+            last_zmodem_transfer: None,
         }
     }
 

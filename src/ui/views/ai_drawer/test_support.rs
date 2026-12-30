@@ -291,6 +291,7 @@ pub(crate) fn local_session(id: u64, cwd: &str) -> crate::ui::types::session::Te
         last_non_ascii_input: false,
         cwd: Some(cwd.to_string()),
         search_state: None,
+        last_zmodem_transfer: None,
     }
 }
 
@@ -330,6 +331,7 @@ pub(crate) fn ssh_session(id: u64, cwd: &str) -> crate::ui::types::session::Term
         last_non_ascii_input: false,
         cwd: Some(cwd.to_string()),
         search_state: None,
+        last_zmodem_transfer: None,
     }
 }
 

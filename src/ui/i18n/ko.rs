@@ -367,6 +367,9 @@ pub fn t(key: &str) -> &'static str {
         "notifications" => "알림",
         "job_notifications" => "장시간 명령 완료 시 알림",
         "job_notifications_desc" => "10초 이상 실행된 명령은 Portal이 포커스되지 않았거나 다른 탭을 볼 때 완료를 알려줍니다. 활성화된 경우 시작 시 알림 권한을 요청합니다.",
+        "job_notifications_terminal" => "터미널 명령",
+        "job_notifications_agent" => "에이전트 승인 및 결과",
+        "job_notifications_transfers" => "파일 전송 (SFTP / ZMODEM)",
         "notification_permission" => "알림 권한",
         "notification_permission_granted" => "허용됨",
         "notification_permission_denied" => "거부됨",
@@ -414,6 +417,8 @@ pub fn tf(key: &str, arg: &str) -> String {
         "required_fields_error" => format!("필수 항목이 비어 있습니다: {arg}"),
         "job.notify.burst" => format!("장기 실행 작업 {}개가 완료되었습니다", arg),
         "job.notify.interrupted_detail" => format!("중단됨 ({})", arg),
+        "job.notify.zmodem_upload_failed" => format!("ZMODEM 업로드 실패 — {}", arg),
+        "job.notify.zmodem_download_failed" => format!("ZMODEM 다운로드 실패 — {}", arg),
         _ => format!("{}: {}", key, arg),
     }
 }
@@ -432,6 +437,9 @@ pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
         "job.notify.sftp_dir_download" => format!("파일 {}개 다운로드 완료 ({})", arg1, arg2),
         "job.notify.sftp_upload_failed" => format!("{} 업로드 실패 — {}", arg1, arg2),
         "job.notify.sftp_download_failed" => format!("{} 다운로드 실패 — {}", arg1, arg2),
+        "job.notify.agent_approval" => format!("{} 탭의 에이전트 작업 승인 대기 — {}", arg1, arg2),
+        "job.notify.zmodem_upload" => format!("{} 업로드 완료 ({})", arg1, arg2),
+        "job.notify.zmodem_download" => format!("{} 다운로드 완료 ({})", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

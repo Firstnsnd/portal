@@ -1,8 +1,8 @@
 //! Job-completion routing: any long-running activity → the right surface.
 //!
-//! Sources — today: terminal OSC 133 jobs, agent run completions, and SFTP
-//! transfer completions; ZMODEM transfers are meant to share the same sink —
-//! pre-format their localized message and hand one notice to
+//! Sources — terminal OSC 133 jobs, agent run completions, agent
+//! waiting-for-approval parks, SFTP transfer completions, and ZMODEM
+//! transfers — pre-format their localized message and hand one notice to
 //! [`PortalApp::route_job_completion`]. Split in two along the only seam
 //! that pays for itself:
 //!
@@ -37,11 +37,12 @@
 
 use std::time::{Duration, Instant};
 
-use crate::agent::types::{AgentPhase, RunStatus};
+use crate::agent::types::{AgentPhase, PendingApproval, RunStatus};
 use crate::notify::{Activation, NotifyRequest};
 use crate::sftp::{TransferNotice, TransferOutcome};
 use crate::ssh::{AppNotification, NotificationLevel};
 use crate::terminal::jobs::{FinishedJob, MIN_JOB_DURATION};
+use crate::terminal::zmodem::{Direction, ZmodemState, ZmodemTransfer};
 use crate::ui::i18n::Language;
 
 use super::PortalApp;
@@ -127,6 +128,54 @@ fn agent_completion_edge(
     }
 }
 
+/// Approval summaries are hard-capped at this many characters — a one-line
+/// notification carrying a 200-char command is unreadable, and the OS
+/// truncates it anyway, badly.
+const APPROVAL_SUMMARY_MAX_CHARS: usize = 64;
+
+/// First line of `s`, trimmed, hard-capped at `max` characters (`…` marks
+/// the cut). Char-boundary safe for multi-byte text — `chars().take` never
+/// splits one.
+fn first_line_bounded(s: &str, max: usize) -> String {
+    let line = s.lines().next().unwrap_or("").trim();
+    if line.chars().count() <= max {
+        return line.to_string();
+    }
+    format!("{}…", line.chars().take(max).collect::<String>())
+}
+
+/// Short one-line summary of what the user is being asked to approve: the
+/// command itself, the file path, or the action description.
+fn approval_summary(pending: &PendingApproval) -> String {
+    match pending {
+        PendingApproval::Command { command, .. } => {
+            first_line_bounded(command, APPROVAL_SUMMARY_MAX_CHARS)
+        }
+        PendingApproval::File { path, .. } => first_line_bounded(path, APPROVAL_SUMMARY_MAX_CHARS),
+        PendingApproval::Action { description, .. } => {
+            first_line_bounded(description, APPROVAL_SUMMARY_MAX_CHARS)
+        }
+    }
+}
+
+/// Approval-arrival edge: a park the last scan did not see. A call-id
+/// comparison, NOT a phase edge — within one turn the status stays
+/// `WaitingApproval` across consecutive approvals (the runner clears
+/// `pending`, the model runs on, and re-parks with a fresh call id, with no
+/// guaranteed frame in between), so the completion edge can never see the
+/// second ask; comparing call ids covers both the first park and re-parks.
+/// A cleared park (`None`) never fires, and a user stop does not suppress
+/// the ping — stopping the run and being asked for approval are unrelated
+/// events.
+fn agent_approval_edge(prev: Option<&str>, cur: Option<&str>) -> bool {
+    cur.is_some() && prev != cur
+}
+
+/// Localized one-line text for an approval ask.
+fn agent_approval_message(lang: &Language, tab_title: &str, summary: &str) -> String {
+    lang.tf2("job.notify.agent_approval", tab_title, summary)
+}
+
 /// Localized one-line completion text for an agent run. Success reports the
 /// duration; failure reports the error's first line — a long transport
 /// message is unreadable past that in a one-line notification.
@@ -191,6 +240,92 @@ fn transfer_message(lang: &Language, n: &TransferNotice) -> String {
                 (false, None) => lang.tf2("job.notify.sftp_download", &n.name, &time),
             }
         }
+    }
+}
+
+/// One finished ZMODEM transfer, ready for the shared sink. Files/secs are
+/// snapshotted at the edge so the wording needs no live session.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ZmodemNotice {
+    is_upload: bool,
+    files: Vec<String>,
+    secs: u64,
+    level: NotificationLevel,
+    error: Option<String>,
+}
+
+/// ZMODEM completion edge: the slot as the last scan saw it vs. now. Fires
+/// exactly once per terminal occurrence — the chip lingers until the user
+/// dismisses it, so an unchanged terminal state must not re-fire — and a
+/// new occurrence (a fresh `Handshaking`) re-arms it. `Cancelled` and the
+/// active states never fire: a user-cancelled transfer is not news, and
+/// the dismiss race (chip cleared, then the transfer thread writes its
+/// final `Cancelled` into the now-unobserved slot) must not resurrect a
+/// notice.
+pub(crate) fn zmodem_completion_edge(
+    prev: Option<&ZmodemTransfer>,
+    cur: Option<&ZmodemTransfer>,
+) -> Option<ZmodemNotice> {
+    use ZmodemState as S;
+    let cur = cur?;
+    // Only the genuinely terminal, newsworthy states fire.
+    let (level, files, error) = match &cur.state {
+        S::Done { files, .. } => (NotificationLevel::Info, files.clone(), None),
+        S::Failed(err) => (NotificationLevel::Error, Vec::new(), Some(err.clone())),
+        _ => return None,
+    };
+    // Same terminal state as the last scan → the chip is just sitting
+    // there; one notice per occurrence.
+    if prev.map(|p| &p.state) == Some(&cur.state) {
+        return None;
+    }
+    Some(ZmodemNotice {
+        is_upload: cur.direction == Direction::Upload,
+        files,
+        secs: cur.elapsed_secs(),
+        level,
+        error,
+    })
+}
+
+/// Localized one-line completion text for a ZMODEM transfer. Successes name
+/// the file (uploads are single-file; a multi-file download leads with the
+/// first name and reuses the existing "…and N more" key); failures carry no
+/// file name — `ZmodemState::Failed(String)` only knows the error — so
+/// those keys stay single-placeholder.
+pub(crate) fn zmodem_message(lang: &Language, notice: &ZmodemNotice) -> String {
+    if let Some(err) = &notice.error {
+        let detail = err
+            .lines()
+            .next()
+            .filter(|l| !l.is_empty())
+            .unwrap_or("error");
+        return lang.tf(
+            if notice.is_upload {
+                "job.notify.zmodem_upload_failed"
+            } else {
+                "job.notify.zmodem_download_failed"
+            },
+            detail,
+        );
+    }
+    let time = format_duration(notice.secs);
+    let key = if notice.is_upload {
+        "job.notify.zmodem_upload"
+    } else {
+        "job.notify.zmodem_download"
+    };
+    match notice.files.as_slice() {
+        [] => lang.tf2(key, "", &time),
+        [only] => lang.tf2(key, only, &time),
+        [first, rest @ ..] => lang.tf2(
+            key,
+            &format!(
+                "{first} {}",
+                lang.tf("and_more_files", &rest.len().to_string())
+            ),
+            &time,
+        ),
     }
 }
 
@@ -430,15 +565,26 @@ impl PortalApp {
             level: NotificationLevel,
             focused: Option<bool>,
         }
+        /// One waiting approval, collected under the locks.
+        struct Approval {
+            viewport_key: u64,
+            tab_id: u64,
+            tab_title: String,
+            summary: String,
+            drawer_open: bool,
+            focused: Option<bool>,
+        }
 
-        // 1. Collect through the Arc locks. `last_seen_phase` is updated
-        // unconditionally every frame (not gated on the setting) so the
-        // edge detector stays armed across a toggle-off window — otherwise
-        // re-enabling would fire on a long-stale transition. The runner
-        // holds the agent lock only briefly (its decision wait polls with a
-        // timeout), so a WaitingApproval park never stalls this loop.
+        // 1. Collect through the Arc locks. `last_seen_phase` and
+        // `last_seen_pending_call_id` are updated unconditionally every
+        // frame (not gated on the settings) so the edge detectors stay
+        // armed across a toggle-off window — otherwise re-enabling would
+        // fire on a long-stale transition. The runner holds the agent lock
+        // only briefly (its decision wait polls with a timeout), so a
+        // WaitingApproval park never stalls this loop.
         let root_hidden = self.windows.first().is_some_and(|w| w.close_requested);
         let mut completions: Vec<Completion> = Vec::new();
+        let mut approvals: Vec<Approval> = Vec::new();
         for (wi, window) in self.windows.iter().enumerate() {
             let focused = if wi == 0 && root_hidden {
                 None
@@ -447,17 +593,17 @@ impl PortalApp {
             };
             let viewport_key = window.viewport_id.0.value();
             for tab in &window.tabs {
-                let fired = {
+                let observed = {
                     let Ok(mut chat) = tab.ai_chat.lock() else {
                         continue;
                     };
                     // Read the run state first and drop its guard: the
-                    // `agent` lock borrows `chat` immutably, so
-                    // `last_seen_phase` can only be written after it is
-                    // released. If the runner transitions in between, every
-                    // interleaving is benign — the edge fires a frame late
-                    // at worst, never falsely.
-                    let (cur, stopped, secs, error) = {
+                    // `agent` lock borrows `chat` immutably, so the
+                    // `last_seen_*` writes below can only happen after it
+                    // is released. If the runner transitions in between,
+                    // every interleaving is benign — the edge fires a frame
+                    // late at worst, never falsely.
+                    let (cur, stopped, secs, error, pending) = {
                         let Ok(agent) = chat.agent.lock() else {
                             continue;
                         };
@@ -469,14 +615,40 @@ impl PortalApp {
                                 RunStatus::Failed(e) => Some(e.clone()),
                                 _ => None,
                             },
+                            agent
+                                .pending
+                                .as_ref()
+                                .map(|p| (p.call_id().to_string(), approval_summary(p))),
                         )
                     };
-                    // One frame, one observation: swap in the current phase
-                    // and compare against what the last scan saw.
-                    let prev = std::mem::replace(&mut chat.last_seen_phase, cur);
-                    agent_completion_edge(prev, cur, stopped).map(|level| (level, secs, error))
+                    let drawer_open = chat.open;
+                    // One frame, one observation: swap in what this scan
+                    // sees and compare against the last scan. The approval
+                    // edge compares call ids, not phases — consecutive
+                    // approvals inside one turn both sit in
+                    // `WaitingApproval` (see `agent_approval_edge`).
+                    let prev_phase = std::mem::replace(&mut chat.last_seen_phase, cur);
+                    let prev_call = std::mem::replace(
+                        &mut chat.last_seen_pending_call_id,
+                        pending.as_ref().map(|(id, _)| id.clone()),
+                    );
+                    let completion = agent_completion_edge(prev_phase, cur, stopped)
+                        .map(|level| (level, secs, error));
+                    let approval = agent_approval_edge(
+                        prev_call.as_deref(),
+                        pending.as_ref().map(|(id, _)| id.as_str()),
+                    )
+                    .then(|| Approval {
+                        viewport_key,
+                        tab_id: tab.id,
+                        tab_title: tab.title.clone(),
+                        summary: pending.as_ref().map(|(_, s)| s.clone()).unwrap_or_default(),
+                        drawer_open,
+                        focused,
+                    });
+                    (completion, approval)
                 };
-                if let Some((level, secs, error)) = fired {
+                if let Some((level, secs, error)) = observed.0 {
                     // Only successes are duration-gated (see
                     // `passes_duration_gate`): bad news announces at any
                     // length.
@@ -492,22 +664,43 @@ impl PortalApp {
                         });
                     }
                 }
+                if let Some(a) = observed.1 {
+                    approvals.push(a);
+                }
             }
         }
-        if completions.is_empty() {
+        if completions.is_empty() && approvals.is_empty() {
             return;
         }
 
         // 2. Format and route with copied data — no lock spans the sink,
-        // which mutates `self.windows`. The setting gates delivery, not the
-        // scan (see above).
-        let enabled = self.settings.job_notifications;
+        // which mutates `self.windows`. The settings gate delivery, not the
+        // scan (see above): master switch + the agent source.
+        let enabled = self.settings.job_notifications && self.settings.job_notifications_agent;
         if !enabled {
             return;
         }
         for c in completions {
             let message = agent_message(&self.language, &c.tab_title, c.secs, c.error.as_deref());
             self.route_job_completion(c.viewport_key, Some(c.tab_id), c.focused, message, c.level);
+        }
+        for a in approvals {
+            let message = agent_approval_message(&self.language, &a.tab_title, &a.summary);
+            // An approval is a Warning-class ask, not a completion: no
+            // duration gate, and not urgent on the OS side (only errors
+            // are). A closed drawer means the approval modal is not
+            // rendered at all, so "the user is watching this tab" cannot
+            // hold — route window-scoped (focused → toast, unfocused → OS
+            // ping). With the drawer open the tab genuinely shows the ask
+            // → silent.
+            let tab_id = a.drawer_open.then_some(a.tab_id);
+            self.route_job_completion(
+                a.viewport_key,
+                tab_id,
+                a.focused,
+                message,
+                NotificationLevel::Warning,
+            );
         }
         // The OsNow pushes above land in the burst; a frame must exist at
         // its deadline even if this scan is the last thing that ever runs.
@@ -525,7 +718,7 @@ impl PortalApp {
         window_focused: Option<bool>,
         notice: TransferNotice,
     ) {
-        if !self.settings.job_notifications {
+        if !self.settings.job_notifications || !self.settings.job_notifications_transfers {
             return;
         }
         let level = transfer_level(notice.outcome);
@@ -577,11 +770,20 @@ impl PortalApp {
         }
     }
 
-    /// Terminal source: drain finished OSC 133 jobs from every session of
-    /// `window_idx` and route each through the shared sink. Called per
-    /// frame from `render_window_content`; also drives the burst flush.
+    /// Terminal + ZMODEM sources: drain finished OSC 133 jobs and finished
+    /// ZMODEM transfers from every session of `window_idx` and route each
+    /// through the shared sink. Called per frame from
+    /// `render_window_content` (and for the hidden root from the app
+    /// update); also drives the burst flush.
     pub fn poll_job_notifications(&mut self, ctx: &egui::Context, window_idx: usize) {
+        // 0. ZMODEM edge scan — unconditional, before any setting gate.
+        // Like `last_seen_phase`, the per-session mirror advances every
+        // frame so delivery toggles never replay a transfer that finished
+        // while they were off.
+        let zmodem = self.collect_zmodem_notices(window_idx);
         if !self.settings.job_notifications {
+            // Master off: the OSC 133 drain stops too (its queue is capped
+            // and holds only recent completions — the pre-toggle behavior).
             return;
         }
         self.flush_os_burst();
@@ -601,7 +803,7 @@ impl PortalApp {
                 }
             }
         }
-        if finished.is_empty() {
+        if finished.is_empty() && zmodem.is_empty() {
             return;
         }
 
@@ -613,14 +815,67 @@ impl PortalApp {
             .iter()
             .map(|t| (t.id, t.title.clone()))
             .collect();
-        for (ti, job) in finished {
-            let Some((tab_id, tab_title)) = tab_meta.get(ti) else {
-                continue;
-            };
-            let message = self.job_message(tab_title, job.exit_code, job.duration().as_secs());
-            let level = job_level(job.exit_code);
-            self.route_job_completion(viewport_key, Some(*tab_id), focused, message, level);
+
+        // 2a. ZMODEM first (the rarer source): the transfers switch gates
+        // delivery — the scan in step 0 ran regardless — and successes also
+        // pass the duration bar, while failures announce at any length.
+        // `Some(tab_id)`: a transfer belongs to its session's tab, so the
+        // click-through lands there.
+        if self.settings.job_notifications_transfers {
+            for (ti, notice) in zmodem {
+                let Some((tab_id, _)) = tab_meta.get(ti) else {
+                    continue;
+                };
+                if !passes_duration_gate(notice.secs, &notice.level) {
+                    continue;
+                }
+                let message = zmodem_message(&self.language, &notice);
+                self.route_job_completion(
+                    viewport_key,
+                    Some(*tab_id),
+                    focused,
+                    message,
+                    notice.level,
+                );
+            }
         }
+
+        // 2b. Terminal OSC 133 route. The per-source gate sits AFTER the
+        // drain above: with the source off, completions are still drained
+        // (and dropped), so re-enabling can never replay the tracker's
+        // capped queue.
+        if self.settings.job_notifications_terminal {
+            for (ti, job) in finished {
+                let Some((tab_id, tab_title)) = tab_meta.get(ti) else {
+                    continue;
+                };
+                let message = self.job_message(tab_title, job.exit_code, job.duration().as_secs());
+                let level = job_level(job.exit_code);
+                self.route_job_completion(viewport_key, Some(*tab_id), focused, message, level);
+            }
+        }
+    }
+
+    /// ZMODEM source: advance every session's completion edge for
+    /// `window_idx` and return what fired as owned notices (with the index
+    /// into the window's tabs). Unconditional by contract — runs before any
+    /// setting gate so the per-session `last_zmodem_transfer` mirror tracks
+    /// the slot even while delivery is off.
+    fn collect_zmodem_notices(&mut self, window_idx: usize) -> Vec<(usize, ZmodemNotice)> {
+        let mut notices = Vec::new();
+        let Some(window) = self.windows.get_mut(window_idx) else {
+            return notices;
+        };
+        for (ti, tab) in window.tabs.iter_mut().enumerate() {
+            for session in &mut tab.sessions {
+                let cur = session.kind.zmodem_transfer();
+                let prev = std::mem::replace(&mut session.last_zmodem_transfer, cur.clone());
+                if let Some(notice) = zmodem_completion_edge(prev.as_ref(), cur.as_ref()) {
+                    notices.push((ti, notice));
+                }
+            }
+        }
+        notices
     }
 
     /// Localized one-line completion text for terminal jobs. Exit code
@@ -776,6 +1031,88 @@ mod tests {
         assert_eq!(blank, "Agent task in zsh failed — 1m 05s");
     }
 
+    /// Approval-arrival edges: a park the last scan did not see fires; the
+    /// same call id never re-fires; a cleared park is silence.
+    mod agent_approval_edge {
+        use super::*;
+
+        #[test]
+        fn a_first_park_fires() {
+            assert!(agent_approval_edge(None, Some("call-1")));
+        }
+
+        #[test]
+        fn a_new_call_id_refires_within_a_turn() {
+            // Consecutive approvals inside one turn: the phase never left
+            // WaitingApproval, so only the fresh call id can announce the
+            // second ask.
+            assert!(agent_approval_edge(Some("call-1"), Some("call-2")));
+        }
+
+        #[test]
+        fn the_same_call_id_never_refires() {
+            // The park sits across many frames while the user decides.
+            assert!(!agent_approval_edge(Some("call-1"), Some("call-1")));
+        }
+
+        #[test]
+        fn a_cleared_or_absent_park_is_silent() {
+            assert!(!agent_approval_edge(Some("call-1"), None));
+            assert!(!agent_approval_edge(None, None));
+        }
+    }
+
+    #[test]
+    fn approval_summaries_are_short_and_one_line() {
+        use crate::agent::types::Scope;
+        let cmd = PendingApproval::Command {
+            call_id: "c1".into(),
+            name: "run_command".into(),
+            target_label: "tab 1 · session 2 (local)".into(),
+            command: "df -h && du -sh /var/* | sort -h\ndropped line".into(),
+        };
+        let file = PendingApproval::File {
+            call_id: "c2".into(),
+            name: "edit_file".into(),
+            scope: Scope::Local,
+            path: "/etc/nginx/nginx.conf".into(),
+            before: String::new(),
+            after: String::new(),
+            diff: crate::agent::diff::diff_lines("a\n", "b\n"),
+        };
+        let action = PendingApproval::Action {
+            call_id: "c3".into(),
+            name: "close_tab".into(),
+            description: "Close tab 7 and its sessions.\nPlus a second line".into(),
+        };
+        // Command → the command itself; file → the path; action → the
+        // description — each first line only.
+        assert_eq!(approval_summary(&cmd), "df -h && du -sh /var/* | sort -h");
+        assert_eq!(approval_summary(&file), "/etc/nginx/nginx.conf");
+        assert_eq!(approval_summary(&action), "Close tab 7 and its sessions.");
+    }
+
+    #[test]
+    fn long_summaries_are_cut_on_a_char_boundary() {
+        let long = "x".repeat(APPROVAL_SUMMARY_MAX_CHARS + 10);
+        let cut = first_line_bounded(&long, APPROVAL_SUMMARY_MAX_CHARS);
+        assert_eq!(cut.chars().count(), APPROVAL_SUMMARY_MAX_CHARS + 1);
+        assert!(cut.ends_with('…'));
+
+        // Multi-byte text: same cap, never a panic, never a split char.
+        let cjk = "你好世界".repeat(50);
+        let cut = first_line_bounded(&cjk, APPROVAL_SUMMARY_MAX_CHARS);
+        assert_eq!(cut.chars().count(), APPROVAL_SUMMARY_MAX_CHARS + 1);
+        assert!(cut.ends_with('…'));
+    }
+
+    #[test]
+    fn approval_messages_name_the_tab_and_the_ask() {
+        let lang = Language::English;
+        let msg = agent_approval_message(&lang, "zsh", "rm -rf /tmp/old");
+        assert_eq!(msg, "Agent task in zsh needs approval — rm -rf /tmp/old");
+    }
+
     #[test]
     fn transfer_levels_follow_the_outcome() {
         use crate::sftp::TransferOutcome;
@@ -908,6 +1245,172 @@ mod tests {
             let n = TransferNotice::from_complete(Some(&p), Some(&s)).unwrap();
             let msg = transfer_message(&lang, &n);
             assert!(msg.starts_with("Downloaded 4 files"), "got: {msg}");
+        }
+    }
+
+    /// ZMODEM completion edges: one notice per terminal occurrence, a new
+    /// occurrence re-arms, failures pass, cancels and active states stay
+    /// silent.
+    mod zmodem_edge {
+        use super::*;
+        use std::time::Duration;
+
+        fn transfer(direction: Direction, state: ZmodemState, age: Duration) -> ZmodemTransfer {
+            ZmodemTransfer {
+                direction,
+                state,
+                started_at: Instant::now() - age,
+            }
+        }
+
+        #[test]
+        fn done_fires_once_then_goes_quiet() {
+            let done = transfer(
+                Direction::Download,
+                ZmodemState::Done {
+                    files: vec!["a.tar".into()],
+                    bytes: 12,
+                },
+                Duration::from_secs(30),
+            );
+            let first = zmodem_completion_edge(None, Some(&done)).unwrap();
+            assert_eq!(first.level, NotificationLevel::Info);
+            assert_eq!(first.files, vec!["a.tar".to_string()]);
+            // secs come from the occurrence's start, not from the scan.
+            assert_eq!(first.secs, 30);
+            // The chip lingers until dismissed — the same terminal state
+            // must not re-fire on later scans.
+            assert!(zmodem_completion_edge(Some(&done), Some(&done)).is_none());
+        }
+
+        #[test]
+        fn a_new_occurrence_rearms() {
+            let done = transfer(
+                Direction::Upload,
+                ZmodemState::Done {
+                    files: vec![],
+                    bytes: 0,
+                },
+                Duration::from_secs(5),
+            );
+            let handshaking = transfer(Direction::Upload, ZmodemState::Handshaking, Duration::ZERO);
+            // Active state: silent, but the mirror moved, so the next
+            // terminal state is a fresh occurrence.
+            assert!(zmodem_completion_edge(Some(&done), Some(&handshaking)).is_none());
+            let done2 = transfer(
+                Direction::Upload,
+                ZmodemState::Done {
+                    files: vec!["b.zip".into()],
+                    bytes: 3,
+                },
+                Duration::from_secs(11),
+            );
+            let n = zmodem_completion_edge(Some(&handshaking), Some(&done2)).unwrap();
+            assert_eq!(n.files, vec!["b.zip".to_string()]);
+            assert_eq!(n.secs, 11);
+        }
+
+        #[test]
+        fn failure_fires_as_an_error_carrying_the_message() {
+            let failed = transfer(
+                Direction::Upload,
+                ZmodemState::Failed("engine died".into()),
+                Duration::from_secs(2),
+            );
+            let n = zmodem_completion_edge(None, Some(&failed)).unwrap();
+            assert_eq!(n.level, NotificationLevel::Error);
+            assert_eq!(n.error.as_deref(), Some("engine died"));
+            // The duration gate applies downstream — a 2 s failure still
+            // passes it because errors are exempt.
+            assert_eq!(n.secs, 2);
+        }
+
+        #[test]
+        fn cancelled_and_active_states_stay_silent() {
+            let cancelled = transfer(Direction::Upload, ZmodemState::Cancelled, Duration::ZERO);
+            // A user cancel is not news — and the dismiss race (chip
+            // cleared, then the thread writes its final Cancelled) lands
+            // in the same arm: silent either way.
+            assert!(zmodem_completion_edge(None, Some(&cancelled)).is_none());
+            assert!(zmodem_completion_edge(Some(&cancelled), Some(&cancelled)).is_none());
+            let handshaking = transfer(Direction::Upload, ZmodemState::Handshaking, Duration::ZERO);
+            assert!(zmodem_completion_edge(None, Some(&handshaking)).is_none());
+            let transferring = transfer(
+                Direction::Upload,
+                ZmodemState::Transferring { file: "x".into() },
+                Duration::ZERO,
+            );
+            assert!(zmodem_completion_edge(Some(&handshaking), Some(&transferring)).is_none());
+        }
+
+        #[test]
+        fn an_empty_slot_is_silent() {
+            assert!(zmodem_completion_edge(None, None).is_none());
+        }
+    }
+
+    /// ZMODEM wording: direction + name, first-file-and-count for
+    /// multi-file downloads, first-line error for failures.
+    mod zmodem_words {
+        use super::*;
+
+        fn notice(
+            is_upload: bool,
+            files: Vec<&str>,
+            secs: u64,
+            error: Option<&str>,
+        ) -> ZmodemNotice {
+            ZmodemNotice {
+                is_upload,
+                files: files.into_iter().map(str::to_string).collect(),
+                secs,
+                level: if error.is_some() {
+                    NotificationLevel::Error
+                } else {
+                    NotificationLevel::Info
+                },
+                error: error.map(str::to_string),
+            }
+        }
+
+        #[test]
+        fn uploads_name_the_file() {
+            let lang = Language::English;
+            let n = notice(true, vec!["dump.tar"], 62, None);
+            assert_eq!(zmodem_message(&lang, &n), "Uploaded dump.tar (1m 02s)");
+        }
+
+        #[test]
+        fn single_downloads_name_the_file() {
+            let lang = Language::English;
+            let n = notice(false, vec!["dump.tar"], 7, None);
+            assert_eq!(zmodem_message(&lang, &n), "Downloaded dump.tar (7s)");
+        }
+
+        #[test]
+        fn multi_file_downloads_lead_and_count_the_rest() {
+            let lang = Language::English;
+            let n = notice(false, vec!["a.tar", "b.zip", "c.gz"], 30, None);
+            assert_eq!(
+                zmodem_message(&lang, &n),
+                "Downloaded a.tar …and 2 more (30s)"
+            );
+        }
+
+        #[test]
+        fn failures_lead_with_the_first_error_line() {
+            let lang = Language::English;
+            let up = notice(true, vec![], 0, Some("link dropped\nat zmodem::pump"));
+            assert_eq!(
+                zmodem_message(&lang, &up),
+                "ZMODEM upload failed — link dropped"
+            );
+            // An error with no usable first line falls back to "error".
+            let down = notice(false, vec![], 0, Some(""));
+            assert_eq!(
+                zmodem_message(&lang, &down),
+                "ZMODEM download failed — error"
+            );
         }
     }
 

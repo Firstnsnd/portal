@@ -984,6 +984,27 @@ impl PortalApp {
         );
 
         if self.settings.job_notifications {
+            // Per-source switches, shown only while the master is on. Each
+            // gates delivery only — the scans keep running (see
+            // `job_notify`), so re-enabling a source never replays the
+            // events that finished while it was off.
+            let terminal = ui.checkbox(
+                &mut self.settings.job_notifications_terminal,
+                lang.t("job_notifications_terminal"),
+            );
+            let agent = ui.checkbox(
+                &mut self.settings.job_notifications_agent,
+                lang.t("job_notifications_agent"),
+            );
+            let transfers = ui.checkbox(
+                &mut self.settings.job_notifications_transfers,
+                lang.t("job_notifications_transfers"),
+            );
+            if terminal.changed() || agent.changed() || transfers.changed() {
+                *changed = true;
+            }
+            ui.add_space(SPACE_XS);
+
             // Drain the permission read-back channel (platform callbacks
             // push from their own threads). Borrowing only the rx keeps the
             // disjoint-field rule: the loop writes self.notify_status and

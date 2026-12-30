@@ -1412,6 +1412,20 @@ pub struct PortalSettings {
     /// without a grant.
     #[serde(default = "default_true")]
     pub job_notifications: bool,
+    /// Per-source switches under [`Self::job_notifications`], all defaulting
+    /// to on. Each gates delivery only — the scans keep running (see
+    /// `app::job_notify`), so switching a source back on never replays the
+    /// events that finished while it was off.
+    /// Agent approvals and run results (waiting-for-approval pings and
+    /// completion/failure).
+    #[serde(default = "default_true")]
+    pub job_notifications_agent: bool,
+    /// File transfers: SFTP completions and ZMODEM transfers.
+    #[serde(default = "default_true")]
+    pub job_notifications_transfers: bool,
+    /// Terminal long-command completions (OSC 133 shell integration).
+    #[serde(default = "default_true")]
+    pub job_notifications_terminal: bool,
 }
 
 fn default_true() -> bool {
@@ -1450,6 +1464,9 @@ impl Default for PortalSettings {
             terminal_background_image: None,
             terminal_background_opacity: default_terminal_background_opacity(),
             job_notifications: true,
+            job_notifications_agent: true,
+            job_notifications_transfers: true,
+            job_notifications_terminal: true,
         }
     }
 }

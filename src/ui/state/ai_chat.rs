@@ -94,6 +94,14 @@ pub struct AiChatState {
     /// when the tab detaches to another window, and so a closed tab takes
     /// its state with it — no map on `PortalApp` to go stale.
     pub last_seen_phase: crate::agent::types::AgentPhase,
+    /// The pending approval's call id this scan last observed, for the
+    /// job-notification approval edge. A call-id comparison, not a phase
+    /// one: within one turn the status stays `WaitingApproval` across
+    /// consecutive approvals (the runner re-parks with a fresh id), so
+    /// only the id change can announce the second ask. Same contract as
+    /// [`Self::last_seen_phase`] — written every frame, settings gate
+    /// delivery only, and it travels with the tab.
+    pub last_seen_pending_call_id: Option<String>,
 }
 
 /// Cap on [`AiChatState::input_history`] — oldest entries drop first.
@@ -134,6 +142,7 @@ impl Default for AiChatState {
             history_pos: None,
             history_draft: None,
             last_seen_phase: crate::agent::types::AgentPhase::Idle,
+            last_seen_pending_call_id: None,
         }
     }
 }

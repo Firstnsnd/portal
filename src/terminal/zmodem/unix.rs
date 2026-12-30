@@ -41,10 +41,10 @@ impl ZmodemBridge {
             Err(e) => {
                 set_transfer_state(
                     &slot,
-                    ZmodemTransfer {
+                    ZmodemTransfer::new(
                         direction,
-                        state: ZmodemState::Failed(format!("bridge setup failed: {e}")),
-                    },
+                        ZmodemState::Failed(format!("bridge setup failed: {e}")),
+                    ),
                 );
                 return inert_bridge(direction);
             }
@@ -70,10 +70,7 @@ impl ZmodemBridge {
 
         set_transfer_state(
             &slot,
-            ZmodemTransfer {
-                direction,
-                state: ZmodemState::Handshaking,
-            },
+            ZmodemTransfer::new(direction, ZmodemState::Handshaking),
         );
         // Reveal the transfer to the UI immediately.
         crate::repaint::notify_repaint();
@@ -99,10 +96,7 @@ impl ZmodemBridge {
                 if wait_for_remote && started_rx.recv().is_err() {
                     set_transfer_state(
                         &slot_t,
-                        ZmodemTransfer {
-                            direction,
-                            state: ZmodemState::Cancelled,
-                        },
+                        ZmodemTransfer::new(direction, ZmodemState::Cancelled),
                     );
                     return;
                 }
@@ -128,13 +122,7 @@ impl ZmodemBridge {
                         &wedged_t,
                     ),
                 };
-                set_transfer_state(
-                    &slot_t,
-                    ZmodemTransfer {
-                        direction,
-                        state: final_state,
-                    },
-                );
+                set_transfer_state(&slot_t, ZmodemTransfer::new(direction, final_state));
                 if cancel_t.load(Ordering::Relaxed) {
                     // Tell the peer to abort; best-effort, the session may be
                     // going away.
@@ -215,12 +203,12 @@ fn run_upload(
     }
     set_transfer_state(
         slot,
-        ZmodemTransfer {
-            direction: Direction::Upload,
-            state: ZmodemState::Transferring {
+        ZmodemTransfer::new(
+            Direction::Upload,
+            ZmodemState::Transferring {
                 file: file_name.clone(),
             },
-        },
+        ),
     );
 
     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -236,10 +224,7 @@ fn run_upload(
         Ok(_) => {
             set_transfer_state(
                 slot,
-                ZmodemTransfer {
-                    direction: Direction::Upload,
-                    state: ZmodemState::Finishing,
-                },
+                ZmodemTransfer::new(Direction::Upload, ZmodemState::Finishing),
             );
             let _ = rzsz::sender::finish_session(engine, reader, &mut sink.clone());
             ZmodemState::Done {

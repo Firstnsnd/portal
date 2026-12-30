@@ -37,6 +37,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 #[cfg(unix)]
 mod unix;
@@ -97,9 +98,30 @@ pub enum ZmodemState {
 pub struct ZmodemTransfer {
     pub direction: Direction,
     pub state: ZmodemState,
+    /// When this transfer occurrence started (the `Handshaking` write).
+    /// Carried through state changes by `set_transfer_state`, so a
+    /// completion notice can report how long the whole transfer took.
+    pub started_at: Instant,
 }
 
 impl ZmodemTransfer {
+    /// A fresh transfer with its clock running. Later states inherit the
+    /// timestamp via `set_transfer_state` — this constructor marks the
+    /// occurrence's start wherever it is written (including the degenerate
+    /// paths that land in `Failed` before any `Handshaking` did).
+    pub fn new(direction: Direction, state: ZmodemState) -> Self {
+        Self {
+            direction,
+            state,
+            started_at: Instant::now(),
+        }
+    }
+
+    /// Seconds since this occurrence started.
+    pub fn elapsed_secs(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+
     /// Handshake/data phase — the peer is still busy and cancel makes sense.
     pub fn is_active(&self) -> bool {
         matches!(
@@ -384,9 +406,25 @@ fn inert_bridge(direction: Direction) -> ZmodemBridge {
     }
 }
 
+/// Single write chokepoint for the transfer slot. State changes carry the
+/// occurrence's clock forward: a fresh `Handshaking` starts a new clock
+/// (a new occurrence), anything else continues the previous state's — a
+/// completion notice reports the whole transfer's duration, not the last
+/// state change's. When the slot is still empty (the bridge-setup failure
+/// path writes `Failed` before any `Handshaking` landed), the transfer's
+/// own timestamp stands in.
 fn set_transfer_state(slot: &Mutex<Option<ZmodemTransfer>>, transfer: ZmodemTransfer) {
     if let Ok(mut s) = slot.lock() {
-        *s = Some(transfer);
+        let started_at = match (s.as_ref(), &transfer.state) {
+            (Some(_), ZmodemState::Handshaking) => transfer.started_at,
+            (Some(prev), _) => prev.started_at,
+            (None, _) => transfer.started_at,
+        };
+        *s = Some(ZmodemTransfer {
+            direction: transfer.direction,
+            state: transfer.state,
+            started_at,
+        });
     }
 }
 

@@ -367,6 +367,9 @@ pub fn t(key: &str) -> &'static str {
         "notifications" => "Notifications",
         "job_notifications" => "Prévenir à la fin des commandes longues",
         "job_notifications_desc" => "Les commandes de 10 secondes ou plus annoncent leur fin lorsque Portal n'est pas au premier plan ou affiche un autre onglet. Lorsque l'option est activée, l'autorisation de notification est demandée au démarrage.",
+        "job_notifications_terminal" => "Commandes de terminal",
+        "job_notifications_agent" => "Approbations et résultats de l'agent",
+        "job_notifications_transfers" => "Transferts de fichiers (SFTP / ZMODEM)",
         "notification_permission" => "Autorisation de notification",
         "notification_permission_granted" => "Accordée",
         "notification_permission_denied" => "Refusée",
@@ -408,6 +411,8 @@ pub fn tf(key: &str, arg: &str) -> String {
         "required_fields_error" => format!("Obligatoire : {arg}"),
         "job.notify.burst" => format!("{} tâches longues terminées", arg),
                 "job.notify.interrupted_detail" => format!("interrompu après {}", arg),
+        "job.notify.zmodem_upload_failed" => format!("Échec de l'envoi ZMODEM — {}", arg),
+        "job.notify.zmodem_download_failed" => format!("Échec du téléchargement ZMODEM — {}", arg),
         _ => format!("{}: {}", key, arg),
     }
 }
@@ -428,6 +433,12 @@ pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
         "job.notify.sftp_download_failed" => {
             format!("Échec du téléchargement de {} — {}", arg1, arg2)
         }
+        "job.notify.agent_approval" => format!(
+            "Tâche de l'agent dans {} en attente d'approbation — {}",
+            arg1, arg2
+        ),
+        "job.notify.zmodem_upload" => format!("Téléversé {} ({})", arg1, arg2),
+        "job.notify.zmodem_download" => format!("Téléchargé {} ({})", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

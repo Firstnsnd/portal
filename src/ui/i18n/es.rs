@@ -367,6 +367,9 @@ pub fn t(key: &str) -> &'static str {
         "notifications" => "Notificaciones",
         "job_notifications" => "Avisar al terminar comandos largos",
         "job_notifications_desc" => "Los comandos de 10 segundos o más avisan al terminar cuando Portal no está en primer plano o muestra otra pestaña. Con la opción activada, se pide el permiso de notificación al iniciar.",
+        "job_notifications_terminal" => "Comandos de terminal",
+        "job_notifications_agent" => "Aprobaciones y resultados del agente",
+        "job_notifications_transfers" => "Transferencias de archivos (SFTP / ZMODEM)",
         "notification_permission" => "Permiso de notificaciones",
         "notification_permission_granted" => "Concedido",
         "notification_permission_denied" => "Denegado",
@@ -408,6 +411,8 @@ pub fn tf(key: &str, arg: &str) -> String {
         "required_fields_error" => format!("Obligatorio: {arg}"),
         "job.notify.burst" => format!("{} tareas largas terminadas", arg),
                 "job.notify.interrupted_detail" => format!("interrumpido tras {}", arg),
+        "job.notify.zmodem_upload_failed" => format!("Fallo al subir por ZMODEM — {}", arg),
+        "job.notify.zmodem_download_failed" => format!("Fallo al descargar por ZMODEM — {}", arg),
         _ => format!("{}: {}", key, arg),
     }
 }
@@ -426,6 +431,14 @@ pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
         "job.notify.sftp_dir_download" => format!("Descargados {} archivos ({})", arg1, arg2),
         "job.notify.sftp_upload_failed" => format!("Fallo al subir {} — {}", arg1, arg2),
         "job.notify.sftp_download_failed" => format!("Fallo al descargar {} — {}", arg1, arg2),
+        "job.notify.agent_approval" => {
+            format!(
+                "La tarea del agente en {} necesita aprobación — {}",
+                arg1, arg2
+            )
+        }
+        "job.notify.zmodem_upload" => format!("Subido {} ({})", arg1, arg2),
+        "job.notify.zmodem_download" => format!("Descargado {} ({})", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

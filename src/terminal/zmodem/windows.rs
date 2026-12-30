@@ -26,10 +26,10 @@ impl ZmodemBridge {
         let direction = request.direction();
         set_transfer_state(
             &slot,
-            ZmodemTransfer {
+            ZmodemTransfer::new(
                 direction,
-                state: ZmodemState::Failed("ZMODEM is not available on this platform".into()),
-            },
+                ZmodemState::Failed("ZMODEM is not available on this platform".into()),
+            ),
         );
         inert_bridge(direction)
     }

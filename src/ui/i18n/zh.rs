@@ -385,6 +385,9 @@ pub fn t(key: &str) -> &'static str {
         "notifications" => "通知",
         "job_notifications" => "长命令完成时通知我",
         "job_notifications_desc" => "运行至少 10 秒的命令,在 Portal 未处于前台或不在对应标签页时提醒完成。开启此功能时,Portal 启动即会请求通知权限。",
+        "job_notifications_terminal" => "终端命令",
+        "job_notifications_agent" => "智能体审批与结果",
+        "job_notifications_transfers" => "文件传输（SFTP / ZMODEM）",
         "notification_permission" => "通知权限",
         "notification_permission_granted" => "已允许",
         "notification_permission_denied" => "已拒绝",
@@ -429,6 +432,8 @@ pub fn tf(key: &str, arg: &str) -> String {
         "required_fields_error" => format!("必填项未填写：{arg}"),
         "job.notify.burst" => format!("{} 个长任务已完成", arg),
         "job.notify.interrupted_detail" => format!("已中断，用时 {}", arg),
+        "job.notify.zmodem_upload_failed" => format!("ZMODEM 上传失败 —— {}", arg),
+        "job.notify.zmodem_download_failed" => format!("ZMODEM 下载失败 —— {}", arg),
         _ => format!("{}: {}", key, arg),
     }
 }
@@ -447,6 +452,9 @@ pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
         "job.notify.sftp_dir_download" => format!("已下载 {} 个文件（用时 {}）", arg1, arg2),
         "job.notify.sftp_upload_failed" => format!("上传 {} 失败 —— {}", arg1, arg2),
         "job.notify.sftp_download_failed" => format!("下载 {} 失败 —— {}", arg1, arg2),
+        "job.notify.agent_approval" => format!("{} 的智能体任务等待审批 —— {}", arg1, arg2),
+        "job.notify.zmodem_upload" => format!("已上传 {}（用时 {}）", arg1, arg2),
+        "job.notify.zmodem_download" => format!("已下载 {}（用时 {}）", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

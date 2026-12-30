@@ -473,6 +473,12 @@ pub struct TerminalSession {
     pub cwd: Option<String>,
     /// Search state (active when Some)
     pub search_state: Option<SearchState>,
+    /// The ZMODEM slot as the notification scan last saw it — the
+    /// per-session edge mirror for `job_notify::zmodem_completion_edge`
+    /// (same contract as `AiChatState::last_seen_phase`: written every
+    /// scan, settings gate delivery only). `None` on restore/reconnect: a
+    /// fresh session has no transfer history to replay.
+    pub last_zmodem_transfer: Option<crate::terminal::zmodem::ZmodemTransfer>,
 }
 
 impl TerminalSession {
@@ -555,6 +561,7 @@ impl TerminalSession {
             last_non_ascii_input: false,
             cwd,
             search_state: None,
+            last_zmodem_transfer: None,
         }
     }
 
@@ -699,6 +706,7 @@ impl TerminalSession {
             last_non_ascii_input: false,
             cwd: None, // SSH sessions start without known cwd
             search_state: None,
+            last_zmodem_transfer: None,
         }
     }
 

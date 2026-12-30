@@ -263,6 +263,10 @@ mod tests {
         assert!(!settings.llm.has_api_key);
         assert!(settings.terminal_background_image.is_none());
         assert!((settings.terminal_background_opacity - 0.35).abs() < 1e-6);
+        assert!(settings.job_notifications);
+        assert!(settings.job_notifications_agent);
+        assert!(settings.job_notifications_transfers);
+        assert!(settings.job_notifications_terminal);
     }
 
     #[test]
@@ -284,6 +288,31 @@ mod tests {
             Some("/tmp/x.png")
         );
         assert!((configured.terminal_background_opacity - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_notification_source_toggles_additive_compat() {
+        // Settings written before the per-source notification switches
+        // existed must still load — every source defaults to enabled, which
+        // is exactly the previous behavior.
+        let legacy: PortalSettings = serde_json::from_str(r#"{"font_size":14.0}"#).unwrap();
+        assert!(legacy.job_notifications);
+        assert!(legacy.job_notifications_agent);
+        assert!(legacy.job_notifications_transfers);
+        assert!(legacy.job_notifications_terminal);
+
+        // Explicitly switched-off sources roundtrip through serde.
+        let configured = PortalSettings {
+            job_notifications_agent: false,
+            job_notifications_terminal: false,
+            ..PortalSettings::default()
+        };
+        let json = serde_json::to_string(&configured).unwrap();
+        let reloaded: PortalSettings = serde_json::from_str(&json).unwrap();
+        assert!(reloaded.job_notifications);
+        assert!(reloaded.job_notifications_transfers);
+        assert!(!reloaded.job_notifications_agent);
+        assert!(!reloaded.job_notifications_terminal);
     }
 
     #[test]

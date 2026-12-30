@@ -367,6 +367,9 @@ pub fn t(key: &str) -> &'static str {
         "notifications" => "Уведомления",
         "job_notifications" => "Сообщать о завершении долгих команд",
         "job_notifications_desc" => "Команды, выполнявшиеся не менее 10 секунд, сообщают о завершении, когда Portal не в фокусе или открыт другой таб. Если функция включена, разрешение на уведомления запрашивается при запуске.",
+        "job_notifications_terminal" => "Команды терминала",
+        "job_notifications_agent" => "Подтверждения и результаты агента",
+        "job_notifications_transfers" => "Передача файлов (SFTP / ZMODEM)",
         "notification_permission" => "Разрешение на уведомления",
         "notification_permission_granted" => "Разрешено",
         "notification_permission_denied" => "Отклонено",
@@ -408,6 +411,8 @@ pub fn tf(key: &str, arg: &str) -> String {
         "required_fields_error" => format!("Обязательные поля: {arg}"),
         "job.notify.burst" => format!("Долгие задачи завершены: {}", arg),
                 "job.notify.interrupted_detail" => format!("прервано через {}", arg),
+        "job.notify.zmodem_upload_failed" => format!("Не удалось загрузить по ZMODEM — {}", arg),
+        "job.notify.zmodem_download_failed" => format!("Не удалось скачать по ZMODEM — {}", arg),
         _ => format!("{}: {}", key, arg),
     }
 }
@@ -431,6 +436,11 @@ pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
         "job.notify.sftp_dir_download" => format!("Скачано файлов: {} ({})", arg1, arg2),
         "job.notify.sftp_upload_failed" => format!("Не удалось загрузить {} — {}", arg1, arg2),
         "job.notify.sftp_download_failed" => format!("Не удалось скачать {} — {}", arg1, arg2),
+        "job.notify.agent_approval" => {
+            format!("Задача агента в {} ждёт подтверждения — {}", arg1, arg2)
+        }
+        "job.notify.zmodem_upload" => format!("Загружено {} ({})", arg1, arg2),
+        "job.notify.zmodem_download" => format!("Скачано {} ({})", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }

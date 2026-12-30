@@ -385,6 +385,9 @@ pub fn t(key: &str) -> &'static str {
         "notifications" => "Notifications",
         "job_notifications" => "Notify when long-running commands finish",
         "job_notifications_desc" => "Commands that run at least 10 s announce completion when Portal is not the focused window or another tab is showing. Notification permission is requested at startup while this is enabled.",
+        "job_notifications_terminal" => "Terminal commands",
+        "job_notifications_agent" => "Agent approvals and results",
+        "job_notifications_transfers" => "File transfers (SFTP / ZMODEM)",
         "notification_permission" => "Notification permission",
         "notification_permission_granted" => "Allowed",
         "notification_permission_denied" => "Denied",
@@ -432,6 +435,8 @@ pub fn tf(key: &str, arg: &str) -> String {
         "required_fields_error" => format!("Required: {arg}"),
         "job.notify.burst" => format!("{} long-running tasks finished", arg),
         "job.notify.interrupted_detail" => format!("interrupted after {}", arg),
+        "job.notify.zmodem_upload_failed" => format!("ZMODEM upload failed — {}", arg),
+        "job.notify.zmodem_download_failed" => format!("ZMODEM download failed — {}", arg),
         _ => format!("{}: {}", key, arg),
     }
 }
@@ -450,6 +455,9 @@ pub fn tf2(key: &str, arg1: &str, arg2: &str) -> String {
         "job.notify.sftp_dir_download" => format!("Downloaded {} files ({})", arg1, arg2),
         "job.notify.sftp_upload_failed" => format!("Upload of {} failed — {}", arg1, arg2),
         "job.notify.sftp_download_failed" => format!("Download of {} failed — {}", arg1, arg2),
+        "job.notify.agent_approval" => format!("Agent task in {} needs approval — {}", arg1, arg2),
+        "job.notify.zmodem_upload" => format!("Uploaded {} ({})", arg1, arg2),
+        "job.notify.zmodem_download" => format!("Downloaded {} ({})", arg1, arg2),
         _ => format!("{}: {}, {}", key, arg1, arg2),
     }
 }
