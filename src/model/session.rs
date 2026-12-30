@@ -548,7 +548,7 @@ impl TerminalSession {
         });
 
         Self {
-            id: crate::ui::types::ids::next_id(),
+            id: crate::model::ids::next_id(),
             kind: SessionKind::Local(pty, shell.to_string()),
             grid,
             last_cols: 80,
@@ -693,7 +693,7 @@ impl TerminalSession {
         );
         let grid = ssh.get_grid();
         Self {
-            id: crate::ui::types::ids::next_id(),
+            id: crate::model::ids::next_id(),
             kind: SessionKind::Ssh(ssh, host.clone(), auth),
             grid,
             last_cols: 80,

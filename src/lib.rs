@@ -43,6 +43,7 @@ pub mod file_security;
 pub mod i18n;
 pub mod llm;
 pub mod local_auth;
+pub mod model;
 pub mod notify;
 pub mod opener;
 pub mod repaint;
