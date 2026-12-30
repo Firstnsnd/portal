@@ -6,6 +6,7 @@
 use eframe::egui;
 
 use super::background::{cover_uv, TerminalBackground};
+use super::materialize::{draw_palette, materialize_commands};
 use crate::ui::i18n::Language;
 use crate::ui::icons::{self, Icon, IconStyle};
 use crate::ui::input::{key_to_char, key_to_ctrl_byte, ShortcutMatcher, ShortcutResolver};
@@ -1276,353 +1277,11 @@ pub fn render_terminal_session(
             }
         }
 
-        // ── Text rendering ───────────────────────────────────────────────────
-        //
-        // One scratch buffer is reused for every run of the frame: clearing a
-        // String keeps its allocation, so only the galley's internal copy (the
-        // `to_string()` inside `Painter::text`) allocates per run instead of
-        // that copy plus a growing accumulator.
-        let mut run_text = String::with_capacity(64);
-        for screen_row in 0..visible_rows.len() {
-            let row_y = rect.min.y + screen_row as f32 * line_height;
-
-            let Some(cells) = visible_rows.get(screen_row) else {
-                continue;
-            };
-            let row_cols = cols.min(cells.len());
-
-            let mut col = 0;
-            while col < row_cols {
-                let cell = &cells[col];
-                // Skip continuation cells — their owning wide char handles the pixel width
-                if cell.wide_continuation {
-                    col += 1;
-                    continue;
-                }
-
-                let (fg, bg) = if cell.inverse {
-                    (cell.bg_color, cell.fg_color)
-                } else {
-                    (cell.fg_color, cell.bg_color)
-                };
-
-                let run_start_col = col;
-                let run_fg = fg;
-                let run_bg = bg;
-                let run_bold = cell.bold;
-                let run_italic = cell.italic;
-                let run_underline = cell.underline;
-                let run_strikethrough = cell.strikethrough;
-                let run_dim = cell.dim;
-                let run_inverse = cell.inverse;
-                run_text.clear();
-                let mut run_end_col = col;
-
-                // Determine if the first cell of this run is a wide (CJK) character.
-                // Wide chars always form a solo run — they must start at an exact
-                // grid column pixel boundary and must not be mixed with adjacent ASCII.
-                let first_is_wide = col + 1 < row_cols && cells[col + 1].wide_continuation;
-
-                // Accumulate characters into a run.
-                // Invariant: all chars in the run share the same visual style.
-                // CJK (wide) chars always terminate the run immediately after being
-                // added — they are never combined with preceding or following chars.
-                while run_end_col < row_cols {
-                    let c = &cells[run_end_col];
-                    // Continuation cells carry no character — skip over them but count
-                    // their column so run_end_col advances to the next real cell.
-                    if c.wide_continuation {
-                        run_end_col += 1;
-                        continue;
-                    }
-
-                    let is_wide =
-                        run_end_col + 1 < row_cols && cells[run_end_col + 1].wide_continuation;
-
-                    // If we have already accumulated at least one ASCII character and
-                    // the next character is wide, flush the ASCII run first so the
-                    // wide char can start its own run at the correct pixel column.
-                    if is_wide && run_end_col > run_start_col {
-                        break;
-                    }
-
-                    let (c_fg, c_bg) = if c.inverse {
-                        (c.bg_color, c.fg_color)
-                    } else {
-                        (c.fg_color, c.bg_color)
-                    };
-
-                    // Style break — start a new run
-                    if run_end_col > run_start_col
-                        && (c_fg != run_fg
-                            || c_bg != run_bg
-                            || c.bold != run_bold
-                            || c.italic != run_italic
-                            || c.underline != run_underline
-                            || c.strikethrough != run_strikethrough
-                            || c.dim != run_dim
-                            || c.inverse != run_inverse)
-                    {
-                        break;
-                    }
-
-                    run_text.push(c.c);
-                    run_end_col += 1;
-                    // Advance past any continuation cells so run_end_col points at
-                    // the next non-continuation cell (or row_cols if at end).
-                    while run_end_col < row_cols && cells[run_end_col].wide_continuation {
-                        run_end_col += 1;
-                    }
-
-                    // Wide char: isolate it as a solo run and stop here.
-                    if is_wide {
-                        break;
-                    }
-                }
-
-                let cell_x = rect.min.x + run_start_col as f32 * char_width;
-                let run_cell_width = (run_end_col - run_start_col) as f32 * char_width;
-
-                // Background fill
-                if run_bg != terminal::DEFAULT_BG {
-                    let bg_color = egui::Color32::from_rgb(run_bg.0, run_bg.1, run_bg.2);
-                    let bg_rect = egui::Rect::from_min_size(
-                        egui::pos2(cell_x, row_y),
-                        egui::vec2(run_cell_width, line_height),
-                    );
-                    painter.rect_filled(bg_rect, 0.0, bg_color);
-                }
-
-                // Text rendering
-                let has_visible = run_text.chars().any(|c| c != ' ' && c != '\0');
-                if has_visible {
-                    let fg_color = if run_dim {
-                        egui::Color32::from_rgba_unmultiplied(run_fg.0, run_fg.1, run_fg.2, 128)
-                    } else {
-                        egui::Color32::from_rgb(run_fg.0, run_fg.1, run_fg.2)
-                    };
-
-                    // Clip rect: prevents CJK glyphs whose advance width differs
-                    // from 2×char_width from visually overflowing into adjacent cells.
-                    // Combined with per-cell origin positioning this is the second
-                    // line of defence against glyph drift.
-                    let run_clip = painter.clip_rect().intersect(egui::Rect::from_min_size(
-                        egui::pos2(cell_x, row_y),
-                        egui::vec2(run_cell_width, line_height),
-                    ));
-                    let clipped_painter = painter.with_clip_rect(run_clip);
-
-                    if first_is_wide {
-                        // ── FIX 2: CJK wide-char run ────────────────────────────
-                        //
-                        // painter.text() with LEFT_CENTER places the glyph at
-                        // (x + left_bearing, ...). For CJK fallback fonts this
-                        // bearing is non-zero and varies between fonts, causing the
-                        // visual position to diverge from cell_x. Switching to
-                        // layout_no_wrap + galley() lets us control the *layout*
-                        // origin precisely: egui will place the first glyph at the
-                        // given pos2, ignoring any bearing offset that would otherwise
-                        // shift the character right relative to the grid.
-                        //
-                        // This fixes the accumulating left-drift seen on selection
-                        // highlights and the cursor for lines containing CJK chars.
-                        let galley = ui.fonts(|f| {
-                            f.layout_no_wrap(run_text.clone(), font_id.clone(), fg_color)
-                        });
-                        // Vertically centre the galley within the cell row
-                        let gy = row_y + (line_height - galley.size().y) * 0.5;
-                        clipped_painter.galley(egui::pos2(cell_x, gy), galley, fg_color);
-                    } else {
-                        // ASCII / narrow run — painter.text is fine here
-                        let text_y = row_y + line_height / 2.0;
-                        clipped_painter.text(
-                            egui::pos2(cell_x, text_y),
-                            egui::Align2::LEFT_CENTER,
-                            &run_text,
-                            font_id.clone(),
-                            fg_color,
-                        );
-                    }
-                }
-
-                // Underline
-                if run_underline {
-                    let fg_color = if run_dim {
-                        egui::Color32::from_rgba_unmultiplied(run_fg.0, run_fg.1, run_fg.2, 128)
-                    } else {
-                        egui::Color32::from_rgb(run_fg.0, run_fg.1, run_fg.2)
-                    };
-                    let underline_y = row_y + line_height - 1.0;
-                    painter.line_segment(
-                        [
-                            egui::pos2(cell_x, underline_y),
-                            egui::pos2(cell_x + run_cell_width, underline_y),
-                        ],
-                        egui::Stroke::new(1.0, fg_color),
-                    );
-                }
-
-                // Strikethrough
-                if run_strikethrough {
-                    let fg_color = if run_dim {
-                        egui::Color32::from_rgba_unmultiplied(run_fg.0, run_fg.1, run_fg.2, 128)
-                    } else {
-                        egui::Color32::from_rgb(run_fg.0, run_fg.1, run_fg.2)
-                    };
-                    let strike_y = row_y + line_height / 2.0;
-                    painter.line_segment(
-                        [
-                            egui::pos2(cell_x, strike_y),
-                            egui::pos2(cell_x + run_cell_width, strike_y),
-                        ],
-                        egui::Stroke::new(1.0, fg_color),
-                    );
-                }
-
-                col = run_end_col;
-            }
-        }
-
-        // ── Selection highlight ──────────────────────────────────────────────
-        if session.selection.has_selection() {
-            let ((sr, sc), (er, ec)) = session.selection.ordered();
-            let sel_color = theme.accent_alpha(60);
-
-            for sel_row in sr..=er {
-                let (grid_row_idx, is_scrollback) = if offset > 0 && sel_row < scrollback_len {
-                    (sel_row, true)
-                } else {
-                    (sel_row.saturating_sub(scrollback_len), false)
-                };
-
-                let screen_row = if is_scrollback {
-                    if sel_row >= scrollback_len {
-                        continue;
-                    }
-                    // Calculate scrollback display position
-                    // When offset > 0, viewport shows scrollback[scrollback_len-offset..scrollback_len-1]
-                    // sel_row is an absolute scrollback index (0 = oldest)
-                    // Need to map sel_row to its display position
-                    let scrollback_visible_start = scrollback_len.saturating_sub(offset);
-                    if sel_row < scrollback_visible_start {
-                        continue;
-                    } // Not in visible portion
-                    sel_row - scrollback_visible_start
-                } else {
-                    if grid_row_idx >= rows {
-                        break;
-                    }
-                    grid_row_idx + offset
-                };
-
-                if screen_row >= visible_rows.len() {
-                    if is_scrollback {
-                        continue;
-                    } else {
-                        break;
-                    }
-                }
-
-                let row_cols = visible_rows
-                    .get(screen_row)
-                    .map(|c| c.len().min(cols))
-                    .unwrap_or(cols);
-
-                let col_start = if sel_row == sr { sc.min(row_cols) } else { 0 };
-                let col_end = if sel_row == er {
-                    (ec + 1).min(row_cols)
-                } else {
-                    row_cols
-                };
-                if col_start >= col_end {
-                    continue;
-                }
-
-                let start_x = rect.min.x + col_start as f32 * char_width;
-                let end_x = rect.min.x + col_end as f32 * char_width;
-                let row_y = rect.min.y + screen_row as f32 * line_height;
-
-                let sel_rect = egui::Rect::from_min_max(
-                    egui::pos2(start_x, row_y),
-                    egui::pos2(end_x, row_y + line_height),
-                );
-                painter.rect_filled(sel_rect, 0.0, sel_color);
-            }
-        }
-
-        // ── Search match highlighting ─────────────────────────────────────────
-        if let Some(ref search_state) = session.search_state {
-            let match_color = egui::Color32::from_rgba_unmultiplied(
-                theme.search_match.r(),
-                theme.search_match.g(),
-                theme.search_match.b(),
-                80,
-            );
-            let current_color = egui::Color32::from_rgba_unmultiplied(
-                theme.search_match_current.r(),
-                theme.search_match_current.g(),
-                theme.search_match_current.b(),
-                120,
-            );
-
-            for (match_idx, m) in search_state.matches.iter().enumerate() {
-                let is_current = match_idx == search_state.current_index;
-
-                let (grid_row_idx, is_scrollback) = if m.row < scrollback_len {
-                    (m.row, true)
-                } else {
-                    (m.row.saturating_sub(scrollback_len), false)
-                };
-
-                let screen_row = if is_scrollback {
-                    if m.row >= scrollback_len {
-                        continue;
-                    }
-                    let vis_start = scrollback_len.saturating_sub(offset);
-                    if m.row < vis_start || m.row >= vis_start + offset.min(new_rows) {
-                        continue;
-                    }
-                    m.row - vis_start
-                } else {
-                    if grid_row_idx >= rows {
-                        continue;
-                    }
-                    grid_row_idx + offset
-                };
-
-                if screen_row >= visible_rows.len() {
-                    continue;
-                }
-
-                let col_end_clamped = m.col_end.min(cols);
-                let col_start_clamped = m.col_start.min(col_end_clamped);
-                if col_start_clamped >= col_end_clamped {
-                    continue;
-                }
-
-                let start_x = rect.min.x + col_start_clamped as f32 * char_width;
-                let end_x = rect.min.x + col_end_clamped as f32 * char_width;
-                let row_y = rect.min.y + screen_row as f32 * line_height;
-
-                let highlight_rect = egui::Rect::from_min_max(
-                    egui::pos2(start_x, row_y),
-                    egui::pos2(end_x, row_y + line_height),
-                );
-                painter.rect_filled(
-                    highlight_rect,
-                    0.0,
-                    if is_current {
-                        current_color
-                    } else {
-                        match_color
-                    },
-                );
-            }
-        }
-
         // ── URL detection & hover highlight ──────────────────────────────────
+        // The span is resolved here (pointer state is ui-side), recorded as a
+        // DrawUrlSpan, and drawn by the command builder below.
         let mut hovered_url: Option<String> = None;
-        let mut hovered_url_span: Option<(usize, usize)> = None;
+        let mut hovered_url_span: Option<terminal::draw::DrawUrlSpan> = None;
         if is_hovering {
             if let Some(pointer) = pointer_pos {
                 if rect.contains(pointer) {
@@ -1634,7 +1293,11 @@ pub fn render_terminal_session(
                         for (start_col, end_col, url) in &urls {
                             if p_col >= *start_col && p_col < *end_col {
                                 hovered_url = Some(url.clone());
-                                hovered_url_span = Some((*start_col, *end_col));
+                                hovered_url_span = Some(terminal::draw::DrawUrlSpan {
+                                    screen_row: p_row,
+                                    start_col: *start_col,
+                                    end_col: *end_col,
+                                });
                                 break;
                             }
                         }
@@ -1643,23 +1306,13 @@ pub fn render_terminal_session(
             }
         }
 
-        // Draw URL underline and set the pointing-hand cursor. The span was
-        // already resolved above, so we avoid re-scanning the row for URLs.
-        if let Some(ref _url) = hovered_url {
-            if let (Some(pointer), Some((start_col, end_col))) = (pointer_pos, hovered_url_span) {
-                let p_row = ((pointer.y - rect.min.y) / line_height) as usize;
-                let x0 = rect.min.x + start_col as f32 * char_width;
-                let x1 = rect.min.x + end_col as f32 * char_width;
-                let y = rect.min.y + p_row as f32 * line_height + line_height - 2.0;
-                painter.line_segment(
-                    [egui::pos2(x0, y), egui::pos2(x1, y)],
-                    egui::Stroke::new(1.5, theme.accent),
-                );
-            }
+        // Set the pointing-hand cursor. The span was already resolved above;
+        // drawing the underline is the command builder's job.
+        if hovered_url.is_some() {
             ctx.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
         }
 
-        // ── Cursor ───────────────────────────────────────────────────────────
+        // ── Cursor & paint layer ─────────────────────────────────────────────
         // Local sessions have NO connection concept: the cursor is hidden only
         // once the child process has actually exited (has_exited), never before.
         // SSH hides the cursor whenever it isn't Connected.
@@ -1669,44 +1322,56 @@ pub fn render_terminal_session(
             }
             SessionKind::Local(pty, _) => pty.has_exited(),
         };
-        if !session_disconnected && offset == 0 && cursor.2 && cursor.0 < cols && cursor.1 < rows {
-            let cursor_x = rect.min.x + (cursor.0 as f32) * char_width;
-            let cursor_y = rect.min.y + cursor.1 as f32 * line_height;
-            let cursor_top = egui::pos2(cursor_x, cursor_y);
-            let cursor_bottom = egui::pos2(cursor_x, cursor_y + line_height);
 
-            if is_focused && response.has_focus() && !search_has_focus {
-                // FIX 5: request repaint so cursor blink stays animated.
-                //
-                // egui only repaints on events. Without an explicit repaint
-                // request the blink phase freezes on the frame of the last
-                // input event — often the dark (off) phase — making the cursor
-                // appear missing even when the pane is focused and active.
-                // Requesting a repaint after 250 ms (half the 500 ms blink
-                // period) keeps the animation alive at minimal GPU cost.
-                ctx.request_repaint_after(std::time::Duration::from_millis(250));
-
-                let blink_on = ((ctx.input(|i| i.time) * 2.0) as u64).is_multiple_of(2);
-                if blink_on {
-                    painter.line_segment(
-                        [cursor_top, cursor_bottom],
-                        egui::Stroke::new(2.0, theme.cursor_color),
-                    );
-                }
-            } else {
-                // FIX 6: unfocused cursor — visible but clearly dimmer than
-                // the active cursor. The previous fg_dim color was nearly
-                // invisible against most terminal backgrounds.
-                let dim_cursor = {
-                    let c = theme.cursor_color;
-                    egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 140)
-                };
-                painter.line_segment(
-                    [cursor_top, cursor_bottom],
-                    egui::Stroke::new(1.5, dim_cursor),
-                );
-            }
+        let cursor_state = terminal::draw::DrawCursorState {
+            col: cursor.0,
+            row: cursor.1,
+            visible: cursor.2 && !session_disconnected,
+            focused: is_focused && response.has_focus() && !search_has_focus,
+            blink_on: ((ctx.input(|i| i.time) * 2.0) as u64).is_multiple_of(2),
+        };
+        let viewport = terminal::draw::DrawViewport {
+            scrollback_len,
+            offset,
+            grid_cols: cols,
+            grid_rows: rows,
+            view_rows: new_rows,
+        };
+        // FIX 5: request repaint so the focused cursor blink stays animated
+        // (250 ms = half the 500 ms blink period; egui only repaints on
+        // events otherwise). The gate is the core's cursor_is_active — the
+        // same rule the builder uses to emit the caret.
+        if cursor_state.focused && terminal::draw::cursor_is_active(&cursor_state, &viewport) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+
+        let metrics = terminal::draw::DrawMetrics {
+            origin_x: rect.min.x,
+            origin_y: rect.min.y,
+            char_width,
+            line_height,
+        };
+        let (search_matches, search_current) = match session.search_state.as_ref() {
+            Some(s) => (Some(s.matches.as_slice()), Some(s.current_index)),
+            None => (None, None),
+        };
+        let scene = terminal::draw::DrawScene {
+            rows: &visible_rows,
+            cursor: cursor_state,
+            selection: session
+                .selection
+                .has_selection()
+                .then(|| session.selection.ordered()),
+            search: search_matches,
+            search_current,
+            hovered_url: hovered_url_span,
+            metrics,
+            viewport,
+            palette: draw_palette(theme),
+        };
+        let mut draw_cmds = Vec::with_capacity(1024);
+        terminal::draw::build_draw_commands(&scene, &mut draw_cmds);
+        materialize_commands(ui, &painter, &font_id, &draw_cmds);
 
         // ── IME preedit overlay ───────────────────────────────────────────────
         if is_focused && !ime_preedit.is_empty() && cursor.0 < cols && cursor.1 < rows {

@@ -24,6 +24,7 @@
 
 pub mod auth_prompt_ui;
 pub mod background;
+pub mod materialize;
 pub mod render;
 pub mod selection;
 
