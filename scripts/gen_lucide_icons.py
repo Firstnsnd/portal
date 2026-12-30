@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate src/ui/icons/lucide_data.rs from vendored Lucide SVGs.
+"""Generate crates/portal-ui/src/ui/icons/lucide_data.rs from vendored Lucide SVGs.
 
 Lucide (https://lucide.dev) is Portal's primary icon library per the
 icon chapter of docs/DESIGN_SPEC.md. The pinned lucide-static SVGs are
@@ -8,7 +8,7 @@ diff is reviewable. This script parses each SVG with the stdlib only,
 flattens every element to a polyline in the 24-unit viewBox space,
 precomputes which vertices need round cap/join discs (epaint has no
 line-cap API), and emits the checked-in Rust table. Runtime rendering
-(src/ui/icons/mod.rs) is then a dumb interpreter: uniform scale +
+(crates/portal-ui/src/ui/icons/mod.rs) is then a dumb interpreter: uniform scale +
 PathShape + endpoint circles.
 
 Usage:
@@ -25,7 +25,7 @@ from pathlib import Path
 LUCIDE_VERSION = "0.544.0"
 LUCIDE_URL = "https://unpkg.com/lucide-static@{v}/icons/{name}.svg"
 SVG_DIR = Path(__file__).resolve().parent.parent / "assets" / "icons" / "lucide"
-OUT_PATH = Path(__file__).resolve().parent.parent / "src" / "ui" / "icons" / "lucide_data.rs"
+OUT_PATH = Path(__file__).resolve().parent.parent / "crates" / "portal-ui" / "src" / "ui" / "icons" / "lucide_data.rs"
 
 # Chord-height (sagitta) flattening tolerance in 24-unit space: ~0.03 px at
 # 16 px render size, ~0.07 px at 32 px. Well below one device pixel.
@@ -36,7 +36,7 @@ JOINT_ANGLE_DEG = 30.0
 MAX_POINTS = 256
 
 # The single source of truth: kebab-case lucide name -> Rust enum variant,
-# in exactly the order of the runtime `Icon` enum (src/ui/icons/mod.rs).
+# in exactly the order of the runtime `Icon` enum (crates/portal-ui/src/ui/icons/mod.rs).
 ICON_NAMES = [
     ("server", "Server"),
     ("terminal", "Terminal"),
@@ -556,7 +556,7 @@ def emit() -> str:
     out.append("// (both endpoints always, plus deflections >= 30 degrees).")
     out.append("")
     # Both cross-check anchors are consumed only by the invariant tests
-    # (src/ui/icons/tests.rs); gate them out of release builds.
+    # (crates/portal-ui/src/ui/icons/tests.rs); gate them out of release builds.
     out.append("#[cfg(test)]")
     out.append(f"pub(crate) const ICON_COUNT: usize = {len(ICON_NAMES)};")
     out.append("")

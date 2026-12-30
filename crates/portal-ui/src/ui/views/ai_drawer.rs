@@ -1,0 +1,300 @@
+//! # AI chat drawer + draggable orb
+//!
+//! The orb sits in the bottom-right of a terminal tab; clicking it opens a
+//! right-hand chat drawer that talks to the configured LLM (streaming) and can
+//! run extracted shell commands in the tab's focused terminal.
+//!
+//! This file is the facade: it owns `render_ai_drawer` (the frame layout) and
+//! re-exports the three items with callers outside the drawer
+//! ([`render_orb`], [`agent_panel_context`]). Rendering lives in the
+//! submodules:
+//!
+//! | Module        | Contents                                                        |
+//! |---------------|-----------------------------------------------------------------|
+//! | `orb`         | the collapsed draggable orb                                     |
+//! | `panel_ctx`   | `agent_panel_context` (focused-pane context) + exec-env row     |
+//! | `shared`      | cross-cluster constants and bubble chrome helpers               |
+//! | `header`      | drawer header (title, mode switch)                              |
+//! | `composer`    | the prompt input box                                            |
+//! | `transcript`  | the chat bubble list (streaming, thinking, errors, history)     |
+//! | `tool_cards`  | tool-invocation cards and grouped file-change bubbles           |
+//! | `modals`      | run-confirm + agent approval modals, decision channel           |
+//! | `diff_viewer` | the floating diff viewer opened from cards/approvals            |
+//! | `test_support`| headless-render harness shared by the modules' tests (`cfg(test)`) |
+//!
+//! Each submodule keeps its own tests inline (`mod tests`).
+
+use eframe::egui;
+
+use crate::ui::pane::AppWindow;
+use crate::ui::pane_view::WindowContext;
+use crate::ui::state::ai_chat::{begin_ai_turn, AgentContext, DiffViewerState};
+use portal::llm::types::ExecutionEnvironment;
+
+mod composer;
+mod diff_viewer;
+mod header;
+mod modals;
+mod orb;
+mod panel_ctx;
+mod shared;
+#[cfg(test)]
+mod test_support;
+mod tool_cards;
+mod transcript;
+
+use composer::{draw_composer, ComposerArgs};
+use diff_viewer::render_diff_viewer;
+use header::draw_header;
+use modals::{render_agent_approval, render_run_confirm};
+// The orb constants had no callers outside the drawer even before the split;
+// the re-export keeps the original `ai_drawer::ORB_*` paths nameable.
+#[allow(unused_imports)]
+pub use orb::{render_orb, ORB_MARGIN, ORB_RADIUS};
+pub(crate) use panel_ctx::agent_panel_context;
+use panel_ctx::render_exec_env_row;
+use transcript::draw_transcript;
+
+/// Terminal panes never shrink below this width while the AI drawer is open
+/// (the drawer's own width logic reserves it; the diff panel does not — it
+/// covers the nav sidebar and terminal entirely while open).
+const MIN_TERMINAL_PX: f32 = 260.0;
+
+/// Render the AI chat drawer on the right side of a window (if open), plus the
+/// "run" confirmation window. Called from `AppWindow::render_drawers`.
+pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut WindowContext) {
+    let theme: &crate::ui::ThemeColors = cx.theme;
+    let lang = cx.language;
+    let llm_config = cx.llm_config.clone();
+
+    let active = window.active_tab;
+    // Stable id for the composer TextEdit — the terminal panes check who
+    // holds keyboard focus via this id (see render_terminal_session).
+    // Computed before `tab` borrows the window mutably.
+    let composer_id = window.ai_composer_id();
+    // Mode-switch ids are salted with the viewport so drawers in different
+    // windows never share click/animation state. Computed before `tab`
+    // borrows the window mutably (same reason as composer_id).
+    let mode_switch_id = egui::Id::new("ai_mode_switch").with(window.viewport_id);
+    // Agent filesystem context must also be gathered before the mutable tab
+    // borrow (it reads the window's SFTP panels) — and only for an OPEN
+    // drawer: the gather walks local/remote panel state every frame, so a
+    // closed drawer must return before it.
+    let handle = {
+        let Some(tab) = window.tabs.get(active) else {
+            return;
+        };
+        tab.ai_chat.clone()
+    };
+    let open = handle.lock().map(|s| s.open).unwrap_or(false);
+    if !open {
+        return;
+    }
+    let panel_ctx = agent_panel_context(window);
+    let Some(tab) = window.tabs.get_mut(active) else {
+        return;
+    };
+
+    // Move a confirmed-run command out to `pending_ai_command` (consumed next
+    // frame by the terminal runner, mirroring `pending_snippet`). Only reached
+    // with the drawer open: a Run confirmed on the same frame the drawer
+    // closes stays queued and executes when the drawer is next drawn — the
+    // user did confirm it.
+    {
+        let mut st = handle.lock().unwrap();
+        if let Some(cmd) = st.pending_run.take() {
+            tab.pending_ai_command = Some(cmd);
+        }
+    }
+
+    let mut do_send: Option<String> = None;
+    // Set by tool cards / the approval modal when the user opens a full diff:
+    // consumed below into the floating viewer's state.
+    let mut diff_open: Option<DiffViewerState> = None;
+    // Button intents collected while drawing. Declared out here so the
+    // full-diff viewer — which renders after this panel and feeds the same
+    // composer intent — can hand its own into the shared handling below.
+    let mut run_wanted: Option<String> = None;
+    let mut composer_wanted: Option<String> = None;
+    let agent_handle = handle.lock().ok().map(|s| std::sync::Arc::clone(&s.agent));
+    let agent_mode = handle.lock().map(|s| s.agent_mode).unwrap_or(false);
+
+    // Width: the shared drawer default (DRAWER_WIDTH), user-resizable like
+    // an IDE assistant tool window. The bounds keep at least MIN_TERMINAL_PX
+    // of terminal visible and the chat legible.
+    let screen_w = ctx.screen_rect().width();
+    let max_w = (screen_w - MIN_TERMINAL_PX).max(280.0);
+
+    egui::SidePanel::right("ai_drawer")
+        .default_width(crate::ui::widgets::DRAWER_WIDTH.min(max_w))
+        .width_range(280.0..=max_w)
+        .resizable(true)
+        .frame(drawer_frame(theme))
+        .show(ctx, |ui| {
+            crate::ui::widgets::drawer_seam(ui, theme);
+            draw_header(ui, theme, lang, &llm_config, &handle, mode_switch_id);
+            ui.separator();
+
+            let mut composer_text = handle.lock().unwrap().input.clone();
+
+            // Composer docked at the bottom FIRST: the dock claims its natural
+            // content height (measured by egui — no hand-computed height
+            // budget), so it is always fully visible, and everything above it
+            // belongs to the messages.
+            egui::TopBottomPanel::bottom("ai_composer_dock")
+                .resizable(false)
+                .frame(egui::Frame::none())
+                .show_inside(ui, |ui| {
+                    // Context chip row directly above the input: what the
+                    // NEXT message will act on (host + remote readiness).
+                    render_exec_env_row(ui, theme, lang, &panel_ctx, tab);
+                    draw_composer(
+                        ui,
+                        theme,
+                        lang,
+                        ComposerArgs {
+                            chat: &handle,
+                            composer_text: &mut composer_text,
+                            do_send: &mut do_send,
+                            composer_id,
+                        },
+                    );
+                });
+
+            // Messages take exactly the space left above the composer dock.
+            // Drag-to-scroll is off: the message list is a text-selection
+            // surface first (a drag on a bubble selects text), and trackpad
+            // scrolling still works via wheel events.
+            crate::ui::views::ai_markdown::SelectionCapture::begin_frame(ui.ctx());
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .stick_to_bottom(true)
+                .drag_to_scroll(false)
+                .show(ui, |ui| {
+                    // ONE transcript for both drawer modes: Chat and Agent
+                    // share the run state, so the same path renders bubbles,
+                    // tool cards, streaming text, and errors regardless of
+                    // the mode the turn was sent in.
+                    if let Some(agent) = &agent_handle {
+                        draw_transcript(
+                            ui,
+                            theme,
+                            lang,
+                            agent,
+                            composer_id,
+                            &mut run_wanted,
+                            &mut composer_wanted,
+                            &mut diff_open,
+                        );
+                    }
+                    ui.add_space(8.0);
+                });
+        });
+
+    // Send the message (outside the panel borrow). One entry point for both
+    // modes: `begin_ai_turn` picks the tool set + system prompt and spawns the
+    // shared runner, which pushes the user message itself.
+    if let Some(text) = do_send {
+        if let Ok(mut st) = handle.lock() {
+            st.input.clear();
+            // Keep the sent text reachable through the composer's Up/Down.
+            st.record_input_history(&text);
+        }
+
+        // The turn targets this tab's focused session, so describe *that*
+        // environment (live cwd via OSC 7; remote host + probed os/arch/shell
+        // for SSH sessions).
+        let env = tab
+            .sessions
+            .get(tab.focused_session)
+            .map(|s| {
+                let mut e = s.kind.environment_summary();
+                if let Some(cwd) = s.live_cwd() {
+                    e.cwd = cwd;
+                }
+                e
+            })
+            .unwrap_or_else(ExecutionEnvironment::local);
+
+        let ctx = AgentContext {
+            env,
+            local_root: panel_ctx.local_root.clone(),
+            remote_root: panel_ctx.remote_root.clone(),
+            remote_host: panel_ctx.remote_host.clone(),
+            remote_watch: panel_ctx.remote_watch.clone(),
+            remote_state: panel_ctx.remote_state.clone(),
+            roster: panel_ctx.roster.clone(),
+            window: panel_ctx.window,
+            default_scope: panel_ctx.default_scope,
+        };
+        begin_ai_turn(
+            llm_config,
+            agent_mode,
+            ctx,
+            panel_ctx.remote_watch.clone(),
+            handle.clone(),
+            text,
+        );
+    }
+
+    // A tool card asked to open its full diff: hand the state to the viewer.
+    if let Some(viewer) = diff_open {
+        if let Ok(mut st) = handle.lock() {
+            st.diff_viewer = Some(viewer);
+        }
+    }
+
+    // Confirmation window for a pending "Run" command.
+    render_run_confirm(ctx, theme, lang, &handle);
+    // Agent approval window for a pending file write/edit (its diff-entry
+    // button also feeds the viewer).
+    if let Some(agent) = &agent_handle {
+        let mut approval_open: Option<DiffViewerState> = None;
+        render_agent_approval(ctx, theme, lang, agent, &mut approval_open);
+        if let Some(viewer) = approval_open {
+            if let Ok(mut st) = handle.lock() {
+                st.diff_viewer = Some(viewer);
+            }
+        }
+    }
+    // Full-diff viewer (opened from tool cards / the approval modal). Its
+    // selectable diff lines join the SAME span registry as the transcript, so
+    // it must render before the frame's selection bookkeeping reads spans.
+    let _ = render_diff_viewer(
+        ctx,
+        theme,
+        lang,
+        &handle,
+        agent_handle.as_ref(),
+        composer_id,
+    );
+
+    // Selection bookkeeping for this frame, after every span (transcript AND
+    // viewer) and any context menu has rendered.
+    crate::ui::views::ai_markdown::SelectionCapture::end_frame(ctx);
+
+    // If a Run button was clicked, ask for confirmation.
+    if let Some(cmd) = run_wanted {
+        if let Ok(mut st) = handle.lock() {
+            st.confirm_run = Some(cmd);
+        }
+    }
+    // A bubble's or a diff line's right-click menu asked to drop text into
+    // the composer draft (newline-joined onto any existing text). The
+    // composer already persisted its draft this frame, so append into the
+    // persisted state — visible on the next frame.
+    if let Some(text) = composer_wanted {
+        if let Ok(mut st) = handle.lock() {
+            if !st.input.is_empty() {
+                st.input.push('\n');
+            }
+            st.input.push_str(&text);
+        }
+    }
+}
+
+fn drawer_frame(theme: &crate::ui::ThemeColors) -> egui::Frame {
+    // Flat (no shadow) — the 1px seam painted at the panel's left edge does
+    // the separating.
+    crate::ui::widgets::flat_drawer_frame(theme.bg_elevated)
+}

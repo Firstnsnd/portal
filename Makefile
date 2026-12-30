@@ -29,10 +29,10 @@ build-release: ## Build (release)
 	$(CARGO) build --release
 
 check: ## Type-check without producing a binary
-	$(CARGO) check --all-targets
+	$(CARGO) check --all-targets --workspace
 
 test: ## Run the test suite
-	$(CARGO) test
+	$(CARGO) test --workspace
 
 bench: ## Run benchmarks (release mode)
 	$(CARGO) bench

@@ -1,120 +1,42 @@
-[package]
-name = "portal"
+[workspace]
+members = ["crates/portal-core", "crates/portal-ui"]
+resolver = "2"
+
+# Shared version/edition — member crates inherit via `version.workspace`.
+# This is the single `version = "..."` line scripts/release.sh rewrites.
+[workspace.package]
 version = "0.19.21"
 edition = "2021"
+
+# Composition root: egui frame loop bootstrap, platform hooks, single-instance
+# IPC startup. All app/UI code lives in `portal-ui`; domain logic in `portal`
+# (portal-core). The binary name stays `portal`.
+[package]
+name = "portal-app"
 description = "A modern terminal emulator with GUI"
+version.workspace = true
+edition.workspace = true
 
 [dependencies]
-# GUI framework - egui for immediate mode rendering
+# Package is `portal-core`; its lib target is named `portal`, which is the
+# extern-crate name all `portal::…` paths use.
+portal = { package = "portal-core", path = "crates/portal-core" }
+portal-ui = { path = "crates/portal-ui" }
+
+# GUI framework - egui for immediate mode rendering (main.rs: run_native)
 eframe = { version = "0.29", features = ["default_fonts", "wgpu"] }
-egui = "0.29"
-
-# System metrics (local target)
-sysinfo = "0.32"
-
-# Terminal emulation
-vte = "0.11"
-
-# Async runtime
-tokio = { version = "1.40", features = ["full"] }
-
-# Configuration
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-dirs = "5.0"
-uuid = { version = "1", features = ["v4"] }
-
-# Clipboard
-arboard = "3.4"
-
-# File dialog
-rfd = "0.15"
 
 # Logging
 log = "0.4"
 env_logger = "0.11"
 
-# HTTP client for update checks (rustls TLS, no system OpenSSL)
-ureq = { version = "2", features = ["tls", "gzip"] }
-sha2 = "0.10"
-flate2 = "1"
-tar = "0.4"
-
-# Terminal background image decoding (image already in the tree via
-# arboard/eframe; keep default features off to skip rayon/ravif/exr)
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
-
-# Unicode width detection (CJK double-width characters)
-unicode-width = "0.2"
-
-# Time / date formatting (local-timezone file timestamps)
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-
-# SSH support
-russh = "0.57"
-russh-sftp = "2.1"
-
 [target.'cfg(target_os = "macos")'.dependencies]
+# Dock policy / activation-policy switching (platform_hooks/macos.rs)
 cocoa = "0.25"
-objc = "0.2"
-# Blocks for objc 0.2 (LAContext evaluatePolicy:reply: callback — owner
-# verification via LocalAuthentication). The classic objc 0.2 companion.
-block = "0.1"
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+# Signal handling for graceful child-process cleanup (platform_hooks/unix.rs)
 signal-hook = "0.3"
-# ZMODEM engine (lrzsz semantics). Exact pin: single-maintainer crate —
-# upgrades must be reviewed manually.
-rzsz = "=0.1.4"
-
-[target.'cfg(windows)'.dependencies]
-# Pageant (PuTTY agent) stream for the ssh-agent facade's Windows transport.
-# Same version as russh's own pin — one copy in the tree.
-pageant = "0.2"
-# ConPTY local terminals. Pinned to 0.62: the dep tree already carries
-# windows 0.62 (via rfd/arboard), so this adds no second copy.
-windows = { version = "0.62", features = [
-    "Win32_Foundation",         # HANDLE, CloseHandle, WAIT_OBJECT_0, ERROR_*
-    "Win32_System_Console",     # Create/Resize/ClosePseudoConsole, COORD
-    "Win32_System_SystemInformation", # GetTickCount — attention module (system idle)
-    "Win32_UI_Input_KeyboardAndMouse", # GetLastInputInfo/LASTINPUTINFO — attention module
-    "Win32_System_Threading",   # CreateProcessW, STARTUPINFOEXW, proc-thread attributes,
-                                # WaitForSingleObject, TerminateProcess, GetExitCodeProcess,
-                                # GetProcessId (nested-shell detection)
-    "Win32_System_Diagnostics_ToolHelp", # CreateToolhelp32Snapshot — nested-shell detection
-    "Win32_System_Pipes",       # CreatePipe
-    "Win32_Storage_FileSystem", # ReadFile, WriteFile (signatures reference OVERLAPPED,
-                                # so Win32_System_IO must be on too)
-    "Win32_System_IO",          # OVERLAPPED — required for ReadFile/WriteFile to exist
-    "Win32_Security",           # SECURITY_ATTRIBUTES (referenced by CreatePipe/CreateProcessW);
-                                # also LogonUserW — local owner verification (protected hosts;
-                                # in 0.62 LogonUserW sits in Win32::Security directly, no
-                                # separate Logon feature exists)
-    "Win32_Security_Credentials", # CredRead/Write/DeleteW — Credential Manager keychain backend
-    "Win32_Security_Authorization", # Get/SetNamedSecurityInfoW — file_security DACL copy
-    "Win32_System_Registry",      # RegCreateKeyExW etc — Explorer context-menu integration
-    "Win32_System_Com",           # CoInitializeEx — WinRT toast (notify module)
-    "UI_Notifications",           # ToastNotificationManager — notify module
-    "Data_Xml_Dom",               # XmlDocument (toast content) — notify module
-] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# Secret Service (gnome-keyring/KWallet) keychain backend. keyring ships with
-# NO default features — backends are opt-in. crypto-rust: pure-Rust bus
-# encryption (no system OpenSSL); vendored: statically linked libdbus, so no
-# system -dev packages are needed at build time.
-keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust", "vendored"] }
-# Attention module (system idle), per session type:
-# x11-dl dlopens libX11/libXss at runtime — no build-time linkage, machines
-# without them answer "unknown" instead of failing.
-x11-dl = "2"
-# Wayland ext-idle-notify-v1 (freedesktop standard idle notification).
-wayland-client = "0.31"
-wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging"] }
-# Desktop notifications (org.freedesktop.Notifications over zbus; pure Rust,
-# no GTK linkage) — notify module.
-notify-rust = "4"
 
 [build-dependencies]
 # Windows VERSIONINFO + icon embedding (see build.rs). Only `compile()` needs
@@ -194,10 +116,20 @@ harness = false
 # Testing utilities
 tempfile = "3.10"
 
+# Crates the integration tests / mock servers use directly (same pins as
+# portal-core so there is exactly one copy in the tree).
+russh = "0.57"
+vte = "0.11"
+uuid = { version = "1", features = ["v4"] }
+dirs = "5.0"
+
 # Ephemeral host-key generation for the mock SSH server.
 # 0.8, not 0.9: russh's forked ssh-key takes rand_core 0.6's CryptoRngCore,
 # which rand 0.8's OsRng implements (rand 0.9 is on rand_core 0.9).
 rand = "0.8"
+
+# Integration tests drive async SSH mock servers directly.
+tokio = { version = "1.40", features = ["full"] }
 
 # Benchmarking
 criterion = "0.5"

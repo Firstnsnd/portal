@@ -53,4 +53,7 @@ jobs:
           sudo apt-get install -y libxkbcommon-dev libfontconfig1-dev libpam0g-dev
 
       - name: cargo check (all targets)
-        run: cargo check --all-targets
+        # --workspace: with a root bin package, plain --all-targets selects
+        # only portal-app; the core/ui crates' unit-test cfgs must still
+        # type-check on Linux (keyring/PAM/wayland cfg paths).
+        run: cargo check --all-targets --workspace

@@ -1,0 +1,74 @@
+[package]
+name = "portal-ui"
+version.workspace = true
+edition.workspace = true
+description = "Portal GUI layer: egui adapter, app orchestration, OS integration over the portal core"
+
+[dependencies]
+# Domain core — the only gateway to terminal/SSH/SFTP/config logic.
+# Package is `portal-core`; its lib target is named `portal`, which is the
+# extern-crate name all `portal::…` paths use.
+portal = { package = "portal-core", path = "../portal-core" }
+
+# GUI framework - egui for immediate mode rendering
+eframe = { version = "0.29", features = ["default_fonts", "wgpu"] }
+egui = "0.29"
+
+# Async runtime (app-side channels, update downloads)
+tokio = { version = "1.40", features = ["full"] }
+
+# Configuration (settings editor buffers, persisted UI state)
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+dirs = "5.0"
+uuid = { version = "1", features = ["v4"] }
+
+# Clipboard
+arboard = "3.4"
+
+# File dialog
+rfd = "0.15"
+
+# Logging
+log = "0.4"
+
+# HTTP client for update checks (rustls TLS, no system OpenSSL)
+ureq = { version = "2", features = ["tls", "gzip"] }
+sha2 = "0.10"
+flate2 = "1"
+tar = "0.4"
+
+# Terminal background image decoding (image already in the tree via
+# arboard/eframe; keep default features off to skip rayon/ravif/exr)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+
+# Time / date formatting (local-timezone file timestamps)
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+# Terminal emulation (replay view decodes recorded PTY streams)
+vte = "0.11"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Window styling / notification-badge plumbing in the app shell
+cocoa = "0.25"
+objc = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Single-instance IPC named pipes, Explorer context-menu registration,
+# DirectWrite font enumeration. Pinned to 0.62: the dep tree already
+# carries windows 0.62, so this adds no second copy. The ConPTY/toast/
+# keychain feature set lives in portal-core.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",        # HANDLE, CloseHandle, GetLastError
+    "Win32_System_Registry",   # RegCreateKeyExW etc — Explorer context-menu integration
+    "Win32_System_Pipes",      # CreatePipe — single-instance IPC transport
+    "Win32_Storage_FileSystem", # CreateFileW/ReadFile/WriteFile over the IPC pipes
+    "Win32_System_IO",         # OVERLAPPED — referenced by ReadFile/WriteFile signatures
+] }
+
+[dev-dependencies]
+# Testing utilities (unit tests inside the app/ui modules)
+tempfile = "3.10"

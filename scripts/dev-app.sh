@@ -10,7 +10,7 @@ set -euo pipefail
 # The same debug binary inside a bundle gets the full feature set: the
 # authorization prompt, click-through routing, and relaunch-on-tap after
 # quit. A bare `cargo run` meanwhile degrades to the osascript fallback
-# (banner only, no click-through) — see src/notify/macos.rs.
+# (banner only, no click-through) — see crates/portal-core/src/notify/macos.rs.
 #
 # The dev bundle carries its own bundle ID (com.portal.dev), so its
 # notification permission is asked and recorded independently of the

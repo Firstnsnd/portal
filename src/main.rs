@@ -3,24 +3,14 @@
 
 #![allow(unexpected_cfgs)] // Suppress warnings from objc crate's macros
 
-// UI layer and bin-only glue. Everything UI-agnostic lives in the
-// `portal` library and is re-exported below, so the binary compiles the
-// core exactly once (previously both targets compiled these 13 modules,
-// producing two distinct type universes and double the compile work).
-mod app;
-mod integration;
-mod ipc;
+// Bin-only glue: platform startup hooks. The UI/app layer lives in the
+// `portal-ui` crate and the domain core in `portal` (portal-core), so the
+// whole workspace compiles each layer exactly once.
 mod platform_hooks;
-mod ui;
-mod update;
 
-use portal::{
-    agent, attention, config, llm, local_auth, notify, opener, repaint, sftp, ssh, terminal,
-    ui_port,
-};
-
-use app::PortalApp;
 use eframe::egui;
+use portal_ui::app::PortalApp;
+use portal_ui::{integration, ipc, ui};
 
 fn main() -> eframe::Result<()> {
     env_logger::init();

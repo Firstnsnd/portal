@@ -4169,37 +4169,47 @@ dependencies = [
 ]
 
 [[package]]
-name = "portal"
+name = "portal-app"
 version = "0.19.21"
 dependencies = [
- "arboard",
- "block",
- "chrono",
  "cocoa",
  "criterion",
  "dirs",
  "eframe",
- "egui",
  "env_logger",
- "flate2",
- "image",
+ "log",
+ "portal-core",
+ "portal-ui",
+ "rand 0.8.5",
+ "russh",
+ "signal-hook",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "vte",
+ "winresource",
+]
+
+[[package]]
+name = "portal-core"
+version = "0.19.21"
+dependencies = [
+ "block",
+ "chrono",
+ "cocoa",
+ "dirs",
  "keyring",
  "libc",
  "log",
  "notify-rust",
  "objc",
  "pageant",
- "rand 0.8.5",
- "rfd",
  "russh",
  "russh-sftp",
  "rzsz",
  "serde",
  "serde_json",
- "sha2 0.10.9",
- "signal-hook",
  "sysinfo",
- "tar",
  "tempfile",
  "tokio",
  "unicode-width 0.2.2",
@@ -4209,8 +4219,36 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "windows 0.62.2",
- "winresource",
  "x11-dl",
+]
+
+[[package]]
+name = "portal-ui"
+version = "0.19.21"
+dependencies = [
+ "arboard",
+ "chrono",
+ "cocoa",
+ "dirs",
+ "eframe",
+ "egui",
+ "flate2",
+ "image",
+ "libc",
+ "log",
+ "objc",
+ "portal-core",
+ "rfd",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "tokio",
+ "ureq",
+ "uuid",
+ "vte",
+ "windows 0.62.2",
 ]
 
 [[package]]

@@ -239,21 +239,21 @@ With a real model configured (Settings → AI) and a throwaway directory:
 
 ## Implementation map
 
-- `src/llm/` — tool-aware wire format + SSE tool-call accumulators
+- `crates/portal-core/src/llm/` — tool-aware wire format + SSE tool-call accumulators
   (`stream_chat_with_tools`); `degrade_tool_history` + `trim_history`
   (`MAX_HISTORY_ITEMS`).
-- `src/agent/` — UI-agnostic core: `tools.rs` (11 schemas + strict parsing
+- `crates/portal-core/src/agent/` — UI-agnostic core: `tools.rs` (11 schemas + strict parsing
   + approval routing), `session.rs` (request channel, roster rendering,
   `ArmedCommand`), `runner.rs` (loop, approvals, command-output polling),
   `store.rs` (`FileStore`; `LocalStore`, `RemoteStore`), `diff.rs`
   (Myers line diff).
-- `src/terminal/ai_capture.rs` — sentinel wrapping, output capture, display
+- `crates/portal-core/src/terminal/ai_capture.rs` — sentinel wrapping, output capture, display
   rewrite, `run_command_result` formatting.
-- `src/app/ai_session_bridge.rs` — the GUI-side executor: roster snapshots,
+- `crates/portal-ui/src/app/ai_session_bridge.rs` — the GUI-side executor: roster snapshots,
   id resolution, request execution, command arming.
-- `src/ui/types/session.rs` — `TerminalSession::run_ai_command`, the single
+- `crates/portal-ui/src/ui/types/session.rs` — `TerminalSession::run_ai_command`, the single
   arming point shared by the Run-confirm path and the `run_command` tool.
-- `src/ui/views/ai_drawer.rs` — mode switch (locked while running),
+- `crates/portal-ui/src/ui/views/ai_drawer.rs` — mode switch (locked while running),
   transcript, tool cards, the three-arm approval modal, auto-apply/Stop.
-- `src/sftp/` — `ListDirSync`/`ReadFileSync`/`WriteFileSync` commands acked
+- `crates/portal-core/src/sftp/` — `ListDirSync`/`ReadFileSync`/`WriteFileSync` commands acked
   through a oneshot, bypassing the GUI-polled response queue.

@@ -23,12 +23,12 @@ pub fn install_signal_cleanup() {
                     // `pkill -9 -f "/bin/zsh -l"`, which matches every
                     // login shell on the machine by command line and took
                     // the user's own Terminal / VS Code shells with it.
-                    crate::terminal::kill_registered_children();
+                    portal::terminal::kill_registered_children();
                 }
                 // process::exit skips Drop — unlink the IPC channel here
                 // (a stale socket file is also tolerated: the next launch
                 // removes it before rebinding).
-                crate::ipc::cleanup();
+                portal_ui::ipc::cleanup();
                 // Exit after cleanup
                 std::process::exit(0);
             }

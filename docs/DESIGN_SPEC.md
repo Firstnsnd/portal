@@ -62,13 +62,13 @@
 
 ### 2.4 终端 ANSI 色
 
-独立于主题系统，定义在 `src/terminal/color.rs`：16 标准色 + 216 色 cube + 24 级灰阶，默认 `DEFAULT_FG=(220,228,255)` / `DEFAULT_BG=(26,27,38)`。
+独立于主题系统，定义在 `crates/portal-core/src/terminal/color.rs`：16 标准色 + 216 色 cube + 24 级灰阶，默认 `DEFAULT_FG=(220,228,255)` / `DEFAULT_BG=(26,27,38)`。
 
 ---
 
 ## 3. 视觉 Token 规范
 
-所有数值必须引用 `src/ui/tokens.rs` 或 `src/ui/widgets.rs` 中的常量，禁止裸字面量。
+所有数值必须引用 `crates/portal-ui/src/ui/tokens.rs` 或 `crates/portal-ui/src/ui/widgets.rs` 中的常量，禁止裸字面量。
 
 ### 3.1 间距
 
@@ -155,7 +155,7 @@ RADIUS_SURFACE = 8.0; // rounded-lg：一切表面——对话框、菜单、toa
 
 #### 3.8.1 总体选型策略
 
-- **主 UI 图标全部 Lucide**（目标占比 85%～90%，不为"100% 纯血"硬凑不贴切的图标）：终端、分屏、SFTP 基础操作、隧道/安全、设置与导航。已落地：47 图标一枚举（`src/ui/icons/mod.rs` 的 `Icon`），全部来自 Lucide。
+- **主 UI 图标全部 Lucide**（目标占比 85%～90%，不为"100% 纯血"硬凑不贴切的图标）：终端、分屏、SFTP 基础操作、隧道/安全、设置与导航。已落地：47 图标一枚举（`crates/portal-ui/src/ui/icons/mod.rs` 的 `Icon`），全部来自 Lucide。
 - **状态指示与主操作用小圆点色标 + 实心底衬拉开层级**，避免高密度深色界面被细线图标铺满导致视觉疲劳。已落地：`icons::status_dot`（§4 终端状态点、editor 未保存点、history 成功/失败点、hosts REC、转发状态点）。
 - **系统 / 发行版 Logo**（Simple Icons / Devicon 单色 SVG，主机树区分 Ubuntu/CentOS/Windows/Docker 等）：**未实施，另立项**——需 HostEntry 持久化 OS 字段 + 探针管线；当前不引入。
 - **系统托盘 / App 主图标**：单独设计，不拿 Lucide 线框充当。托盘当前不存在，**另立项**；App 图标已有 `scripts/gen-icon.py` 体系。
@@ -179,7 +179,7 @@ RADIUS_SURFACE = 8.0; // rounded-lg：一切表面——对话框、菜单、toa
 
 #### 3.8.3 实现架构
 
-图标库为 [Lucide](https://lucide.dev)（**lucide-static 0.544.0 pinned**——上游有改名史，必须钉版本；ISC License，生成物头部有署名）。SVG 在生成期扁平化为折线（`make icons` → `scripts/gen_lucide_icons.py` → `src/ui/icons/lucide_data.rs`，**禁止手改**），运行时 `src/ui/icons/` 是纯解释器：24 单位空间等比缩放 + `PathShape` 描边 + 预计算关节圆点补圆头 cap/join（epaint `Stroke` 无 cap/join 字段，butt cap + miter join 用圆盘模拟）。**零新依赖**——不用图标字体（epaint Stroke 无法变线宽）、不用纹理缓存（主题/hover 换色会击穿缓存）。**按需打包**天然成立：二进制里只有 `Icon` 枚举列出的图标；新增一枚 = vendored SVG + 枚举变体 + `make icons`。
+图标库为 [Lucide](https://lucide.dev)（**lucide-static 0.544.0 pinned**——上游有改名史，必须钉版本；ISC License，生成物头部有署名）。SVG 在生成期扁平化为折线（`make icons` → `scripts/gen_lucide_icons.py` → `crates/portal-ui/src/ui/icons/lucide_data.rs`，**禁止手改**），运行时 `crates/portal-ui/src/ui/icons/` 是纯解释器：24 单位空间等比缩放 + `PathShape` 描边 + 预计算关节圆点补圆头 cap/join（epaint `Stroke` 无 cap/join 字段，butt cap + miter join 用圆盘模拟）。**零新依赖**——不用图标字体（epaint Stroke 无法变线宽）、不用纹理缓存（主题/hover 换色会击穿缓存）。**按需打包**天然成立：二进制里只有 `Icon` 枚举列出的图标；新增一枚 = vendored SVG + 枚举变体 + `make icons`。
 
 #### 3.8.4 核心模块映射
 
@@ -245,13 +245,13 @@ RADIUS_SURFACE = 8.0; // rounded-lg：一切表面——对话框、菜单、toa
 ```bash
 # 硬编码颜色违规（应为空）
 grep -rn 'Color32::GRAY\|Color32::GREEN\|Color32::RED' src/ --include='*.rs' \
-  | grep -v 'src/ui/theme.rs' | grep -v 'src/terminal/color.rs'
+  | grep -v 'crates/portal-ui/src/ui/theme.rs' | grep -v 'crates/portal-core/src/terminal/color.rs'
 
 # UI 图标字形残留——代码命中只允许四处白名单（input.rs ↑/↓ 键名渲染、
 # replay 选择模式 ✓ 复选框、metrics crosshair "↓x ↑y" 合并串），其余命中
 # 应为注释；i18n 内容文本（↑/→ 等）不在审计范围
-grep -rn 'u{2726}\|u{2715}\|u{2713}\|u{2039}\|u{203A}\|u{25CF}\|u{00D7}\|u{2139}\|u{274C}\|u{26A0}\|u{2193}\|u{2191}\|u{1F5}\|✦\|✕\|▲\|▼\|◉\|↕\|↻\|📂\|📁\|📄\|🔑\|🗑\|⚠' src/ui --include='*.rs' \
-  | grep -v 'src/ui/i18n/'
+grep -rn 'u{2726}\|u{2715}\|u{2713}\|u{2039}\|u{203A}\|u{25CF}\|u{00D7}\|u{2139}\|u{274C}\|u{26A0}\|u{2193}\|u{2191}\|u{1F5}\|✦\|✕\|▲\|▼\|◉\|↕\|↻\|📂\|📁\|📄\|🔑\|🗑\|⚠' crates/portal-ui/src/ui --include='*.rs' \
+  | grep -v 'crates/portal-ui/src/ui/i18n/'
 
 # 验证
 cargo build && cargo test && cargo clippy
