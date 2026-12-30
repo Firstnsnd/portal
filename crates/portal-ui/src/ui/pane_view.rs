@@ -91,6 +91,13 @@ pub struct WindowContext<'a> {
     /// privacy gate, read fresh each frame — toggling applies on the next
     /// send without a restart).
     pub ai_terminal_context: bool,
+
+    /// The cross-conversation knowledge store + whether the AI may use it
+    /// this turn. The handle is process-wide; the flag is read fresh each
+    /// frame and folded into `AgentContext.memory` (`Some` ⇔ enabled) at
+    /// send time.
+    pub ai_memory_enabled: bool,
+    pub ai_memory: portal::agent::memory::MemoryHandle,
 }
 
 impl<'a> WindowContext<'a> {
@@ -109,6 +116,8 @@ impl<'a> WindowContext<'a> {
         font_size: f32,
         llm_config: &'a portal::llm::types::LlmConfig,
         ai_terminal_context: bool,
+        ai_memory_enabled: bool,
+        ai_memory: portal::agent::memory::MemoryHandle,
         host_sftp_support: &'a std::collections::HashMap<
             String,
             portal::ssh::capability::HostCapability,
@@ -128,6 +137,8 @@ impl<'a> WindowContext<'a> {
             font_size,
             llm_config,
             ai_terminal_context,
+            ai_memory_enabled,
+            ai_memory,
         }
     }
 }

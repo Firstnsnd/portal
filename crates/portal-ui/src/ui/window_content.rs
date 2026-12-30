@@ -444,6 +444,8 @@ impl PortalApp {
                 self.settings.font_size,
                 &self.settings.llm,
                 self.settings.ai_terminal_context,
+                self.settings.ai_memory_enabled,
+                std::sync::Arc::clone(&self.ai_memory),
                 &self.host_sftp_support,
             );
             self.windows[window_idx].render_drawers(ctx, &mut cx);
@@ -506,6 +508,8 @@ impl PortalApp {
                                 self.settings.font_size,
                                 &self.settings.llm,
                                 self.settings.ai_terminal_context,
+                                self.settings.ai_memory_enabled,
+                                std::sync::Arc::clone(&self.ai_memory),
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -528,6 +532,8 @@ impl PortalApp {
                                 self.settings.font_size,
                                 &self.settings.llm,
                                 self.settings.ai_terminal_context,
+                                self.settings.ai_memory_enabled,
+                                std::sync::Arc::clone(&self.ai_memory),
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -549,6 +555,8 @@ impl PortalApp {
                                 self.settings.font_size,
                                 &self.settings.llm,
                                 self.settings.ai_terminal_context,
+                                self.settings.ai_memory_enabled,
+                                std::sync::Arc::clone(&self.ai_memory),
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -573,6 +581,8 @@ impl PortalApp {
                                 self.settings.font_size,
                                 &self.settings.llm,
                                 self.settings.ai_terminal_context,
+                                self.settings.ai_memory_enabled,
+                                std::sync::Arc::clone(&self.ai_memory),
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -594,6 +604,8 @@ impl PortalApp {
                                 self.settings.font_size,
                                 &self.settings.llm,
                                 self.settings.ai_terminal_context,
+                                self.settings.ai_memory_enabled,
+                                std::sync::Arc::clone(&self.ai_memory),
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -1896,6 +1908,12 @@ impl PortalApp {
                 let digest_enabled = self.settings.ai_terminal_context;
                 let digest_grid = std::sync::Arc::clone(&session.grid);
                 let digest_jobs = session.kind.jobs_tracker();
+                // Memory for the feedback turn: the toggle + handle fold
+                // happens now (the watcher thread can't read settings or
+                // GUI state). Some(handle) ⇔ enabled — the fold the runner
+                // and capability filter both route on.
+                let memory_enabled = self.settings.ai_memory_enabled;
+                let ai_memory = std::sync::Arc::clone(&self.ai_memory);
 
                 let ai = std::sync::Arc::clone(&tab.ai_chat);
                 let llm_config = self.settings.llm.clone();
@@ -1996,6 +2014,7 @@ impl PortalApp {
                             window: panel_ctx.window,
                             default_scope: panel_ctx.default_scope,
                             terminal_digest,
+                            memory: memory_enabled.then(|| std::sync::Arc::clone(&ai_memory)),
                         };
                         begin_ai_turn(
                             llm_config,

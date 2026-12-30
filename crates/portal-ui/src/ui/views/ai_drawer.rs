@@ -236,6 +236,11 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
         // saw it when they hit send (the runner re-prepends the same system
         // prompt every agent turn).
         let terminal_digest = focused_terminal_digest(tab, cx.ai_terminal_context);
+        // The memory fold: Some(handle) ⇔ enabled for this turn. The runner
+        // injects the scope-matched entries into the prompt from it.
+        let memory = cx
+            .ai_memory_enabled
+            .then(|| std::sync::Arc::clone(&cx.ai_memory));
 
         let ctx = AgentContext {
             env,
@@ -248,6 +253,7 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             window: panel_ctx.window,
             default_scope: panel_ctx.default_scope,
             terminal_digest,
+            memory,
         };
         begin_ai_turn(
             llm_config,

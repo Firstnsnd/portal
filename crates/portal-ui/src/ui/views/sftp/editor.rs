@@ -640,6 +640,16 @@ mod tests {
     /// the title strip and the bottom bar; with one over-long line the galley
     /// extends far past the viewport so `ScrollArea::both` offers horizontal
     /// scrolling instead of folding the line.
+    /// A throwaway memory store for WindowContext construction (tests never
+    /// touch it; the constructor just needs a handle).
+    fn test_memory_store() -> portal::agent::memory::MemoryHandle {
+        std::sync::Arc::new(std::sync::Mutex::new(
+            portal::agent::memory::MemoryStore::load(std::path::Path::new(
+                "/tmp/portal_ui_editor_test/ai_memory.json",
+            )),
+        ))
+    }
+
     #[test]
     fn editor_surface_fills_half_and_scrolls_long_lines() {
         use crate::ui::i18n::Language;
@@ -670,6 +680,8 @@ mod tests {
             13.0,
             &llm_config,
             false, // test construction — no AI terminal snapshot
+            false,
+            test_memory_store(),
             &host_sftp_support,
         );
 
@@ -795,6 +807,8 @@ mod tests {
             13.0,
             &llm_config,
             false, // test construction — no AI terminal snapshot
+            false,
+            test_memory_store(),
             &host_sftp_support,
         );
 

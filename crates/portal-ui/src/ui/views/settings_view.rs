@@ -4,6 +4,7 @@ use crate::app::PortalApp;
 use crate::app::SettingsSection;
 use crate::ui::fonts;
 use crate::ui::i18n::Language;
+use crate::ui::icons::{self, Icon, IconStyle};
 use crate::ui::theme::ThemePreset;
 use crate::ui::tokens::*;
 use crate::ui::widgets;
@@ -11,6 +12,27 @@ use crate::ui::widgets;
 /// How often the notifications section re-probes the platform's permission
 /// state while visible (cheap enough per probe, pointless per frame).
 const NOTIFY_STATUS_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Compact relative label for a memory entry's last-used time (unix secs):
+/// sub-day deltas render as a short `5m`-style chip, older entries fall back
+/// to a plain date. Display only — matches the app's other hand-rolled time
+/// labels.
+fn memory_last_used(secs: u64) -> String {
+    let d = portal::agent::memory::unix_now().saturating_sub(secs);
+    if d < 60 {
+        format!("{d}s")
+    } else if d < 3600 {
+        format!("{}m", d / 60)
+    } else if d < 86_400 {
+        format!("{}h", d / 3600)
+    } else if d < 30 * 86_400 {
+        format!("{}d", d / 86_400)
+    } else {
+        chrono::DateTime::from_timestamp(secs as i64, 0)
+            .map(|t| t.format("%Y-%m-%d").to_string())
+            .unwrap_or_default()
+    }
+}
 
 impl PortalApp {
     pub fn apply_visuals(&self, ctx: &egui::Context) {
@@ -187,6 +209,7 @@ impl PortalApp {
                                     }
                                     SettingsSection::Ai => {
                                         self.render_ai_section(
+                                            ctx,
                                             ui,
                                             &theme,
                                             lang,
@@ -521,6 +544,7 @@ impl PortalApp {
     /// AI section: LLM provider, base URL, model, and API key.
     fn render_ai_section(
         &mut self,
+        ctx: &egui::Context,
         ui: &mut egui::Ui,
         theme: &crate::ui::theme::ThemeColors,
         lang: crate::ui::i18n::Language,
@@ -706,6 +730,264 @@ impl PortalApp {
                 .color(theme.fg_dim)
                 .size(FONT_SM),
         );
+
+        self.render_memory_manager(ctx, ui, theme, lang, changed);
+    }
+
+    /// Knowledge-memory manager: the AI-access toggle + the manual entry
+    /// list/editor. Reads the store through the shared handle (short locks
+    /// only — the AI runner parks between them, so nothing here can block a
+    /// pending approval). Deliberately usable while `ai_memory_enabled` is
+    /// off: the toggle gates AI access, not user management.
+    fn render_memory_manager(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        theme: &crate::ui::theme::ThemeColors,
+        lang: crate::ui::i18n::Language,
+        changed: &mut bool,
+    ) {
+        ui.add_space(SPACE_SM);
+        let mem_toggle = ui.checkbox(&mut self.settings.ai_memory_enabled, lang.t("ai_memory"));
+        if mem_toggle.changed() {
+            *changed = true;
+        }
+        ui.label(
+            egui::RichText::new(lang.t("ai_memory_desc"))
+                .color(theme.fg_dim)
+                .size(FONT_SM),
+        );
+
+        // Snapshot for display; the lock is held only for the clone.
+        let mem = std::sync::Arc::clone(&self.ai_memory);
+        let entries: Vec<portal::agent::memory::KnowledgeEntry> =
+            portal::agent::memory::with_store(&mem, |s| s.entries().to_vec());
+
+        ui.add_space(SPACE_XS);
+        ui.label(
+            egui::RichText::new(lang.tf("ai_memory_entries", &entries.len().to_string()))
+                .color(theme.fg_dim)
+                .size(FONT_SM),
+        );
+        if !self.settings.ai_memory_enabled {
+            ui.label(
+                egui::RichText::new(lang.t("ai_memory_off_note"))
+                    .color(theme.fg_dim)
+                    .size(FONT_SM),
+            );
+        }
+
+        egui::ScrollArea::vertical()
+            .max_height(240.0)
+            .show(ui, |ui| {
+                if entries.is_empty() {
+                    ui.label(
+                        egui::RichText::new(lang.t("ai_memory_empty"))
+                            .color(theme.fg_dim)
+                            .size(FONT_SM),
+                    );
+                    return;
+                }
+                for e in &entries {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("#{}", e.id))
+                                .color(theme.accent)
+                                .size(FONT_SM),
+                        );
+                        // Clip to one row — entries are stored single-line
+                        // (whitespace-collapsed at add time) but can be long.
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&e.text)
+                                    .color(theme.fg_primary)
+                                    .size(FONT_SM),
+                            )
+                            .truncate(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(widgets::danger_button(lang.t("delete"), theme))
+                                .clicked()
+                            {
+                                self.ai_memory_confirm_delete = Some(e.id);
+                            }
+                            ui.label(
+                                egui::RichText::new(memory_last_used(e.last_used_at))
+                                    .color(theme.fg_dim)
+                                    .size(FONT_SM),
+                            );
+                            ui.label(
+                                egui::RichText::new(e.scope.label())
+                                    .color(theme.fg_dim)
+                                    .size(FONT_SM),
+                            );
+                        });
+                    });
+                }
+            });
+
+        // Inline error from the last add attempt (gate refusal / cap full /
+        // too long). Cleared by the next successful add or blank no-op.
+        if let Some(err) = &self.ai_memory_error {
+            ui.add_space(SPACE_XS);
+            ui.label(egui::RichText::new(err).color(theme.red).size(FONT_SM));
+        }
+
+        // Manual add: draft on its own row, then scope binding + Add.
+        ui.add_space(SPACE_SM);
+        ui.label(
+            egui::RichText::new(lang.t("ai_memory_new_entry"))
+                .color(theme.fg_primary)
+                .size(FONT_SM)
+                .strong(),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut self.ai_memory_draft)
+                .hint_text(lang.t("ai_memory_new_entry"))
+                .desired_width(ui.available_width().min(420.0))
+                .font(egui::FontId::proportional(FONT_BASE))
+                .text_color(theme.fg_primary),
+        );
+        ui.horizontal(|ui| {
+            ui.label(widgets::field_label(lang.t("ai_memory_scope"), theme));
+            let scope_names = [
+                lang.t("ai_memory_scope_global"),
+                lang.t("ai_memory_scope_host"),
+                lang.t("ai_memory_scope_dir"),
+            ];
+            let selected = scope_names[self.ai_memory_scope.min(2)];
+            egui::ComboBox::from_id_salt("ai_memory_scope_combo")
+                .selected_text(
+                    egui::RichText::new(selected)
+                        .color(theme.accent)
+                        .size(FONT_MD),
+                )
+                .width(140.0)
+                .show_ui(ui, |ui| {
+                    widgets::style_dropdown(ui, theme);
+                    for (i, name) in scope_names.iter().enumerate() {
+                        if widgets::dropdown_item(ui, theme, *name, self.ai_memory_scope == i)
+                            .clicked()
+                        {
+                            self.ai_memory_scope = i;
+                            ui.close_menu();
+                        }
+                    }
+                });
+            // Host/dir bindings take a value (global ignores it).
+            if self.ai_memory_scope != 0 {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.ai_memory_scope_value)
+                        .hint_text(lang.t("ai_memory_scope_value"))
+                        .desired_width(180.0)
+                        .font(egui::FontId::proportional(FONT_BASE))
+                        .text_color(theme.fg_primary),
+                );
+            }
+            if ui
+                .add(widgets::primary_button(lang.t("ai_memory_add"), theme))
+                .clicked()
+            {
+                let draft = self.ai_memory_draft.trim().to_string();
+                let binding = self.ai_memory_scope_value.trim().to_string();
+                // A non-global scope with no binding would never match
+                // anything — refuse rather than store dead weight.
+                let scope = match self.ai_memory_scope {
+                    1 if !binding.is_empty() => portal::agent::memory::MemoryScope::host(&binding),
+                    2 if !binding.is_empty() => portal::agent::memory::MemoryScope::dir(&binding),
+                    1 | 2 => {
+                        self.ai_memory_error = Some(lang.t("ai_memory_error_generic").to_owned());
+                        return;
+                    }
+                    _ => portal::agent::memory::MemoryScope::Global,
+                };
+                let result = portal::agent::memory::with_store(&mem, |s| {
+                    s.add(&draft, scope, portal::agent::memory::unix_now())
+                });
+                self.ai_memory_error = match result {
+                    Ok(_) => {
+                        self.ai_memory_draft.clear();
+                        None
+                    }
+                    Err(portal::agent::memory::AddError::Secret(cat)) => {
+                        Some(lang.tf("ai_memory_gate_error", cat.as_str()))
+                    }
+                    Err(portal::agent::memory::AddError::Full) => {
+                        Some(lang.t("ai_memory_cap_full").to_owned())
+                    }
+                    Err(portal::agent::memory::AddError::TooLong) => {
+                        Some(lang.t("ai_memory_too_long").to_owned())
+                    }
+                    Err(portal::agent::memory::AddError::Empty) => None,
+                };
+            }
+        });
+
+        // Delete confirmation (same modal shape as snippets/keychain).
+        if let Some(id) = self.ai_memory_confirm_delete {
+            let mut open = true;
+            let mut confirmed = false;
+            let mut cancelled = false;
+            widgets::modal_overlay(
+                ctx,
+                egui::Id::new("modal_overlay").with("delete_ai_memory"),
+                theme,
+            );
+            egui::Window::new(lang.t("delete"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .fixed_size([340.0, 0.0])
+                .title_bar(false)
+                .frame(widgets::dialog_frame(theme))
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let _ = icons::show(ui, Icon::TriangleAlert, IconStyle::DIALOG, theme.red);
+                        ui.add_space(SPACE_XS);
+                        ui.label(
+                            egui::RichText::new(lang.t("delete"))
+                                .size(15.0)
+                                .color(theme.fg_primary)
+                                .strong(),
+                        );
+                    });
+                    ui.add_space(10.0);
+                    ui.label(
+                        egui::RichText::new(lang.t("ai_memory_delete_confirm"))
+                            .color(theme.fg_primary),
+                    );
+                    ui.add_space(SPACE_LG);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(widgets::danger_button(lang.t("delete"), theme))
+                                .clicked()
+                            {
+                                confirmed = true;
+                            }
+                            if ui
+                                .add(widgets::secondary_button(lang.t("cancel"), theme))
+                                .clicked()
+                            {
+                                cancelled = true;
+                            }
+                        });
+                    });
+                });
+            // Close paths: the X button (`open == false`) or Cancel. Delete
+            // wins when both fire the same frame (impossible in practice).
+            if !open || cancelled {
+                self.ai_memory_confirm_delete = None;
+            }
+            if confirmed {
+                portal::agent::memory::with_store(&mem, |s| {
+                    s.remove(id);
+                });
+                self.ai_memory_confirm_delete = None;
+            }
+        }
     }
 
     /// The keychain write behind the AI API-key save button — shared by the
@@ -1194,5 +1476,81 @@ impl PortalApp {
                 });
             });
         }
+    }
+}
+
+/// Cross-crate sanity for the memory store as the settings manager drives
+/// it: the secret gate fires on the manual path too, a delete persists, and
+/// ids keep rising across reloads. (The cap and scope semantics have their
+/// exhaustive suites in portal-core; this only covers the surface the UI
+/// calls.)
+#[cfg(test)]
+mod memory_store_tests {
+    use portal::agent::memory::{self, MemoryScope};
+
+    /// Fresh store path under the OS temp dir (unique per test).
+    fn temp_path(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "portal-memory-ui-{tag}-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("t")
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir.join("ai_memory.json")
+    }
+
+    fn handle_at(path: &std::path::Path) -> memory::MemoryHandle {
+        std::sync::Arc::new(std::sync::Mutex::new(memory::MemoryStore::load(path)))
+    }
+
+    #[test]
+    fn manual_add_is_gated_then_persists_and_ids_survive_reloads() {
+        let path = temp_path("lifecycle");
+        let _ = std::fs::remove_file(&path);
+
+        let handle = handle_at(&path);
+
+        // Gate: a paste-shaped token is refused on the manual path too, and
+        // nothing lands in the store.
+        let refused = memory::with_store(&handle, |s| {
+            s.add(
+                "token: ghp_0123456789abcdefghij0123456789abcd",
+                MemoryScope::Global,
+                memory::unix_now(),
+            )
+        });
+        assert!(
+            matches!(refused, Err(memory::AddError::Secret(_))),
+            "expected the gate to refuse a token-shaped add"
+        );
+        assert_eq!(memory::with_store(&handle, |s| s.entry_count()), 0);
+
+        // Prose passes and persists.
+        let id = memory::with_store(&handle, |s| {
+            s.add(
+                "this project uses pnpm",
+                MemoryScope::Global,
+                memory::unix_now(),
+            )
+        })
+        .expect("prose add should pass the gate");
+
+        // A fresh handle (simulated restart) still sees it and can remove it.
+        let reloaded = handle_at(&path);
+        assert_eq!(memory::with_store(&reloaded, |s| s.entry_count()), 1);
+        assert!(memory::with_store(&reloaded, |s| s.remove(id)));
+
+        // And ids never get reused across reloads.
+        let after_delete = handle_at(&path);
+        let next = memory::with_store(&after_delete, |s| {
+            s.add("second entry", MemoryScope::Global, memory::unix_now())
+        })
+        .expect("post-delete add");
+        assert!(
+            next > id,
+            "ids must keep rising across reloads, got {next} after {id}"
+        );
+
+        let _ = std::fs::remove_file(&path);
     }
 }

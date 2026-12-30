@@ -98,6 +98,21 @@ pub struct PortalApp {
     /// re-probes, so restarts just show no badge until then.
     pub host_sftp_support:
         std::collections::HashMap<String, portal::ssh::capability::HostCapability>,
+    // AI knowledge memory: one process-wide store (every window's drawer
+    // reads/writes the same entries) + the settings-page manager's draft
+    // state. The AI-access switch is `settings.ai_memory_enabled`; the
+    // manager stays usable while it is off.
+    pub ai_memory: portal::agent::memory::MemoryHandle,
+    /// Manual-add draft text.
+    pub ai_memory_draft: String,
+    /// Manual-add scope selection: 0 global, 1 host, 2 dir.
+    pub ai_memory_scope: usize,
+    /// Manual-add host/dir binding (used when scope is host/dir).
+    pub ai_memory_scope_value: String,
+    /// Entry id awaiting delete confirmation (None = no dialog).
+    pub ai_memory_confirm_delete: Option<u64>,
+    /// Last manager error (gate/cap), shown inline until the next action.
+    pub ai_memory_error: Option<String>,
     /// When the debounced snapshot saver last wrote (or app start).
     pub last_session_save: std::time::Instant,
     /// Process-wide owner-verification grace window (protected hosts). Shared
@@ -248,6 +263,12 @@ impl PortalApp {
         // resolves SSH sessions against them.
         let connection_history = portal::config::load_history();
         let snippets = portal::config::load_snippets(&portal::config::snippets_file_path());
+        // AI knowledge memory: loaded once here; every window and every AI
+        // turn shares this handle (a corrupt file quarantines to `.bad` and
+        // starts empty rather than blocking the app).
+        let ai_memory =
+            portal::agent::memory::MemoryStore::load(&portal::config::ai_memory_file_path());
+        let ai_memory = std::sync::Arc::new(std::sync::Mutex::new(ai_memory));
 
         let hosts_file = portal::config::hosts_file_path();
         let mut hosts = portal::config::load_hosts(&hosts_file);
@@ -334,7 +355,6 @@ impl PortalApp {
             sessions_dirty: false,
             settings_save_dirty: false,
             last_settings_save: std::time::Instant::now(),
-            host_sftp_support: std::collections::HashMap::new(),
             last_session_save: std::time::Instant::now(),
             owner_verified: crate::ui::state::owner_gate::OwnerVerification::default(),
             attention: portal::attention::AttentionMonitor::new(),
@@ -355,6 +375,13 @@ impl PortalApp {
             },
             notify_status: None,
             notify_status_queried_at: None,
+            host_sftp_support: std::collections::HashMap::new(),
+            ai_memory,
+            ai_memory_draft: String::new(),
+            ai_memory_scope: 0,
+            ai_memory_scope_value: String::new(),
+            ai_memory_confirm_delete: None,
+            ai_memory_error: None,
             ui: egui_host.clone(),
             egui_host,
         }
