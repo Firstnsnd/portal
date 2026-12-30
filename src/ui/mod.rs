@@ -38,6 +38,9 @@
 //! - Future: Telnet, serial, etc.
 
 pub mod fonts;
+// The eframe frame loop (`eframe::App for PortalApp` + frame-level helpers),
+// extracted from main.rs so main stays a pure composition root.
+pub mod frame;
 // Re-export of the lib-side `i18n` module (moved out of `ui` so engine code
 // like `app::job_notify` can share it): `ui::i18n` and the `Language`
 // re-export below keep their old paths.
@@ -60,7 +63,6 @@ pub mod window_content;
 
 // Re-export all public types for convenient access via `use ui::*`
 pub use i18n::Language;
-pub use pane::AppWindow;
 #[allow(unused_imports)]
 pub use pane_view::{ViewActions, WindowContext};
 pub use terminal::render_pane_tree;
