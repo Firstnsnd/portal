@@ -1144,6 +1144,13 @@ pub fn save_snippets(path: &Path, snippets: &[Snippet]) {
     }
 }
 
+// ── AI Knowledge Memory ─────────────────────────────────────────────
+
+/// Get the AI memory file path (`agent/memory.rs` owns the format).
+pub fn ai_memory_file_path() -> PathBuf {
+    config_dir().join("ai_memory.json")
+}
+
 // ── Connection History ──────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1434,6 +1441,13 @@ pub struct PortalSettings {
     /// switched off entirely.
     #[serde(default = "default_true")]
     pub ai_terminal_context: bool,
+    /// Let the AI save and recall cross-conversation knowledge (the
+    /// `save_memory`/`forget_memory` tools and prompt injection). Every
+    /// save passes the sanitization gate and a confirm dialog either way;
+    /// this switch only governs AI access — the settings-page manager
+    /// stays usable while off.
+    #[serde(default = "default_true")]
+    pub ai_memory_enabled: bool,
 }
 
 fn default_true() -> bool {
@@ -1476,6 +1490,7 @@ impl Default for PortalSettings {
             job_notifications_transfers: true,
             job_notifications_terminal: true,
             ai_terminal_context: true,
+            ai_memory_enabled: true,
         }
     }
 }

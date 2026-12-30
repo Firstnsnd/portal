@@ -381,6 +381,21 @@ pub fn t(key: &str) -> &'static str {
         "open_notification_settings" => "시스템 알림 설정 열기",
         "ai_terminal_context" => "AI가 터미널 보기 허용",
         "ai_terminal_context_desc" => "메시지를 보낼 때 포커스된 터미널의 스냅샷(화면 텍스트, 최근 출력, 완료된 명령)을 AI 프롬프트에 포함합니다. 전송 시에만 읽히며 저장되지 않습니다. AI가 화면을 보지 못하게 하려면 끄세요.",
+        "ai_memory" => "AI 지식 메모리",
+        "ai_memory_desc" => "AI가 작은 사실(선호도, 프로젝트 메모)을 로컬 전용 파일에 저장하고 이후 대화에서 참조할 수 있게 합니다. 저장할 때마다 시크릿 검사와 확인 대화상자를 거치며, 설정한 LLM 외에는 아무 곳에도 전송되지 않습니다. 항목은 아래에서 관리하세요 — AI는 사용자의 승인 없이는 절대 삭제하거나 수정하지 않습니다.",
+        "ai_memory_new_entry" => "항목 추가",
+        "ai_memory_scope" => "범위",
+        "ai_memory_scope_global" => "전역",
+        "ai_memory_scope_host" => "이 호스트",
+        "ai_memory_scope_dir" => "이 디렉터리",
+        "ai_memory_scope_value" => "호스트 또는 디렉터리",
+        "ai_memory_add" => "추가",
+        "ai_memory_empty" => "아직 저장된 내용이 없습니다.",
+        "ai_memory_delete_confirm" => "저장된 이 지식 항목을 제거할까요?",
+        "ai_memory_cap_full" => "메모리가 가득 찼습니다(200개). 더 추가하려면 일부를 제거하세요.",
+        "ai_memory_too_long" => "항목은 최대 500자입니다.",
+        "ai_memory_error_generic" => "항목을 저장하지 못했습니다.",
+        "ai_memory_off_note" => "AI 접근이 꺼져 있습니다: 여기의 내용은 모델에 전송되지 않으며 기존 항목도 그대로 유지됩니다. 아래 목록은 수동 관리에 그대로 사용할 수 있습니다.",
         _ => "???",
     }
 }
@@ -432,6 +447,10 @@ pub fn tf(key: &str, arg: &str) -> String {
         "job.notify.interrupted_detail" => format!("중단됨 ({})", arg),
         "job.notify.zmodem_upload_failed" => format!("ZMODEM 업로드 실패 — {}", arg),
         "job.notify.zmodem_download_failed" => format!("ZMODEM 다운로드 실패 — {}", arg),
+        "ai_memory_entries" => format!("{arg}개 저장됨"),
+        "ai_memory_gate_error" => format!(
+            "거부됨 — {arg}으로 보입니다. Portal은 자격 증명을 메모리에 저장하지 않습니다. 값을 붙여넣는 대신 그 시크릿의 용도를 설명하세요."
+        ),
         _ => format!("{}: {}", key, arg),
     }
 }

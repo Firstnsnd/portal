@@ -381,6 +381,21 @@ pub fn t(key: &str) -> &'static str {
         "open_notification_settings" => "システムの通知設定を開く",
         "ai_terminal_context" => "AIにターミナルを見せる",
         "ai_terminal_context_desc" => "メッセージ送信時に、フォーカス中のターミナルのスナップショット（画面テキスト・最近の出力・完了コマンド）をAIプロンプトに含めます。送信時にのみ読み取られ、保存はされません。AIに画面を見せたくない場合はオフにしてください。",
+        "ai_memory" => "AI ナレッジメモリ",
+        "ai_memory_desc" => "AI が小さな事実(あなたの好みやプロジェクトのメモ)をローカルの非公開ファイルに保存し、以降の会話で参照できるようにします。保存のたびにシークレット検査と確認ダイアログを経由し、設定した LLM 以外には送信されません。エントリは下で管理できます——AI があなたの承認なしに削除・変更することはありません。",
+        "ai_memory_new_entry" => "エントリを追加",
+        "ai_memory_scope" => "スコープ",
+        "ai_memory_scope_global" => "グローバル",
+        "ai_memory_scope_host" => "このホスト",
+        "ai_memory_scope_dir" => "このディレクトリ",
+        "ai_memory_scope_value" => "ホストまたはディレクトリ",
+        "ai_memory_add" => "追加",
+        "ai_memory_empty" => "まだ何も保存されていません。",
+        "ai_memory_delete_confirm" => "この保存済みナレッジを削除しますか?",
+        "ai_memory_cap_full" => "メモリが満杯です(200 件)。追加には削除が必要です。",
+        "ai_memory_too_long" => "エントリは 500 文字までです。",
+        "ai_memory_error_generic" => "エントリを保存できませんでした。",
+        "ai_memory_off_note" => "AI アクセスはオフです:ここの内容はモデルに送信されず、既存エントリもそのまま残ります。下のリストは手動管理にそのまま使えます。",
         _ => "???",
     }
 }
@@ -423,6 +438,10 @@ pub fn tf(key: &str, arg: &str) -> String {
                 "job.notify.interrupted_detail" => format!("中断されました（{}）", arg),
         "job.notify.zmodem_upload_failed" => format!("ZMODEM アップロードに失敗しました — {}", arg),
         "job.notify.zmodem_download_failed" => format!("ZMODEM ダウンロードに失敗しました — {}", arg),
+        "ai_memory_entries" => format!("{arg} 件保存済み"),
+        "ai_memory_gate_error" => format!(
+            "拒否されました——これは{arg}のようです。Portal は認証情報をメモリに保存しません。値を貼る代わりに、その秘密の用途を記述してください。"
+        ),
         _ => format!("{}: {}", key, arg),
     }
 }

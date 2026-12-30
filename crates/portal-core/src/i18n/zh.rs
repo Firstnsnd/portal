@@ -399,6 +399,21 @@ pub fn t(key: &str) -> &'static str {
         "open_notification_settings" => "打开系统通知设置",
         "ai_terminal_context" => "让 AI 看到终端内容",
         "ai_terminal_context_desc" => "发送消息时,将当前终端的快照(屏幕文本、最近输出、已完成的命令)附入 AI 提示词。仅在发送时读取,不做任何存储。若不希望 AI 看到你的屏幕,可关闭此功能。",
+        "ai_memory" => "AI 知识记忆",
+        "ai_memory_desc" => "允许 AI 将少量事实(你的偏好、项目要点)保存到本地私有文件,并在之后的对话中引用。每次保存都会经过秘密扫描和确认弹窗;除你配置的 LLM 外不会发送到任何地方。可在下方管理条目——AI 未经你确认不能删除或修改任何内容。",
+        "ai_memory_new_entry" => "添加条目",
+        "ai_memory_scope" => "作用范围",
+        "ai_memory_scope_global" => "全局",
+        "ai_memory_scope_host" => "此主机",
+        "ai_memory_scope_dir" => "此目录",
+        "ai_memory_scope_value" => "主机或目录",
+        "ai_memory_add" => "添加",
+        "ai_memory_empty" => "还没有保存任何内容。",
+        "ai_memory_delete_confirm" => "移除这条已保存的知识?",
+        "ai_memory_cap_full" => "记忆已满(200 条)。请先移除部分条目。",
+        "ai_memory_too_long" => "条目最多 500 字符。",
+        "ai_memory_error_generic" => "无法保存该条目。",
+        "ai_memory_off_note" => "AI 访问已关闭:这里的内容不会发送给模型,已有条目保持不变。下方列表仍可用于手动管理。",
         _ => "???",
     }
 }
@@ -444,6 +459,10 @@ pub fn tf(key: &str, arg: &str) -> String {
         "job.notify.interrupted_detail" => format!("已中断，用时 {}", arg),
         "job.notify.zmodem_upload_failed" => format!("ZMODEM 上传失败 —— {}", arg),
         "job.notify.zmodem_download_failed" => format!("ZMODEM 下载失败 —— {}", arg),
+        "ai_memory_entries" => format!("已保存 {arg} 条"),
+        "ai_memory_gate_error" => format!(
+            "已拒绝——这看起来像{arg}。Portal 不会在记忆中存储凭据;请描述该秘密的用途,而不是粘贴其值。"
+        ),
         _ => format!("{}: {}", key, arg),
     }
 }

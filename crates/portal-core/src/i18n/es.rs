@@ -381,6 +381,21 @@ pub fn t(key: &str) -> &'static str {
         "open_notification_settings" => "Abrir la configuración de notificaciones del sistema",
         "ai_terminal_context" => "Permitir que la IA vea el terminal",
         "ai_terminal_context_desc" => "Incluye una instantánea del terminal enfocado (texto en pantalla, salida reciente, comandos terminados) en el prompt de la IA al enviar un mensaje. Solo se lee al enviar — nada se guarda. Desactívalo si prefieres que la IA nunca vea tu pantalla.",
+        "ai_memory" => "Memoria de conocimiento de la IA",
+        "ai_memory_desc" => "Permite que la IA guarde pequeños datos (tus preferencias, notas del proyecto) en un archivo local privado y los recuerde en conversaciones posteriores. Cada guardado pasa por un análisis de secretos y un diálogo de confirmación; no se envía nada salvo a tu LLM configurado. Gestiona las entradas abajo: la IA nunca borra ni edita nada sin tu aprobación.",
+        "ai_memory_new_entry" => "Añadir una entrada",
+        "ai_memory_scope" => "Ámbito",
+        "ai_memory_scope_global" => "Global",
+        "ai_memory_scope_host" => "Este host",
+        "ai_memory_scope_dir" => "Este directorio",
+        "ai_memory_scope_value" => "Host o directorio",
+        "ai_memory_add" => "Añadir",
+        "ai_memory_empty" => "Todavía no hay nada guardado.",
+        "ai_memory_delete_confirm" => "¿Eliminar este conocimiento guardado?",
+        "ai_memory_cap_full" => "La memoria está llena (200 entradas). Elimina alguna para añadir más.",
+        "ai_memory_too_long" => "Las entradas están limitadas a 500 caracteres.",
+        "ai_memory_error_generic" => "No se pudo guardar la entrada.",
+        "ai_memory_off_note" => "Acceso de la IA desactivado: nada de esto se envía al modelo y las entradas existentes se conservan. La lista de abajo sigue sirviendo para la gestión manual.",
         _ => "???",
     }
 }
@@ -423,6 +438,10 @@ pub fn tf(key: &str, arg: &str) -> String {
                 "job.notify.interrupted_detail" => format!("interrumpido tras {}", arg),
         "job.notify.zmodem_upload_failed" => format!("Fallo al subir por ZMODEM — {}", arg),
         "job.notify.zmodem_download_failed" => format!("Fallo al descargar por ZMODEM — {}", arg),
+        "ai_memory_entries" => format!("{arg} guardadas"),
+        "ai_memory_gate_error" => format!(
+            "Rechazado: esto parece {arg}. Portal nunca guarda credenciales en la memoria; describe para qué sirve el secreto en lugar de pegar su valor."
+        ),
         _ => format!("{}: {}", key, arg),
     }
 }

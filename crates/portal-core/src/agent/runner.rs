@@ -18,6 +18,10 @@ use crate::llm::types::{
 };
 
 use super::diff::{diff_lines, DiffView};
+use super::memory::{
+    unix_now, with_store, AddError, KnowledgeEntry, MemoryHandle, MemoryScope, MAX_ENTRIES,
+    MAX_ENTRY_CHARS,
+};
 use super::session::{self, ArmedCommand, SessionRequest, SplitArg};
 use super::store::FileStore;
 use super::tools::{
@@ -134,6 +138,19 @@ pub struct AgentEnv {
     /// Session-request sender (see [`SessionSender`]); `None` = the static
     /// channel.
     pub session_tx: Option<SessionSender>,
+    /// The focused session's host identity (`user@host`, as rendered by the
+    /// panel context) — the "current session" binding for a host-scoped
+    /// `save_memory`. `None` on a local-only context.
+    pub host: Option<String>,
+    /// The focused session's working directory (remote cwd for SSH panes,
+    /// OSC 7 for local) — the "current session" binding for a dir-scoped
+    /// `save_memory`.
+    pub cwd: Option<String>,
+    /// The knowledge store this run may save to / forget from. `None` =
+    /// memory is disabled for the turn (capability-filtered tools never
+    /// reach here; this is the defensive backstop with its own clean
+    /// error).
+    pub memory: Option<MemoryHandle>,
 }
 
 /// Tool-result content fed back when this run has no remote endpoint at all
@@ -357,8 +374,12 @@ fn execute_call(
         diff,
     };
 
-    // ── Session-control tools route through the GUI bridge ──────────────
+    // ── Knowledge tools touch neither filesystem nor session state; the
+    // session-control tools route through the GUI bridge. ─────────────────
     match &request {
+        ToolRequest::SaveMemory { .. } | ToolRequest::ForgetMemory { .. } => {
+            return execute_memory_call(env, handle, call, &request, card_base, decision_rx);
+        }
         ToolRequest::ListSessions
         | ToolRequest::SwitchTab { .. }
         | ToolRequest::CloseTab { .. }
@@ -676,6 +697,237 @@ fn execute_session_call(
     }
 }
 
+/// Knowledge-memory tools (`save_memory` / `forget_memory`). Lock
+/// discipline is the load-bearing rule here: validate (secret gate, cap,
+/// id/substring resolution) under a SHORT store lock, release it, park on
+/// the approval modal, and only re-lock to mutate. Holding the store lock
+/// across the park would block the settings-page manager (and any save the
+/// user makes from it) for as long as the modal stays open.
+#[allow(clippy::type_complexity)]
+fn execute_memory_call(
+    env: &AgentEnv,
+    handle: &AgentRunHandle,
+    call: &ToolCall,
+    request: &ToolRequest,
+    card_base: impl Fn(ToolStatus, Option<DiffView>) -> ToolCard,
+    decision_rx: &Receiver<ApprovalDecision>,
+) -> (ToolCard, String) {
+    let some_store = match &env.memory {
+        Some(m) => m.clone(),
+        None => {
+            let msg = "Error: knowledge memory is disabled for this run. Ask the user to \
+                       enable it in Settings → AI."
+                .to_string();
+            return (card_base(ToolStatus::Error(msg.clone()), None), msg);
+        }
+    };
+
+    match request {
+        ToolRequest::SaveMemory { text, scope, value } => {
+            // Scope resolution needs no store lock — it binds against the
+            // run's environment (an explicit value wins over the current
+            // session's host/cwd).
+            let resolved = match (scope.as_deref(), value.as_deref()) {
+                (None | Some("global"), _) => MemoryScope::Global,
+                (Some("host"), Some(v)) => MemoryScope::host(v),
+                (Some("host"), None) => match &env.host {
+                    Some(h) => MemoryScope::host(h),
+                    None => {
+                        let msg = "Error: scope \"host\" binds to the current session, but this \
+                                   run has no remote host. Pass an explicit `value` or use the \
+                                   default global scope."
+                            .to_string();
+                        return (card_base(ToolStatus::Error(msg.clone()), None), msg);
+                    }
+                },
+                (Some("dir"), Some(v)) => MemoryScope::dir(v),
+                (Some("dir"), None) => match &env.cwd {
+                    Some(c) => MemoryScope::dir(c),
+                    None => {
+                        let msg = "Error: scope \"dir\" binds to the current session's working \
+                                   directory, which is unknown for this run. Pass an explicit \
+                                   `value` or use the default global scope."
+                            .to_string();
+                        return (card_base(ToolStatus::Error(msg.clone()), None), msg);
+                    }
+                },
+                _ => unreachable!("parse_tool_call rejects unknown scope words"),
+            };
+
+            // Short lock: cap + validate + gate. The user never confirms a
+            // save the store would refuse anyway — a full memory or a
+            // credential-shaped text errors out BEFORE any modal.
+            let normalized = match with_store(&some_store, |store| {
+                if store.entry_count() >= MAX_ENTRIES {
+                    return Err(AddError::Full);
+                }
+                store.validate_add(text)
+            }) {
+                Ok(n) => n,
+                Err(AddError::Secret(category)) => {
+                    let msg = format!(
+                        "Refused: this looks like {}. Portal never stores credentials in \
+                         memory — describe the secret's role instead of its value.",
+                        category.as_str()
+                    );
+                    return (card_base(ToolStatus::Error(msg.clone()), None), msg);
+                }
+                Err(AddError::Empty) => {
+                    let msg = "Error: the entry text is empty after normalization.".to_string();
+                    return (card_base(ToolStatus::Error(msg.clone()), None), msg);
+                }
+                Err(AddError::TooLong) => {
+                    let msg = format!(
+                        "Error: the entry must be at most {} characters; summarize it.",
+                        MAX_ENTRY_CHARS
+                    );
+                    return (card_base(ToolStatus::Error(msg.clone()), None), msg);
+                }
+                Err(AddError::Full) => {
+                    let msg = format!(
+                        "Error: memory is full ({MAX_ENTRIES}/{MAX_ENTRIES}). Suggest which \
+                         entries the user can remove."
+                    );
+                    return (card_base(ToolStatus::Error(msg.clone()), None), msg);
+                }
+            };
+
+            let pending = PendingApproval::Action {
+                call_id: call.id.clone(),
+                name: request.name().to_string(),
+                description: format!(
+                    "Save this to long-term memory?\n\n\"{normalized}\"\n\nScope: {}",
+                    resolved.label()
+                ),
+            };
+            let decision = park_for_approval(handle, decision_rx, pending);
+            match decision {
+                Some(ApprovalDecision::Apply) => {
+                    // Re-lock to mutate. The cap is re-checked here: entries
+                    // may have grown (e.g. a manual save) while the modal
+                    // sat open.
+                    match with_store(&some_store, |store| {
+                        store.commit_add(normalized.clone(), resolved.clone(), unix_now())
+                    }) {
+                        Ok(id) => {
+                            let count = with_store(&some_store, |s| s.entry_count());
+                            let msg = format!(
+                                "Saved as id {id} ({count}/{MAX_ENTRIES}). Injected into \
+                                 future prompts matching its scope."
+                            );
+                            (card_base(ToolStatus::Applied, None), msg)
+                        }
+                        Err(AddError::Full) => {
+                            let msg = format!(
+                                "Error: memory is full ({MAX_ENTRIES}/{MAX_ENTRIES}). Suggest \
+                                 which entries the user can remove."
+                            );
+                            (card_base(ToolStatus::Error(msg.clone()), None), msg)
+                        }
+                        Err(_) => unreachable!("text was validated; only Full can fail"),
+                    }
+                }
+                Some(ApprovalDecision::Reject) => {
+                    let msg = "The user rejected this save. Do not re-attempt it; ask what \
+                               they would like remembered instead."
+                        .to_string();
+                    (card_base(ToolStatus::Rejected, None), msg)
+                }
+                None => (
+                    card_base(ToolStatus::Rejected, None),
+                    "Stopped by the user before approval.".to_string(),
+                ),
+            }
+        }
+        ToolRequest::ForgetMemory { id, text } => {
+            // Short lock: resolve the selector. A miss or an ambiguous
+            // substring errors WITHOUT parking a modal for nothing.
+            let resolved_id = match with_store(&some_store, |store| {
+                store.resolve_forget(*id, text.as_deref())
+            }) {
+                Ok(found) => found,
+                Err(candidates) if candidates.is_empty() => {
+                    let msg = format!(
+                        "Error: no memory entry matches {}. Check the ids listed in the \
+                         Memory block of the system prompt.",
+                        forget_selector(id, text)
+                    );
+                    return (card_base(ToolStatus::Error(msg.clone()), None), msg);
+                }
+                Err(candidates) => {
+                    let mut msg = format!(
+                        "Error: {} entries match {} — call forget_memory again with the \
+                         exact id of the one to remove:\n",
+                        candidates.len(),
+                        forget_selector(id, text)
+                    );
+                    let shown: Vec<KnowledgeEntry> = with_store(&some_store, |store| {
+                        store
+                            .entries()
+                            .iter()
+                            .filter(|e| candidates.contains(&e.id))
+                            .take(10)
+                            .cloned()
+                            .collect()
+                    });
+                    for e in shown {
+                        let truncated: String = e.text.chars().take(60).collect();
+                        msg.push_str(&format!("- id {}: {truncated}\n", e.id));
+                    }
+                    return (card_base(ToolStatus::Error(msg.clone()), None), msg);
+                }
+            };
+
+            let pending = PendingApproval::Action {
+                call_id: call.id.clone(),
+                name: request.name().to_string(),
+                description: with_store(&some_store, |store| {
+                    match store.entries().iter().find(|e| e.id == resolved_id) {
+                        Some(e) => {
+                            let truncated: String = e.text.chars().take(120).collect();
+                            format!(
+                                "Remove this saved knowledge entry?\n\n[id {}] {truncated}",
+                                e.id
+                            )
+                        }
+                        None => format!("Remove memory entry {resolved_id}?"),
+                    }
+                }),
+            };
+            let decision = park_for_approval(handle, decision_rx, pending);
+            match decision {
+                Some(ApprovalDecision::Apply) => {
+                    let removed = with_store(&some_store, |store| store.remove(resolved_id));
+                    let msg = if removed {
+                        format!("Removed entry {resolved_id}.")
+                    } else {
+                        format!("Entry {resolved_id} was already gone; nothing to remove.")
+                    };
+                    (card_base(ToolStatus::Applied, None), msg)
+                }
+                Some(ApprovalDecision::Reject) => {
+                    let msg = "The user rejected this removal. Do not re-attempt it.".to_string();
+                    (card_base(ToolStatus::Rejected, None), msg)
+                }
+                None => (
+                    card_base(ToolStatus::Rejected, None),
+                    "Stopped by the user before approval.".to_string(),
+                ),
+            }
+        }
+        _ => unreachable!("execute_memory_call only sees memory tools"),
+    }
+}
+
+/// Human text for a forget selector, used in error messages.
+fn forget_selector(id: &Option<u64>, text: &Option<String>) -> String {
+    match (id, text) {
+        (Some(i), _) => format!("id {i}"),
+        (None, Some(t)) => format!("text {t:?}"),
+        (None, None) => "(no selector)".to_string(),
+    }
+}
+
 /// The command was approved: ask the GUI to arm it in the target session,
 /// then poll the armed capture (100 ms) until it completes, the timeout
 /// hits, or the user stops. The runner builds the tool result itself —
@@ -923,6 +1175,11 @@ mod tests {
             tools: tool_specs(),
             window: crate::ui_port::WindowToken(0xC01),
             session_tx: None,
+            host: Some("deploy@prod-01".to_string()),
+            cwd: Some("/srv/app".to_string()),
+            memory: Some(Arc::new(Mutex::new(
+                crate::agent::memory::MemoryStore::empty(std::path::Path::new("/tmp/nonexistent")),
+            ))),
         }
     }
 
@@ -1562,6 +1819,9 @@ mod tests {
             tools: Vec::new(), // chat mode
             window: crate::ui_port::WindowToken(0xC02),
             session_tx: None,
+            host: None,
+            cwd: None,
+            memory: None,
         };
         let mut p = RecordTools(Vec::new());
         run_agent_loop(&mut p, &env, &handle, "hi".into());
@@ -1943,5 +2203,356 @@ mod tests {
             }
             other => panic!("expected tool results, got {other:?}"),
         }
+    }
+
+    // ── Knowledge memory tools ──────────────────────────────────────────
+
+    use crate::agent::memory::MemoryStore;
+
+    /// Env whose memory store persists into a fresh temp dir.
+    fn mem_env(tag: &str) -> AgentEnv {
+        let mut e = env();
+        let dir = temp_dir(&format!("mem_{tag}"));
+        e.memory = Some(Arc::new(Mutex::new(MemoryStore::load(
+            std::path::Path::new(&format!("{dir}/ai_memory.json")),
+        ))));
+        e
+    }
+
+    fn prefill(store: &MemoryHandle, texts: &[&str]) {
+        with_store(store, |s| {
+            for t in texts {
+                s.commit_add((*t).to_string(), MemoryScope::Global, 1)
+                    .unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn memory_save_parks_then_applies_on_decision() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        // Even auto_apply must not bypass the modal (ApprovalNeed::Always).
+        handle.lock().unwrap().auto_apply = true;
+        let env = mem_env("save_applies");
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Saving.",
+                    vec![call(
+                        "c1",
+                        "save_memory",
+                        serde_json::json!({"text": "This project deploys with pnpm",
+                            "scope": "host"}),
+                    )],
+                ),
+                outcome("Saved.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "remember how this repo deploys".into())
+        });
+
+        assert!(
+            wait_for_pending(&handle),
+            "save_memory must park even with auto_apply on"
+        );
+        {
+            let s = handle.lock().unwrap();
+            match &s.pending {
+                Some(PendingApproval::Action {
+                    name, description, ..
+                }) => {
+                    assert_eq!(name, "save_memory");
+                    assert!(description.contains("This project deploys with pnpm"));
+                    assert!(description.contains("Scope: host prod-01"));
+                }
+                other => panic!("expected an Action pending, got {other:?}"),
+            }
+        }
+        send_decision(&handle, ApprovalDecision::Apply);
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Applied);
+        // The stored entry: host scope resolved against the run's env.host,
+        // text normalized, and persisted for the settings page to see.
+        let store = env.memory.as_ref().unwrap();
+        let entries: Vec<crate::agent::memory::KnowledgeEntry> =
+            with_store(store, |st| st.entries().to_vec());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].scope,
+            MemoryScope::Host {
+                host: "prod-01".to_string()
+            },
+            "scope \"host\" without a value binds the run's own host"
+        );
+    }
+
+    #[test]
+    fn memory_save_gate_refuses_before_modal() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = mem_env("save_gate");
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Saving.",
+                    vec![call(
+                        "c1",
+                        "save_memory",
+                        serde_json::json!({"text": "the token is abc12345"}),
+                    )],
+                ),
+                outcome("Understood, I will not save that.", vec![]),
+            ],
+        };
+        let mut p = provider;
+        run_agent_loop(&mut p, &env, &handle, "remember the api token".into());
+
+        // No modal ever parked; the gate refusal reached the model as an
+        // error result; nothing was stored.
+        let s = handle.lock().unwrap();
+        assert!(s.pending.is_none());
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert!(
+            matches!(&card.status, ToolStatus::Error(m) if m.contains("Refused")),
+            "status: {:?}",
+            card.status
+        );
+        let store = env.memory.as_ref().unwrap();
+        let count = with_store(store, |st| st.entry_count());
+        assert_eq!(count, 0, "a gated entry must never reach the store");
+    }
+
+    #[test]
+    fn memory_save_refused_at_cap() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = mem_env("save_cap");
+        prefill(env.memory.as_ref().unwrap(), &["filler"]);
+
+        let store = env.memory.as_ref().unwrap();
+        with_store(store, |s| {
+            for i in 1..MAX_ENTRIES {
+                s.commit_add(format!("entry {i}"), MemoryScope::Global, 1)
+                    .unwrap();
+            }
+        });
+        assert_eq!(with_store(store, |s| s.entry_count()), MAX_ENTRIES);
+
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Saving.",
+                    vec![call(
+                        "c1",
+                        "save_memory",
+                        serde_json::json!({"text": "one entry too many"}),
+                    )],
+                ),
+                outcome("I see — the memory is full.", vec![]),
+            ],
+        };
+        let mut p = provider;
+        run_agent_loop(&mut p, &env, &handle, "remember this".into());
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert!(
+            matches!(&card.status, ToolStatus::Error(m) if m.contains("memory is full")),
+            "status: {:?}",
+            card.status
+        );
+        assert_eq!(
+            with_store(store, |st| st.entry_count()),
+            MAX_ENTRIES,
+            "refusing the add must not delete existing entries"
+        );
+    }
+
+    #[test]
+    fn memory_forget_by_id() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = mem_env("forget_id");
+        prefill(
+            env.memory.as_ref().unwrap(),
+            &["Deploy uses pnpm", "Staging uses bun"],
+        );
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Removing.",
+                    vec![call("c1", "forget_memory", serde_json::json!({"id": 1}))],
+                ),
+                outcome("Removed.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "forget the pnpm note".into())
+        });
+
+        assert!(wait_for_pending(&handle));
+        {
+            let s = handle.lock().unwrap();
+            match &s.pending {
+                Some(PendingApproval::Action { description, .. }) => {
+                    assert!(
+                        description.contains("[id 1] Deploy uses pnpm"),
+                        "the modal must show which entry dies: {description}"
+                    );
+                }
+                other => panic!("expected an Action pending, got {other:?}"),
+            }
+        }
+        send_decision(&handle, ApprovalDecision::Apply);
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Applied);
+        let store = env.memory.clone().unwrap();
+        let texts: Vec<String> = with_store(&store, |st| {
+            st.entries().iter().map(|e| e.text.clone()).collect()
+        });
+        assert_eq!(texts, vec!["Staging uses bun".to_string()]);
+    }
+
+    #[test]
+    fn memory_forget_by_unique_substring() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = mem_env("forget_sub");
+        prefill(
+            env.memory.as_ref().unwrap(),
+            &["Deploy uses pnpm", "Staging uses bun"],
+        );
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Removing.",
+                    vec![call(
+                        "c1",
+                        "forget_memory",
+                        serde_json::json!({"text": "bun"}),
+                    )],
+                ),
+                outcome("Removed.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "forget the bun note".into())
+        });
+
+        assert!(wait_for_pending(&handle));
+        send_decision(&handle, ApprovalDecision::Apply);
+        runner.join().unwrap();
+
+        let store = env.memory.clone().unwrap();
+        let texts: Vec<String> = with_store(&store, |st| {
+            st.entries().iter().map(|e| e.text.clone()).collect()
+        });
+        assert_eq!(texts, vec!["Deploy uses pnpm".to_string()]);
+    }
+
+    #[test]
+    fn memory_forget_ambiguous_lists_candidates() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = mem_env("forget_ambig");
+        prefill(
+            env.memory.as_ref().unwrap(),
+            &["Deploy uses pnpm", "Deploy uses docker", "Unrelated"],
+        );
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Removing.",
+                    vec![call(
+                        "c1",
+                        "forget_memory",
+                        serde_json::json!({"text": "deploy"}),
+                    )],
+                ),
+                outcome("Which one?", vec![]),
+            ],
+        };
+        // No parking happens — the ambiguity error comes back before the
+        // modal, so the loop can run inline.
+        let mut p = provider;
+        run_agent_loop(&mut p, &env, &handle, "forget the deploy note".into());
+
+        let s = handle.lock().unwrap();
+        assert!(
+            s.pending.is_none(),
+            "an ambiguous selector must not park a modal"
+        );
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert!(
+            matches!(&card.status, ToolStatus::Error(m)
+                if m.contains("2 entries match") && m.contains("id 1") && m.contains("id 2")),
+            "status: {:?}",
+            card.status
+        );
+        let count = with_store(env.memory.as_ref().unwrap(), |st| st.entry_count());
+        assert_eq!(count, 3, "nothing is deleted on an ambiguous request");
+    }
+
+    #[test]
+    fn memory_calls_error_cleanly_without_handle() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let mut env = env();
+        env.memory = None;
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Saving.",
+                    vec![call(
+                        "c1",
+                        "save_memory",
+                        serde_json::json!({"text": "a fact"}),
+                    )],
+                ),
+                outcome("Memory is off.", vec![]),
+            ],
+        };
+        let mut p = provider;
+        run_agent_loop(&mut p, &env, &handle, "remember this".into());
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert!(
+            matches!(&card.status, ToolStatus::Error(m) if m.contains("disabled")),
+            "status: {:?}",
+            card.status
+        );
+        assert_eq!(s.status, RunStatus::Idle, "a clean error, not a crash");
     }
 }

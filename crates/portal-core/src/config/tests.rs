@@ -605,4 +605,13 @@ mod tests {
         let parsed: PortalSettings = serde_json::from_str("{}").unwrap();
         assert!(parsed.ai_terminal_context);
     }
+
+    #[test]
+    fn ai_memory_enabled_defaults_on() {
+        // Missing key → serde default → ON. The sanitization gate and the
+        // per-save confirm dialog are the safety controls; the switch is a
+        // convenience off, not a silent downgrade.
+        let parsed: PortalSettings = serde_json::from_str("{}").unwrap();
+        assert!(parsed.ai_memory_enabled);
+    }
 }

@@ -399,6 +399,21 @@ pub fn t(key: &str) -> &'static str {
         "open_notification_settings" => "Open system notification settings",
         "ai_terminal_context" => "Let the AI see the terminal",
         "ai_terminal_context_desc" => "Include a snapshot of the focused terminal (screen text, recent output, finished commands) in the AI prompt when you send a message. Read only when sending — nothing is stored. Turn off if you prefer the AI never sees your screen.",
+        "ai_memory" => "AI knowledge memory",
+        "ai_memory_desc" => "Let the AI save small facts (your preferences, project notes) to a private local file and recall them in later conversations. Every save passes a secret scan and a confirmation dialog; nothing is sent anywhere except to your configured LLM. Manage the entries below — the AI never deletes or edits anything without your approval.",
+        "ai_memory_new_entry" => "Add an entry",
+        "ai_memory_scope" => "Scope",
+        "ai_memory_scope_global" => "Global",
+        "ai_memory_scope_host" => "This host",
+        "ai_memory_scope_dir" => "This directory",
+        "ai_memory_scope_value" => "Host or directory",
+        "ai_memory_add" => "Add",
+        "ai_memory_empty" => "Nothing saved yet.",
+        "ai_memory_delete_confirm" => "Remove this saved knowledge entry?",
+        "ai_memory_cap_full" => "Memory is full (200 entries). Remove some to add more.",
+        "ai_memory_too_long" => "Entries are limited to 500 characters.",
+        "ai_memory_error_generic" => "Could not save the entry.",
+        "ai_memory_off_note" => "AI access is off: nothing here is sent to the model, and existing entries stay untouched. The list below still works for manual management.",
         _ => "???",
     }
 }
@@ -450,6 +465,10 @@ pub fn tf(key: &str, arg: &str) -> String {
         "job.notify.interrupted_detail" => format!("interrupted after {}", arg),
         "job.notify.zmodem_upload_failed" => format!("ZMODEM upload failed — {}", arg),
         "job.notify.zmodem_download_failed" => format!("ZMODEM download failed — {}", arg),
+        "ai_memory_entries" => format!("{arg} saved"),
+        "ai_memory_gate_error" => format!(
+            "Refused — this looks like {arg}. Portal never stores credentials in memory; describe what the secret is for instead of its value."
+        ),
         _ => format!("{}: {}", key, arg),
     }
 }

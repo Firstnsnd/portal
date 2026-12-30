@@ -2,13 +2,15 @@
 //!
 //! The file set (`list_dir`, `read_file`, `write_file`, `edit_file`) plus the
 //! session-control set (`list_sessions`, `switch_tab`, `close_tab`,
-//! `run_command`, `new_tab`, `connect_host`, `split_pane`). This module owns
+//! `run_command`, `new_tab`, `connect_host`, `split_pane`) and the knowledge
+//! set (`save_memory`, `forget_memory`). This module owns
 //! the tool JSON Schemas, strict argument parsing, and the pure
 //! planning/verification logic for write-class calls. Execution and approval
 //! orchestration live in [`super::runner`].
 
 use crate::llm::types::{ToolCall, ToolSpec};
 
+use super::memory::MAX_ENTRY_CHARS;
 use super::session::SplitArg;
 use super::store::FileStore;
 use super::types::Scope;
@@ -31,6 +33,8 @@ pub const TOOL_NEW_TAB: &str = "new_tab";
 pub const TOOL_CONNECT_HOST: &str = "connect_host";
 pub const TOOL_SPLIT_PANE: &str = "split_pane";
 pub const TOOL_RECONNECT_PANE: &str = "reconnect_pane";
+pub const TOOL_SAVE_MEMORY: &str = "save_memory";
+pub const TOOL_FORGET_MEMORY: &str = "forget_memory";
 
 /// True for the four filesystem tools. The transcript groups a run of
 /// consecutive file operations into one bubble regardless of direction —
@@ -40,6 +44,14 @@ pub fn is_file_tool(name: &str) -> bool {
         name,
         TOOL_LIST_DIR | TOOL_READ_FILE | TOOL_WRITE_FILE | TOOL_EDIT_FILE
     )
+}
+
+/// True for the cross-conversation knowledge tools. Capabilities filtering
+/// uses this to strip the memory tools from prompts when the store is
+/// disabled for the turn, and the runner routes them before any
+/// filesystem scope/store resolution (they touch neither filesystem).
+pub fn is_memory_tool(name: &str) -> bool {
+    matches!(name, TOOL_SAVE_MEMORY | TOOL_FORGET_MEMORY)
 }
 
 /// What kind of user approval a tool call needs before it executes.
@@ -280,6 +292,54 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 "required": [],
             }),
         },
+        ToolSpec {
+            name: TOOL_SAVE_MEMORY.into(),
+            description: "Save one piece of cross-conversation knowledge the user asked you \
+                          to remember (their constraints, project facts — NOT secrets). \
+                          Portal refuses obvious credentials, and the user confirms every \
+                          save in a dialog, but self-censor too: describe a secret's role \
+                          instead of pasting its value. One fact per call, phrased as a \
+                          standalone sentence. scope: \"global\" (default) applies in all \
+                          sessions; \"host\" or \"dir\" binds the entry to the current \
+                          session's host or working directory — pass `value` with your own \
+                          host/dir to override the current session's."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string",
+                        "description": "The fact, one standalone sentence (max 500 chars)."},
+                    "scope": {
+                        "type": "string",
+                        "enum": ["global", "host", "dir"],
+                        "description": "Optional. Defaults to \"global\"."
+                    },
+                    "value": {"type": "string",
+                        "description": "Only for scope host/dir: the host or directory to \
+                                        bind to. Omit to use the CURRENT session's host/cwd."},
+                },
+                "required": ["text"],
+            }),
+        },
+        ToolSpec {
+            name: TOOL_FORGET_MEMORY.into(),
+            description: "Remove one saved knowledge entry. Identify it EITHER by its id \
+                          from the Memory block in your system prompt, OR by a snippet of \
+                          its text — never both. With a text snippet, the match must be \
+                          unique; if several entries match you get their ids back to pick \
+                          from. The user confirms every removal."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer",
+                        "description": "Entry id from the Memory block."},
+                    "text": {"type": "string",
+                        "description": "Unique snippet of the entry text instead of an id."},
+                },
+                "required": [],
+            }),
+        },
     ]
 }
 
@@ -329,6 +389,22 @@ pub enum ToolRequest {
     ReconnectPane {
         session_id: Option<u64>,
     },
+    SaveMemory {
+        text: String,
+        /// Raw scope word from the call (`global`/`host`/`dir`); `None`
+        /// means global. Resolved against the run's host/cwd by the
+        /// runner, which can bind "current session" semantics that parsing
+        /// cannot know.
+        scope: Option<String>,
+        /// Explicit host/dir binding when the model did not want the
+        /// current session's.
+        value: Option<String>,
+    },
+    ForgetMemory {
+        /// Exactly one of `id`/`text` is `Some` (parse enforces it).
+        id: Option<u64>,
+        text: Option<String>,
+    },
 }
 
 impl ToolRequest {
@@ -346,6 +422,8 @@ impl ToolRequest {
             ToolRequest::ConnectHost { .. } => TOOL_CONNECT_HOST,
             ToolRequest::SplitPane { .. } => TOOL_SPLIT_PANE,
             ToolRequest::ReconnectPane { .. } => TOOL_RECONNECT_PANE,
+            ToolRequest::SaveMemory { .. } => TOOL_SAVE_MEMORY,
+            ToolRequest::ForgetMemory { .. } => TOOL_FORGET_MEMORY,
         }
     }
 
@@ -397,6 +475,9 @@ impl ToolRequest {
                 Some(id) => format!("session {id}"),
                 None => "focused session".to_string(),
             },
+            ToolRequest::SaveMemory { .. } | ToolRequest::ForgetMemory { .. } => {
+                "memory".to_string()
+            }
         }
     }
 
@@ -423,7 +504,9 @@ impl ToolRequest {
             | ToolRequest::NewTab { .. }
             | ToolRequest::ConnectHost { .. }
             | ToolRequest::SplitPane { .. }
-            | ToolRequest::ReconnectPane { .. } => ApprovalNeed::Always,
+            | ToolRequest::ReconnectPane { .. }
+            | ToolRequest::SaveMemory { .. }
+            | ToolRequest::ForgetMemory { .. } => ApprovalNeed::Always,
         }
     }
 }
@@ -500,6 +583,53 @@ pub fn parse_tool_call(call: &ToolCall) -> Result<ToolRequest, String> {
             return Ok(ToolRequest::ReconnectPane {
                 session_id: opt_u64_arg(obj, "session_id")?,
             })
+        }
+        TOOL_SAVE_MEMORY => {
+            let text = string_arg(obj, "text")?;
+            if text.trim().is_empty() {
+                return Err("text must not be empty".to_string());
+            }
+            if text.chars().count() > MAX_ENTRY_CHARS {
+                return Err(format!("text must be at most {MAX_ENTRY_CHARS} characters"));
+            }
+            let scope = match opt_string_arg(obj, "scope")? {
+                None => None,
+                Some(s) => {
+                    let lowered = s.trim().to_ascii_lowercase();
+                    if lowered != "global" && lowered != "host" && lowered != "dir" {
+                        return Err(format!(
+                            "unknown scope {s:?} (expected \"global\", \"host\" or \"dir\")"
+                        ));
+                    }
+                    Some(lowered)
+                }
+            };
+            let value = opt_string_arg(obj, "value")?;
+            if matches!(scope.as_deref(), None | Some("global")) && value.is_some() {
+                return Err(
+                    "value is only valid with scope \"host\" or \"dir\"; global entries apply \
+                     everywhere"
+                        .to_string(),
+                );
+            }
+            return Ok(ToolRequest::SaveMemory { text, scope, value });
+        }
+        TOOL_FORGET_MEMORY => {
+            let id = opt_u64_arg(obj, "id")?;
+            let text = opt_string_arg(obj, "text")?;
+            if id.is_none() && text.is_none() {
+                return Err(
+                    "pass either an entry id or a snippet of its text to forget — never neither"
+                        .to_string(),
+                );
+            }
+            if id.is_some() && text.is_some() {
+                return Err(
+                    "pass either an entry id or a snippet of its text — never both; pick one"
+                        .to_string(),
+                );
+            }
+            return Ok(ToolRequest::ForgetMemory { id, text });
         }
         // File tools fall through to the scope/path parsing below.
         TOOL_LIST_DIR | TOOL_READ_FILE | TOOL_WRITE_FILE | TOOL_EDIT_FILE => {}
@@ -706,7 +836,7 @@ mod tests {
     #[test]
     fn schemas_are_well_formed() {
         let specs = tool_specs();
-        assert_eq!(specs.len(), 12);
+        assert_eq!(specs.len(), 14);
         for s in &specs {
             assert_eq!(s.parameters["type"], "object");
             assert!(s.parameters["required"].is_array());
@@ -728,6 +858,8 @@ mod tests {
                 "connect_host",
                 "split_pane",
                 "reconnect_pane",
+                "save_memory",
+                "forget_memory",
             ]
         );
         // The session tools must tell the model that run_command always
@@ -735,6 +867,10 @@ mod tests {
         // by the modal.
         let run = specs.iter().find(|s| s.name == TOOL_RUN_COMMAND).unwrap();
         assert!(run.description.contains("confirmation"));
+        // The memory tools must teach the model the gate exists so it
+        // self-censors (describing a secret's role instead of its value).
+        let save = specs.iter().find(|s| s.name == TOOL_SAVE_MEMORY).unwrap();
+        assert!(save.description.contains("refuses"));
     }
 
     #[test]
@@ -964,6 +1100,139 @@ mod tests {
     }
 
     #[test]
+    fn parse_save_memory_scope_variants() {
+        // Omitted scope → None (runner treats it as global).
+        let r = parse_tool_call(&call(
+            TOOL_SAVE_MEMORY,
+            serde_json::json!({"text": "this project uses pnpm"}),
+        ))
+        .unwrap();
+        assert_eq!(
+            r,
+            ToolRequest::SaveMemory {
+                text: "this project uses pnpm".into(),
+                scope: None,
+                value: None,
+            }
+        );
+        assert!(!r.is_write());
+        assert_eq!(r.approval(), ApprovalNeed::Always);
+
+        // Explicit global, case-insensitive.
+        let r = parse_tool_call(&call(
+            TOOL_SAVE_MEMORY,
+            serde_json::json!({"text": "fact", "scope": "GLOBAL"}),
+        ))
+        .unwrap();
+        assert_eq!(
+            r,
+            ToolRequest::SaveMemory {
+                text: "fact".into(),
+                scope: Some("global".into()),
+                value: None,
+            }
+        );
+
+        // host/dir with an explicit binding value.
+        let r = parse_tool_call(&call(
+            TOOL_SAVE_MEMORY,
+            serde_json::json!({"text": "fact", "scope": "host", "value": "prod-01"}),
+        ))
+        .unwrap();
+        assert_eq!(
+            r,
+            ToolRequest::SaveMemory {
+                text: "fact".into(),
+                scope: Some("host".into()),
+                value: Some("prod-01".into()),
+            }
+        );
+
+        // host/dir WITHOUT value is the documented "current session" form.
+        let r = parse_tool_call(&call(
+            TOOL_SAVE_MEMORY,
+            serde_json::json!({"text": "fact", "scope": "dir"}),
+        ))
+        .unwrap();
+        assert_eq!(
+            r,
+            ToolRequest::SaveMemory {
+                text: "fact".into(),
+                scope: Some("dir".into()),
+                value: None,
+            }
+        );
+
+        // Unknown scope.
+        let e = parse_tool_call(&call(
+            TOOL_SAVE_MEMORY,
+            serde_json::json!({"text": "fact", "scope": "machine"}),
+        ))
+        .unwrap_err();
+        assert!(e.contains("unknown scope"), "got: {e}");
+
+        // A value with global scope is a caller error, not silently ignored.
+        let e = parse_tool_call(&call(
+            TOOL_SAVE_MEMORY,
+            serde_json::json!({"text": "fact", "value": "prod-01"}),
+        ))
+        .unwrap_err();
+        assert!(
+            e.contains("host\" or \"dir") || e.contains("host"),
+            "got: {e}"
+        );
+
+        // Empty text fails at parse (the gate + cap run later, under lock).
+        let e = parse_tool_call(&call(TOOL_SAVE_MEMORY, serde_json::json!({"text": "  "})))
+            .unwrap_err();
+        assert!(e.contains("empty"), "got: {e}");
+        let long = "x".repeat(MAX_ENTRY_CHARS + 1);
+        let e = parse_tool_call(&call(TOOL_SAVE_MEMORY, serde_json::json!({"text": long})))
+            .unwrap_err();
+        assert!(e.contains("characters"), "got: {e}");
+    }
+
+    #[test]
+    fn parse_forget_memory_requires_exactly_one_selector() {
+        // id only.
+        let r = parse_tool_call(&call(TOOL_FORGET_MEMORY, serde_json::json!({"id": 7}))).unwrap();
+        assert_eq!(
+            r,
+            ToolRequest::ForgetMemory {
+                id: Some(7),
+                text: None,
+            }
+        );
+        assert_eq!(r.approval(), ApprovalNeed::Always);
+
+        // text snippet only.
+        let r = parse_tool_call(&call(
+            TOOL_FORGET_MEMORY,
+            serde_json::json!({"text": "pnpm"}),
+        ))
+        .unwrap();
+        assert_eq!(
+            r,
+            ToolRequest::ForgetMemory {
+                id: None,
+                text: Some("pnpm".into()),
+            }
+        );
+
+        // Neither selector.
+        let e = parse_tool_call(&call(TOOL_FORGET_MEMORY, serde_json::json!({}))).unwrap_err();
+        assert!(e.contains("either"), "got: {e}");
+
+        // Both selectors.
+        let e = parse_tool_call(&call(
+            TOOL_FORGET_MEMORY,
+            serde_json::json!({"id": 7, "text": "pnpm"}),
+        ))
+        .unwrap_err();
+        assert!(e.contains("both"), "got: {e}");
+    }
+
+    #[test]
     fn approval_matrix_routes_correctly() {
         // Immediate: reads and the pure view change.
         assert_eq!(ToolRequest::ListSessions.approval(), ApprovalNeed::None);
@@ -1004,6 +1273,15 @@ mod tests {
             ToolRequest::SplitPane {
                 tab_id: None,
                 direction: None,
+            },
+            ToolRequest::SaveMemory {
+                text: "x".into(),
+                scope: None,
+                value: None,
+            },
+            ToolRequest::ForgetMemory {
+                id: Some(1),
+                text: None,
             },
         ] {
             assert_eq!(r.approval(), ApprovalNeed::Always, "{}", r.name());

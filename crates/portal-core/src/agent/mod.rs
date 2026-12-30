@@ -7,9 +7,11 @@
 //!
 //! Layout: [`types`] (transcript/approval state), [`tools`] (schemas +
 //! parsing + planning), [`store`] (FileStore: local fs / remote SFTP),
-//! [`diff`] (zero-dep line diff), [`runner`] (the loop runner).
+//! [`diff`] (zero-dep line diff), [`memory`] (cross-conversation knowledge
+//! + secret gate), [`runner`] (the loop runner).
 
 pub mod diff;
+pub mod memory;
 pub mod runner;
 pub mod session;
 pub mod store;
