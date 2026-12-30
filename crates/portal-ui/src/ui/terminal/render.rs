@@ -314,18 +314,16 @@ pub fn render_terminal_session(
                 if let Ok(grid) = session.grid.lock() {
                     let scrollback_len = grid.scrollback_len();
                     let offset = session.scroll_offset;
-                    let cells: Option<&Vec<terminal::TerminalCell>> =
-                        if offset > 0 && screen_row < offset {
-                            let sb_idx = scrollback_len.saturating_sub(offset) + screen_row;
-                            grid.get_scrollback_row(sb_idx)
-                        } else {
-                            let gr = screen_row.saturating_sub(offset);
-                            if gr < grid.rows {
-                                Some(&grid.cells[gr])
-                            } else {
-                                None
-                            }
-                        };
+                    let abs_row = terminal::draw::screen_row_to_absolute_row(
+                        screen_row,
+                        scrollback_len,
+                        offset,
+                    );
+                    let cells: Option<&Vec<terminal::TerminalCell>> = if abs_row < scrollback_len {
+                        grid.get_scrollback_row(abs_row)
+                    } else {
+                        grid.cells.get(abs_row - scrollback_len)
+                    };
                     if let Some(cells) = cells {
                         let urls = terminal::url::scan_row_for_urls(cells, grid.cols);
                         for (start_col, end_col, url) in &urls {
@@ -1162,13 +1160,18 @@ pub fn render_terminal_session(
                 let mut rows_out: Vec<Vec<terminal::TerminalCell>> =
                     Vec::with_capacity(visible_len);
                 for screen_row in 0..visible_len {
-                    let row = if offset > 0 && screen_row < offset {
-                        grid.get_scrollback_row(scrollback_len.saturating_sub(offset) + screen_row)
+                    let abs_row = terminal::draw::screen_row_to_absolute_row(
+                        screen_row,
+                        scrollback_len,
+                        offset,
+                    );
+                    let row = if abs_row < scrollback_len {
+                        grid.get_scrollback_row(abs_row)
                             .cloned()
                             .unwrap_or_default()
                     } else {
                         grid.cells
-                            .get(screen_row.saturating_sub(offset))
+                            .get(abs_row - scrollback_len)
                             .cloned()
                             .unwrap_or_default()
                     };
@@ -1191,83 +1194,58 @@ pub fn render_terminal_session(
         };
         drop(grid);
 
-        // Convert pixel position to global grid index.
-        // Returns absolute index: 0..scrollback_len-1 for scrollback, scrollback_len.. for active grid
-        let pixel_to_cell = |pos: egui::Pos2| -> (usize, usize) {
-            let screen_row_float = (pos.y - rect.min.y) / line_height;
-
-            // Position above viewport - select from scrollback
-            if screen_row_float < 0.0 {
-                let rows_above = (-screen_row_float).ceil() as usize;
-                // When above viewport with offset, we're selecting deeper into scrollback
-                let sb_idx = scrollback_len.saturating_sub(offset + rows_above);
-                return (sb_idx, 0);
-            }
-
-            let screen_row = screen_row_float as usize;
-
-            // Calculate absolute grid row index
-            let grid_row_idx = if screen_row < new_rows {
-                // Within viewport - apply offset to get absolute position
-                if offset > 0 && screen_row < offset {
-                    // Viewport is showing scrollback content
-
-                    scrollback_len.saturating_sub(offset) + screen_row
-                } else {
-                    // Viewport is showing active grid content
-                    let grid_row = screen_row.saturating_sub(offset);
-                    let grid_row = grid_row.min(rows.saturating_sub(1));
-                    scrollback_len + grid_row
-                }
-            } else {
-                // Below viewport - extend to bottom of content
-                scrollback_len + rows.saturating_sub(1)
-            };
-
-            let x_in_row = (pos.x - rect.min.x).max(0.0);
-            let col = (x_in_row / char_width).floor() as usize;
-            let col = col.min(cols.saturating_sub(1));
-
-            (grid_row_idx, col)
+        // Viewport mapping single source: the metrics/viewport pair feeds both
+        // the input paths below (draw::pixel_to_cell is the line-for-line port
+        // of the pixel_to_cell closure this block used to define) and the
+        // paint scene's DrawScene further down.
+        let metrics = terminal::draw::DrawMetrics {
+            origin_x: rect.min.x,
+            origin_y: rect.min.y,
+            char_width,
+            line_height,
+        };
+        let viewport = terminal::draw::DrawViewport {
+            scrollback_len,
+            offset,
+            grid_cols: cols,
+            grid_rows: rows,
+            view_rows: new_rows,
         };
 
         // Process mouse events inside grid lock
         if let Some(pos) = drag_start_pos {
-            let (grid_row, grid_col) = pixel_to_cell(pos);
+            let (grid_row, grid_col) =
+                terminal::draw::pixel_to_cell(pos.x, pos.y, metrics, viewport);
             session.selection.start = (grid_row, grid_col);
             session.selection.end = (grid_row, grid_col);
         }
         if session.selection.active {
             if let Some(pos) = drag_end_pos {
-                let (grid_row, grid_col) = pixel_to_cell(pos);
+                let (grid_row, grid_col) =
+                    terminal::draw::pixel_to_cell(pos.x, pos.y, metrics, viewport);
                 session.selection.end = (grid_row, grid_col);
             }
         }
         if let Some(pos) = triple_click_pos {
-            let (grid_row, _) = pixel_to_cell(pos);
+            let (grid_row, _) = terminal::draw::pixel_to_cell(pos.x, pos.y, metrics, viewport);
             session.selection.start = (grid_row, 0);
             session.selection.end = (grid_row, new_cols.saturating_sub(1));
         }
         if let Some(pos) = double_click_pos {
-            let (grid_row, grid_col) = pixel_to_cell(pos);
+            let (grid_row, grid_col) =
+                terminal::draw::pixel_to_cell(pos.x, pos.y, metrics, viewport);
             // Get the visible snapshot row for this absolute grid index
-            // (scrollback or active), mirroring the mapping used to build
-            // `visible_rows` above.
-            let cells: Option<&Vec<terminal::TerminalCell>> = if grid_row < scrollback_len {
-                let sb_visible_start = scrollback_len.saturating_sub(offset);
-                if grid_row < sb_visible_start {
-                    None
-                } else {
-                    visible_rows.get(grid_row - sb_visible_start)
-                }
-            } else {
-                let local_row = grid_row.saturating_sub(scrollback_len);
-                if local_row >= rows {
-                    None
-                } else {
-                    visible_rows.get(local_row + offset)
-                }
-            };
+            // (scrollback or active). The helper's None guards are exactly
+            // the checks this lookup used to inline.
+            let cells: Option<&Vec<terminal::TerminalCell>> =
+                terminal::draw::absolute_row_to_screen_row(
+                    grid_row,
+                    scrollback_len,
+                    offset,
+                    visible_len,
+                    rows,
+                )
+                .and_then(|screen| visible_rows.get(screen));
 
             if let Some(row_cells) = cells {
                 let (word_start, word_end) =
@@ -1330,13 +1308,6 @@ pub fn render_terminal_session(
             focused: is_focused && response.has_focus() && !search_has_focus,
             blink_on: ((ctx.input(|i| i.time) * 2.0) as u64).is_multiple_of(2),
         };
-        let viewport = terminal::draw::DrawViewport {
-            scrollback_len,
-            offset,
-            grid_cols: cols,
-            grid_rows: rows,
-            view_rows: new_rows,
-        };
         // FIX 5: request repaint so the focused cursor blink stays animated
         // (250 ms = half the 500 ms blink period; egui only repaints on
         // events otherwise). The gate is the core's cursor_is_active — the
@@ -1345,12 +1316,6 @@ pub fn render_terminal_session(
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
 
-        let metrics = terminal::draw::DrawMetrics {
-            origin_x: rect.min.x,
-            origin_y: rect.min.y,
-            char_width,
-            line_height,
-        };
         let (search_matches, search_current) = match session.search_state.as_ref() {
             Some(s) => (Some(s.matches.as_slice()), Some(s.current_index)),
             None => (None, None),
@@ -1378,8 +1343,7 @@ pub fn render_terminal_session(
             let safe_preedit: String = ime_preedit.chars().filter(|c| !c.is_control()).collect();
 
             if !safe_preedit.is_empty() {
-                let base_x = rect.min.x + cursor.0 as f32 * char_width;
-                let py = rect.min.y + cursor.1 as f32 * line_height;
+                let (base_x, py) = terminal::draw::cell_top_left(metrics, cursor.0, cursor.1);
                 let galley =
                     ui.fonts(|f| f.layout_no_wrap(safe_preedit, font_id.clone(), theme.accent));
                 let bg_rect = egui::Rect::from_min_size(
