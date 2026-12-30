@@ -3,6 +3,7 @@
 pub mod ai_capture;
 pub mod cast;
 mod color;
+pub mod draw;
 mod grid;
 pub mod jobs;
 pub mod metrics;
