@@ -121,6 +121,12 @@ pub struct PortalApp {
     /// callback threads and land here; the app loop drains per frame and
     /// focuses the target window/tab. Sender installed on `crate::notify`.
     activation_rx: std::sync::mpsc::Receiver<crate::notify::Activation>,
+    /// UI port seam (`portal::ui_port`): window services behind a trait so
+    /// app-layer code never names egui. The concrete egui adapter lives
+    /// alongside so egui-side frame code can register live viewports into
+    /// it — both fields are views on the same Arc.
+    pub ui: std::sync::Arc<dyn portal::ui_port::UiHost>,
+    pub egui_host: std::sync::Arc<crate::ui::egui_host::EguiHost>,
 }
 
 /// Categories shown in the Settings page's left-hand navigation.
@@ -236,6 +242,10 @@ impl PortalApp {
             repaint_ctx.request_repaint();
         }));
 
+        // UI port seam: the egui adapter, shared as the concrete handle
+        // (viewport registration) and the trait object (app-layer calls).
+        let egui_host = crate::ui::egui_host::EguiHost::new(cc.egui_ctx.clone());
+
         // Visuals will be applied on the first frame via visuals_dirty flag,
         // because eframe may override visuals set during new().
 
@@ -294,6 +304,7 @@ impl PortalApp {
         if let Some(active) = restored_active_tab {
             first_window.active_tab = active.min(first_window.tabs.len() - 1);
         }
+        egui_host.register_viewport(first_window.viewport_id);
 
         Self {
             windows: vec![first_window],
@@ -353,6 +364,8 @@ impl PortalApp {
             },
             notify_status: None,
             notify_status_queried_at: None,
+            ui: egui_host.clone(),
+            egui_host,
         }
     }
 

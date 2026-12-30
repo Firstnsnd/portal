@@ -37,7 +37,7 @@ impl eframe::App for PortalApp {
             log::debug!("attention: window focus -> {focused:?}");
         }
         self.attention.update(focused);
-        self.handle_notification_activations(ctx);
+        self.handle_notification_activations();
 
         self.maybe_check_for_updates();
 
@@ -75,7 +75,7 @@ impl eframe::App for PortalApp {
         self.handle_open_here_requests(ctx);
 
         // Service AI session-control requests (agent runner → GUI bridge).
-        self.drain_ai_session_requests(ctx);
+        self.drain_ai_session_requests();
 
         // ── Window close handling ─────────────────────────────────────────────────────────────
         // IMPORTANT: eframe/egui architecture limitation
@@ -121,7 +121,7 @@ impl eframe::App for PortalApp {
             // undelivered until reshown. Route them here: the root viewport's
             // focus reading is `false` in this state, so the matrix yields
             // the same verdicts as any unfocused window (OS ping).
-            self.poll_job_notifications(ctx, 0);
+            self.poll_job_notifications(0);
         }
 
         // ── Render windows ───────────────────────────────────────────────────────────────
@@ -205,6 +205,7 @@ impl eframe::App for PortalApp {
                     let viewport_id = egui::ViewportId::from_hash_of(format!("window_{}", id_val));
                     let next_id = dw.next_id;
                     dw.next_id += 100;
+                    self.egui_host.register_viewport(viewport_id);
                     self.windows
                         .push(AppWindow::new_window(viewport_id, tab, next_id));
                 }
@@ -215,7 +216,7 @@ impl eframe::App for PortalApp {
         // Runs after the render pass, so each window's `focused` flag is
         // fresh from this frame; the runner's repaint-on-finalize
         // guarantees this scan sees every completion.
-        self.poll_agent_notifications(ctx);
+        self.poll_agent_notifications();
 
         // ── Poll SFTP browsers (per-window) ──────────────────────────────────────────────
         let mut sftp_active = false;
@@ -318,7 +319,7 @@ impl eframe::App for PortalApp {
                 continue;
             };
             let viewport_key = window.viewport_id.0.value();
-            self.route_transfer_completion(ctx, viewport_key, focused, notice);
+            self.route_transfer_completion(viewport_key, focused, notice);
         }
     }
 

@@ -73,13 +73,13 @@ pub fn resolve_session(tab: &crate::ui::pane::Tab, session_id: u64) -> Option<us
 impl PortalApp {
     /// Service every pending AI session request. Called once per frame from
     /// the update loop, next to the "open here" IPC drain.
-    pub(crate) fn drain_ai_session_requests(&mut self, ctx: &egui::Context) {
+    pub(crate) fn drain_ai_session_requests(&mut self) {
         for req in session::drain_session_requests() {
-            self.handle_session_request(ctx, req);
+            self.handle_session_request(req);
         }
     }
 
-    fn handle_session_request(&mut self, _ctx: &egui::Context, req: SessionRequest) {
+    fn handle_session_request(&mut self, req: SessionRequest) {
         let window_token = req.window();
         let Some(win_idx) = self.windows.iter().position(|w| w.token() == window_token) else {
             let err = "the window that hosts this AI drawer is closed; start a new request from an open window".to_string();

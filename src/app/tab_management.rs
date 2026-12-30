@@ -133,6 +133,7 @@ impl PortalApp {
             egui::ViewportId::from_hash_of(format!("window_{}", self.next_viewport_id));
         self.next_viewport_id += 1;
         let window = crate::ui::pane::AppWindow::new_window(viewport_id, tab, id + 1);
+        self.egui_host.register_viewport(viewport_id);
         self.windows.push(window);
         if denied {
             self.cwd_permission_dialog = Some(crate::ui::types::dialogs::CwdPermissionDialog {

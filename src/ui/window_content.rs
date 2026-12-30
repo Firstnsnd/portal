@@ -239,7 +239,7 @@ impl PortalApp {
         // ── Route finished long-running commands (OSC 133 jobs) ──
         // OS ping / hold-until-active / in-app toast / silent, per the
         // attention matrix in job_notify.
-        self.poll_job_notifications(ctx, window_idx);
+        self.poll_job_notifications(window_idx);
 
         // ── Toast notifications (shadcn/ui style, top-right) ──
         {

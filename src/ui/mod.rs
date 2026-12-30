@@ -37,6 +37,7 @@
 //! - **SSH**: Remote SSH connection
 //! - Future: Telnet, serial, etc.
 
+pub mod egui_host;
 pub mod fonts;
 // The eframe frame loop (`eframe::App for PortalApp` + frame-level helpers),
 // extracted from main.rs so main stays a pure composition root.

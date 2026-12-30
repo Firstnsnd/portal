@@ -544,9 +544,9 @@ impl PortalApp {
 
     /// Re-arm the burst-flush repaint: if anything is still waiting out the
     /// coalescing window, a frame must exist when it comes due.
-    fn schedule_burst_wake(&self, ctx: &egui::Context) {
+    fn schedule_burst_wake(&self) {
         if let Some(delay) = self.os_burst.wake_hint(Instant::now()) {
-            ctx.request_repaint_after(delay + WAKE_MARGIN);
+            self.ui.request_repaint_after(delay + WAKE_MARGIN);
         }
     }
 
@@ -555,7 +555,7 @@ impl PortalApp {
     /// terminal transitions with a repaint, so a frame — and therefore this
     /// scan — always exists between the run starting and finishing. Called
     /// once per frame from `update`, after the render pass.
-    pub fn poll_agent_notifications(&mut self, ctx: &egui::Context) {
+    pub fn poll_agent_notifications(&mut self) {
         struct Completion {
             viewport_key: u64,
             tab_id: u64,
@@ -704,7 +704,7 @@ impl PortalApp {
         }
         // The OsNow pushes above land in the burst; a frame must exist at
         // its deadline even if this scan is the last thing that ever runs.
-        self.schedule_burst_wake(ctx);
+        self.schedule_burst_wake();
     }
 
     /// SFTP-transfer source: one finished transfer, captured by the
@@ -713,7 +713,6 @@ impl PortalApp {
     /// window-scoped, so the matrix treats them as never-tab-active).
     pub fn route_transfer_completion(
         &mut self,
-        ctx: &egui::Context,
         viewport_key: u64,
         window_focused: Option<bool>,
         notice: TransferNotice,
@@ -730,28 +729,27 @@ impl PortalApp {
         }
         let message = transfer_message(&self.language, &notice);
         self.route_job_completion(viewport_key, None, window_focused, message, level);
-        self.schedule_burst_wake(ctx);
+        self.schedule_burst_wake();
     }
 
     /// Click-through drain: OS notification taps arrive on platform
     /// callback threads and land in the channel — focus the target window
     /// and switch to the job's tab here, on the UI thread, one `Focus`
     /// viewport command per tap. Called per frame from the app update.
-    pub fn handle_notification_activations(&mut self, ctx: &egui::Context) {
+    pub fn handle_notification_activations(&mut self) {
         while let Ok(a) = self.activation_rx.try_recv() {
             let target = self
                 .windows
                 .iter()
-                .enumerate()
-                .find(|(_, w)| w.viewport_id.0.value() == a.viewport_key)
-                .map(|(i, w)| (i, w.viewport_id));
-            if let Some((wi, viewport)) = target {
+                .position(|w| w.viewport_id.0.value() == a.viewport_key);
+            if let Some(wi) = target {
                 if let Some(tab_id) = a.tab_id {
                     if let Some(ti) = self.windows[wi].tabs.iter().position(|t| t.id == tab_id) {
                         self.windows[wi].active_tab = ti;
                     }
                 }
-                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+                self.ui
+                    .focus_window(portal::ui_port::WindowToken(a.viewport_key));
             }
         }
     }
@@ -775,7 +773,7 @@ impl PortalApp {
     /// through the shared sink. Called per frame from
     /// `render_window_content` (and for the hidden root from the app
     /// update); also drives the burst flush.
-    pub fn poll_job_notifications(&mut self, ctx: &egui::Context, window_idx: usize) {
+    pub fn poll_job_notifications(&mut self, window_idx: usize) {
         // 0. ZMODEM edge scan — unconditional, before any setting gate.
         // Like `last_seen_phase`, the per-session mirror advances every
         // frame so delivery toggles never replay a transfer that finished
@@ -790,7 +788,7 @@ impl PortalApp {
         // Anything still waiting out the burst window needs a frame at its
         // deadline — the last completion before the UI goes idle otherwise
         // never flushes.
-        self.schedule_burst_wake(ctx);
+        self.schedule_burst_wake();
 
         // 1. Drain (through the Arc locks; `&self` borrows only).
         let mut finished: Vec<(usize, FinishedJob)> = Vec::new();
@@ -808,8 +806,13 @@ impl PortalApp {
         }
 
         // 2. Format with copied data, then route — no borrow spans both.
-        let focused = ctx.input(|i| i.viewport().focused);
         let viewport_key = self.windows[window_idx].viewport_id.0.value();
+        // Both call paths run with this window's viewport in flight (the
+        // render pass for children, the root update for the hidden root),
+        // so the port's focus probe answers for exactly this window. The
+        // routing matrix only distinguishes `Some(true)` (see `classify`).
+        let focused =
+            Some(self.ui.focused_window() == Some(crate::ui_port::WindowToken(viewport_key)));
         let tab_meta: Vec<(u64, String)> = self.windows[window_idx]
             .tabs
             .iter()
