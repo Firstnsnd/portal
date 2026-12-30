@@ -105,12 +105,14 @@ pub fn load_fonts(custom_font_path: &str) -> egui::FontDefinitions {
 }
 
 /// Read the platform CJK fallback font off the UI thread: the first readable
-/// candidate's bytes, or `Err` when none exists / the read fails.
-pub fn read_cjk_fallback() -> Result<egui::FontData, ()> {
+/// candidate's bytes, or `Err` when none exists / the read fails. Raw bytes
+/// so the channel stays toolkit-free; the egui wrapper is built at the
+/// injection point ([`inject_cjk_fallback`]).
+pub fn read_cjk_fallback() -> Result<Vec<u8>, ()> {
     for path in cjk_font_candidates() {
         if std::fs::metadata(&path).is_ok() {
             if let Ok(font_data) = std::fs::read(&path) {
-                return Ok(egui::FontData::from_owned(font_data));
+                return Ok(font_data);
             }
         }
     }
@@ -120,7 +122,7 @@ pub fn read_cjk_fallback() -> Result<egui::FontData, ()> {
 /// Spawn the worker thread that reads the CJK fallback; the UI injects the
 /// result into a [`load_fonts_base`] set when it lands. Until then CJK text
 /// renders as tofu for the first few frames.
-pub fn spawn_deferred_cjk_loader() -> std::sync::mpsc::Receiver<Result<egui::FontData, ()>> {
+pub fn spawn_deferred_cjk_loader() -> std::sync::mpsc::Receiver<Result<Vec<u8>, ()>> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("cjk-fallback-load".into())
@@ -135,8 +137,10 @@ pub fn spawn_deferred_cjk_loader() -> std::sync::mpsc::Receiver<Result<egui::Fon
 /// Register an already-loaded CJK font (from the deferred loader) under the
 /// same name and family slots the synchronous path uses. Re-inserting
 /// replaces identical data; the family lists never gain a duplicate entry.
-pub fn inject_cjk_fallback(fonts: &mut egui::FontDefinitions, data: egui::FontData) {
-    fonts.font_data.insert("CJK".to_owned(), data);
+pub fn inject_cjk_fallback(fonts: &mut egui::FontDefinitions, data: Vec<u8>) {
+    fonts
+        .font_data
+        .insert("CJK".to_owned(), egui::FontData::from_owned(data));
     for family in [egui::FontFamily::Monospace, egui::FontFamily::Proportional] {
         let list = fonts.families.entry(family).or_default();
         if !list.iter().any(|name| name == "CJK") {

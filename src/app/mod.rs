@@ -50,7 +50,7 @@ pub struct PortalApp {
     /// Deferred CJK fallback loader (boot): lands the multi-MB CJK font
     /// off the startup path. Cleared once delivered or after apply_fonts
     /// rebuilds the full set synchronously.
-    pub cjk_font_rx: Option<std::sync::mpsc::Receiver<Result<egui::FontData, ()>>>,
+    pub cjk_font_rx: Option<std::sync::mpsc::Receiver<Result<Vec<u8>, ()>>>,
     pub visuals_dirty: bool,
     pub connection_history: Vec<ConnectionRecord>,
     pub shortcut_resolver: ShortcutResolver,
