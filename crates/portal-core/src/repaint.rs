@@ -1,7 +1,7 @@
 //! Process-wide repaint notifier.
 //!
-//! The reader threads (PTY reader, SSH task) live in UI-agnostic modules that
-//! are compiled into BOTH the `portal` lib crate and the `portal` bin crate.
+//! The reader threads (PTY reader, SSH task) run in UI-agnostic modules that
+//! live in the `portal-core` library (the `portal-app` binary links it, once).
 //! To let them wake egui without depending on egui, this module holds a global
 //! `Fn() + Send + Sync` callback that the GUI layer installs once at startup.
 

@@ -114,7 +114,7 @@
 - [x] **凭据与主机分离** — Credential 作为独立实体, hosts 通过 credential_id 引用, 支持凭据复用
 - [x] **凭据 CRUD 管理** — Keychain 页面完整的创建/编辑/删除凭据, 显示绑定主机数
 - [x] **主机凭据选择** — 添加/编辑主机时支持 无认证/选择已有凭据/新建内联凭据 三种模式
-- [x] **SSH 会话管理** — 独立 src/ssh/ 模块, 与本地终端隔离
+- [x] **SSH 会话管理** — 独立 crates/portal-core/src/ssh/ 模块, 与本地终端隔离
 - [x] **连接状态显示** — Connecting/Authenticating/Connected/Error/Disconnected
 - [x] **SSH 自动重连** — 断开后点击标签页自动重新连接
 - [x] **SessionBackend 枚举** — Local/Ssh 零成本抽象, 统一 write/resize/get_grid

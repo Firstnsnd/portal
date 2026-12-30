@@ -10,7 +10,7 @@ UNAME_S := $(shell uname -s)
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
-icons: ## Regenerate src/ui/icons/lucide_data.rs from the vendored Lucide SVGs
+icons: ## Regenerate crates/portal-ui/src/ui/icons/lucide_data.rs from the vendored Lucide SVGs
 	python3 scripts/gen_lucide_icons.py
 
 run: ## Run the app (debug build)

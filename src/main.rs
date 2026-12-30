@@ -1,8 +1,6 @@
 //! Portal - Modern Terminal Emulator with egui
 //! Termius-inspired UI with native terminal input
 
-#![allow(unexpected_cfgs)] // Suppress warnings from objc crate's macros
-
 // Bin-only glue: platform startup hooks. The UI/app layer lives in the
 // `portal-ui` crate and the domain core in `portal` (portal-core), so the
 // whole workspace compiles each layer exactly once.

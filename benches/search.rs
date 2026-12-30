@@ -5,7 +5,7 @@ use criterion::{criterion_group, criterion_main, Criterion};
 use portal::terminal::TerminalGrid;
 
 /// Deterministic pseudo-text corpus — same generator as the probe in
-/// `src/terminal/tests.rs`, duplicated here because benches are a separate
+/// `crates/portal-core/src/terminal/tests.rs`, duplicated here because benches are a separate
 /// crate.
 fn corpus_line(i: usize, width: usize) -> String {
     const WORDS: [&str; 12] = [

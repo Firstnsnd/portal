@@ -6,8 +6,8 @@ description = "Portal domain core: terminal emulation, SSH/SFTP, config — GUI-
 
 # Library name stays `portal`: every `portal::…` path in the app binary,
 # integration tests and benches keeps resolving unchanged after the split.
-# The drift-guard test in src/lib.rs asserts no module here names a GUI
-# toolkit, and this manifest must never grow one (see P4 in the design doc).
+# The compiler enforces the source side: no GUI-toolkit dependency may appear
+# here, and `core_manifest_stays_toolkit_free` (in src/lib.rs) pins the manifest.
 [lib]
 name = "portal"
 

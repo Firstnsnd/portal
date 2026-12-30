@@ -159,12 +159,7 @@ impl PortalApp {
     }
 
     /// Handle actions returned from view rendering
-    pub(crate) fn handle_view_actions(
-        &mut self,
-        actions: ViewActions,
-        window_idx: usize,
-        _ctx: &egui::Context,
-    ) {
+    pub(crate) fn handle_view_actions(&mut self, actions: ViewActions, window_idx: usize) {
         if actions.add_local_tab {
             self.add_tab_local();
         }
@@ -172,7 +167,9 @@ impl PortalApp {
             // Open in the window the request came from, then raise it.
             self.add_local_tab_to_window_in(window_idx, Some(&cwd));
             if let Some(w) = self.windows.get(window_idx) {
-                _ctx.send_viewport_cmd_to(w.viewport_id, egui::ViewportCommand::Focus);
+                // The port, not a raw viewport command: same Focus for the
+                // egui adapter, toolkit-neutral on the app side.
+                self.ui.focus_window(w.token());
             }
         }
         if let Some(host) = actions.connect_ssh {

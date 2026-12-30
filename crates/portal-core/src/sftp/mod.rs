@@ -12,7 +12,7 @@ mod local;
 mod selection;
 mod task;
 mod types;
-// Drag-and-drop glue is consumed only by `src/ui` (the bin crate). It is
+// Drag-and-drop glue is consumed only by `crates/portal-ui/src/ui`. It is
 // compiled into the lib so `pub mod sftp` (lib.rs) links, but it has no
 // lib-side callers — hence the dead_code allowance.
 #[allow(dead_code)]
@@ -21,10 +21,10 @@ pub mod drag_out;
 pub mod drop_planner;
 
 // Re-export public types
-// The lib crate re-exports these for integration tests (`portal::sftp::…`);
-// the bin compiles this module privately and reaches the types through
-// `crate::sftp::types`/`crate::sftp::task` directly, so the re-exports are
-// legitimately unused there.
+// Re-exported at the crate root so every consumer — the portal-ui app
+// layer, the integration tests and the benches — reaches them as
+// `portal::sftp::…`; inside this crate the private `mod` paths remain
+// authoritative.
 pub use browser::{visible_indices, SftpBrowser};
 pub use local::LocalBrowser;
 pub use selection::FileSelection;

@@ -1,7 +1,7 @@
 //! # Stable process-local ids
 //!
-//! One global counter allocates ids for both tabs ([`crate::ui::pane::Tab`])
-//! and terminal sessions ([`crate::ui::types::session::TerminalSession`]) so
+//! One global counter allocates ids for both tabs (`portal_ui::ui::pane::Tab`)
+//! and terminal sessions (`portal_ui::ui::types::session::TerminalSession`) so
 //! every addressable object in the process has a unique number the AI
 //! assistant can refer to. Ids are NOT persisted: session restore assigns
 //! fresh ids, and a closed tab's id is never reused within the same run.

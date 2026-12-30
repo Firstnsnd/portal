@@ -1,9 +1,9 @@
 //! # UI port — the seam between the app core and the GUI toolkit
 //!
 //! Everything the toolkit-free core needs from a GUI, expressed in
-//! toolkit-neutral terms. The active egui adapter lives under `src/ui/`
-//! (bin side); swapping toolkits means writing a new adapter there, not
-//! touching the core.
+//! toolkit-neutral terms. The active egui adapter lives in the `portal-ui`
+//! crate (`crates/portal-ui/src/ui/`); swapping toolkits means writing a
+//! new adapter there, not touching the core.
 //!
 //! ## What crosses the seam
 //!
@@ -17,8 +17,9 @@
 //!   [`UiHost::request_repaint_after`] — reader threads (PTY/SSH) call
 //!   `set_global_repaint_notifier` with one toolkit closure at boot.
 //! - Domain state: `portal::model::*` (windows, tabs, panes, dialogs,
-//!   replay, shortcut bindings) — toolkit-free by the drift-guard test in
-//!   `src/lib.rs`.
+//!   replay, shortcut bindings) — toolkit-free by construction: this crate
+//!   declares no GUI-toolkit dependency (pinned by the
+//!   `core_manifest_stays_toolkit_free` test).
 //!
 //! ## Obligations of a toolkit adapter (the contract)
 //!
@@ -46,11 +47,11 @@
 //!    `PendingOwnerAction` (gated owner actions). No command bus; extend
 //!    those per field as needed.
 //! 5. **Render functions may keep egui shapes.** The view/render code
-//!    (`src/ui/views/`) is intentionally written against the active
+//!    (`crates/portal-ui/src/ui/views/`) is intentionally written against the active
 //!    toolkit; a toolkit swap rewrites that layer on top of the same
 //!    model and intent channels. Related trade-off, recorded: the theme
 //!    palette (`ThemeColors`) also stays toolkit-typed — it is consumed
-//!    only inside `src/ui/`, and converting it to RGBA8 would force a
+//!    only inside `crates/portal-ui/src/ui/`, and converting it to RGBA8 would force a
 //!    conversion at hundreds of widget call sites for zero decoupling
 //!    gain. A new adapter rewrites its ~300 lines of palette data.
 

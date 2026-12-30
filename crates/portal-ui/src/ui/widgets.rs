@@ -85,7 +85,7 @@ pub fn text_button(text: &str, color: egui::Color32) -> egui::Button<'_> {
 }
 
 // ============================================================================
-// Icon Buttons (Lucide vector icons — see src/ui/icons)
+// Icon Buttons (Lucide vector icons — see ui/icons)
 // ============================================================================
 
 /// Frameless clickable icon (tab close, drawer close, row actions). Unlike

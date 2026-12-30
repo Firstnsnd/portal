@@ -244,7 +244,7 @@ RADIUS_SURFACE = 8.0; // rounded-lg：一切表面——对话框、菜单、toa
 
 ```bash
 # 硬编码颜色违规（应为空）
-grep -rn 'Color32::GRAY\|Color32::GREEN\|Color32::RED' src/ --include='*.rs' \
+grep -rn 'Color32::GRAY\|Color32::GREEN\|Color32::RED' crates/ --include='*.rs' \
   | grep -v 'crates/portal-ui/src/ui/theme.rs' | grep -v 'crates/portal-core/src/terminal/color.rs'
 
 # UI 图标字形残留——代码命中只允许四处白名单（input.rs ↑/↓ 键名渲染、

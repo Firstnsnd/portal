@@ -98,49 +98,41 @@ cargo build --release
 
 ## Architecture
 
+Cargo workspace, three crates — the GUI-toolkit boundary is compiler-enforced
+(`portal-core` declares no egui/eframe dependency):
+
 ```text
-src/
-├── main.rs              # Entry point, eframe::App update logic
-├── app/
-│   ├── mod.rs           # PortalApp struct and initialization
-│   └── tab_management.rs # Tab operations (add, split, close, detach)
+crates/portal-core/     # Domain core (library name: portal) — toolkit-free
+├── terminal/           # TerminalGrid, PTY sessions, VTE parsing, search index
+├── ssh/                # SSH session (russh), auth, port forwarding, agent
+├── sftp/               # SFTP browser, local browser, async transfers
+├── llm/                # Chat backends (OpenAI-compatible + Anthropic), SSE
+├── config/             # Host configuration, JSON persistence, keychain
+├── model/              # Shared domain state (tabs, panes, dialogs, replay)
+├── i18n/               # Internationalization (EN/ZH/JA/KO/ES/RU/FR)
+├── agent/              # AI agent runner, session-control wire types
+├── notify/ attention/ secret_store/ opener/ local_auth/ file_security/
+├── ui_port.rs          # The seam the GUI adapter implements (WindowToken, UiHost)
+└── repaint.rs          # Reader-thread wake callback
+crates/portal-ui/       # egui adapter + app orchestration
+├── app/                # PortalApp struct, tab/window management (no drawing)
 ├── ui/
-│   ├── views/           # View pages
-│   │   ├── hosts_view.rs    # Host list page
-│   │   ├── tunnel_view.rs   # SSH tunnels page
-│   │   ├── snippets_view.rs # Snippets page
-│   │   ├── keychain_view.rs # Keychain management page
-│   │   ├── sftp_view.rs     # SFTP file browser UI
-│   │   ├── settings_view.rs # Settings page
-│   │   ├── tab_view.rs      # Tab bar component
-│   │   ├── metrics_drawer.rs # Tools drawer (metrics/snippets/tunnels)
-│   │   ├── ai_drawer.rs     # AI chat drawer + draggable orb
-│   │   └── ai_markdown.rs   # Lightweight Markdown renderer for AI replies
-│   ├── state/           # UI state
-│   │   └── ai_chat.rs   # AI chat state, streaming buffer, system prompt
-│   ├── types/           # Shared UI types (AppView, sessions, dialogs)
-│   ├── theme.rs         # Color themes (dark and light)
-│   ├── i18n/            # Internationalization (EN/ZH/JA/KO/FR/ES/RU)
-│   ├── pane.rs          # Split pane layout
-│   ├── terminal/        # Terminal grid rendering
-│   ├── widgets.rs       # Reusable UI components
-│   └── tokens.rs        # Design tokens (spacing, sizing)
-├── terminal/
-│   ├── session.rs       # TerminalGrid, TerminalCell, PTY management
-│   └── mod.rs
-├── ssh/
-│   ├── session.rs       # SSH session (russh), async I/O
-│   └── mod.rs
-├── sftp/
-│   ├── session.rs       # SFTP browser, local browser, async transfers
-│   └── mod.rs
-├── llm/                 # Chat backends (OpenAI-compatible + Anthropic), SSE
-│   ├── stream.rs        # Streaming request dispatch and SSE parsing
-│   ├── openai.rs        # OpenAI-compatible chat-completion body building
-│   ├── anthropic.rs     # Anthropic Messages body building
-│   └── types.rs         # LlmConfig, LlmBackend, ChatMessage
-└── config/
-    └── mod.rs           # Host configuration, JSON persistence, keychain integration
+│   ├── views/          # View pages: hosts, tunnels, snippets, keychain,
+│   │                   # sftp_view, settings, tab bar, AI drawer, markdown
+│   ├── state/          # UI state (AI chat, streaming buffer)
+│   ├── types/          # Shared UI types (AppView, sessions, dialogs)
+│   ├── theme.rs        # Color themes (dark and light)
+│   ├── pane.rs         # Split pane layout
+│   ├── terminal/       # Terminal grid rendering
+│   ├── widgets.rs      # Reusable UI components
+│   ├── frame.rs        # eframe::App impl (frame loop, icon)
+│   └── tokens.rs       # Design tokens (spacing, sizing)
+├── ipc/                # Single-instance "open here" plumbing
+├── integration/        # OS file-manager context-menu actions
+└── update.rs           # Update check / download / apply
+src/                    # Binary (portal-app, binary name: portal)
+├── main.rs             # Composition root: CLI, IPC startup, run_native
+└── platform_hooks/     # Per-OS startup hooks (signals, Dock policy)
 ```
 
 ## Dependencies

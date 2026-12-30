@@ -509,7 +509,7 @@ impl PortalApp {
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
                         };
                         // Handle view actions
-                        self.handle_view_actions(view_actions, window_idx, ctx);
+                        self.handle_view_actions(view_actions, window_idx);
                     }
                     AppView::Sftp => {
                         let view_actions = {
@@ -529,7 +529,7 @@ impl PortalApp {
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
                         };
-                        self.handle_view_actions(view_actions, window_idx, ctx);
+                        self.handle_view_actions(view_actions, window_idx);
                     }
                     AppView::Keychain => {
                         let view_actions = {
@@ -549,7 +549,7 @@ impl PortalApp {
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
                         };
-                        self.handle_view_actions(view_actions, window_idx, ctx);
+                        self.handle_view_actions(view_actions, window_idx);
                     }
                     AppView::Settings => {
                         self.show_settings_view(ctx, ui, window_idx);
@@ -572,7 +572,7 @@ impl PortalApp {
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
                         };
-                        self.handle_view_actions(view_actions, window_idx, ctx);
+                        self.handle_view_actions(view_actions, window_idx);
                     }
                     AppView::History => {
                         let view_actions = {
@@ -592,7 +592,7 @@ impl PortalApp {
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
                         };
-                        self.handle_view_actions(view_actions, window_idx, ctx);
+                        self.handle_view_actions(view_actions, window_idx);
                     }
                     AppView::Replay => {
                         crate::ui::views::replay_view::render_replay_view(

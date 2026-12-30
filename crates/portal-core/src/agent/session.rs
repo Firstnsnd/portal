@@ -3,7 +3,7 @@
 //! Request channel between agent runner threads (producers) and the GUI
 //! (consumer, drained every frame). The agent asks; the GUI executes inside
 //! the window that hosts the requesting drawer and replies over the
-//! per-request oneshot. The static channel mirrors `crate::ipc`'s
+//! per-request oneshot. The static channel mirrors `portal_ui::ipc`'s
 //! `OnceLock`+`drain` pattern: runners live on plain threads and cannot touch
 //! GUI state, so all access is marshalled through here.
 //!

@@ -183,15 +183,34 @@ mod tests {
         }
     }
 
-    /// Every literal `.t()` / `.tf()` / `.tf2()` key used in the crate must be
-    /// registered in the matching table of every language — otherwise the
-    /// UI renders the "???" fallback (or a literal `key: arg`), which is how
-    /// `session_ended` slipped out as "???" on the local terminal overlay.
+    /// Every literal `.t()` / `.tf()` / `.tf2()` key used in the workspace
+    /// must be registered in the matching table of every language — otherwise
+    /// the UI renders the "???" fallback (or a literal `key: arg`), which is
+    /// how `session_ended` slipped out as "???" on the local terminal overlay.
+    /// The walk covers both crates: the tables live here (portal-core) but
+    /// nearly every key is used by the UI crate — a core-only walk went blind
+    /// in the workspace split.
     #[test]
     fn all_used_keys_exist_in_every_language_table() {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let mut files = Vec::new();
         collect_rs_files(&manifest.join("src"), &mut files);
+        // manifest = …/crates/portal-core; the UI crate is the sibling
+        // …/crates/portal-ui (join("..") would land inside portal-core).
+        let ui_src = manifest
+            .parent()
+            .expect("manifest has a parent")
+            .join("portal-ui/src");
+        collect_rs_files(&ui_src, &mut files);
+        // collect_rs_files ignores unreadable dirs, so a wrong sibling path
+        // would pass vacuously — pin the coverage instead.
+        assert!(
+            files
+                .iter()
+                .any(|f| f.to_string_lossy().contains("portal-ui")),
+            "i18n walk found {} files but none from the UI crate — sibling path broken",
+            files.len()
+        );
 
         let mut used_t = BTreeSet::new();
         let mut used_tf = BTreeSet::new();

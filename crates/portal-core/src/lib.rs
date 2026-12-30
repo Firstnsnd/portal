@@ -1,39 +1,27 @@
-//! # Portal - Modern Terminal Emulator
+//! # Portal core — the domain library behind the Portal terminal
 //!
-//! Portal is a cross-platform terminal emulator built with Rust and egui, inspired by Termius.
-//! It provides SSH, SFTP, and local terminal emulation with a modern GUI.
+//! Terminal emulation, SSH/SFTP, configuration, keychains, notifications —
+//! the GUI-toolkit-free half of the Portal app (the egui adapter and the
+//! views live in the separate `portal-ui` crate; the seam between the two
+//! is [`ui_port`] plus [`repaint`]).
 //!
-//! ## Features
-//!
-//! - **Multiple Tabs & Panes**: Split panes horizontally/vertically with drag-to-resize
-//! - **SSH Connections**: Password and SSH key authentication with secure credential storage
-//! - **SFTP File Browser**: Dual-panel local/remote file browser with drag-and-drop transfers
-//! - **System Keychain Integration**: Secure password and key storage (macOS Keychain,
-//!   Windows Credential Manager, Linux Secret Service)
-//! - **Multi-language Support**: English, Chinese, Japanese, Korean
-//! - **Broadcast Mode**: Type into multiple terminals simultaneously
-//! - **Detached Windows**: Open terminals in separate windows
-//!
-//! ## Architecture
-//!
-//! The application is structured into several modules:
+//! ## Modules
 //!
 //! - `terminal`: Terminal emulation, PTY handling, VTE parsing
 //! - `ssh`: SSH client with key-based and password authentication
 //! - `sftp`: SFTP file browser and transfer
 //! - `config`: Configuration management and keychain integration
-//! - `ui`: egui-based user interface
+//! - `model`: Domain state shared across windows (tabs, panes, dialogs)
+//! - `ui_port`: The toolkit-neutral seam the GUI adapter implements
 //!
 //! ## Dependencies
 //!
-//! - **egui / eframe**: Immediate mode GUI framework
 //! - **tokio**: Async runtime
 //! - **russh / russh-sftp**: SSH and SFTP protocols
 //! - **vte**: Terminal escape sequence parsing
-//! - **pty**: Unix PTY support
-//! - **keyring**: System keychain credential storage
+//! - **keyring**: System keychain credential storage (Linux backend)
 
-// Suppress warnings from objc crate macros (same as src/main.rs).
+// Suppress warnings from objc crate's macros.
 #![allow(unexpected_cfgs)]
 
 pub mod agent;

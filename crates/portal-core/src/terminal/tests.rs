@@ -2308,7 +2308,7 @@ mod duplicate_input_prevention_tests {
 // ===========================================================================
 // Headless replay harness — replays Claude Code's REAL captured bytes through
 // the real grid+resize pipeline so resize fixes can be verified end-to-end
-// without a human driving the GUI. Bytes in tests/fixtures/ were captured from
+// without a human driving the GUI. Bytes in fixtures/ (alongside this file) were captured from
 // an actual `claude` session (welcome frame + its SIGWINCH redraw).
 // ===========================================================================
 #[cfg(test)]
