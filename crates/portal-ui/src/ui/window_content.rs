@@ -1966,6 +1966,9 @@ impl PortalApp {
                             roster,
                             window: panel_ctx.window,
                             default_scope: panel_ctx.default_scope,
+                            // Wired to a real capture on the watcher path in
+                            // the UI commit; field lands first in core.
+                            terminal_digest: None,
                         };
                         begin_ai_turn(
                             llm_config,

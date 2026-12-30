@@ -379,6 +379,8 @@ pub fn t(key: &str) -> &'static str {
         "request_notification_permission" => "Solicitar permiso de notificaciones",
         "notification_permission_dev_hint" => "Las compilaciones de desarrollo van sin paquete: macOS no puede mostrar el diálogo de autorización y la app no aparece en Ajustes del sistema. Empaquetada como .app, el diálogo aparece en cuanto actives esta opción.",
         "open_notification_settings" => "Abrir la configuración de notificaciones del sistema",
+        "ai_terminal_context" => "Permitir que la IA vea el terminal",
+        "ai_terminal_context_desc" => "Incluye una instantánea del terminal enfocado (texto en pantalla, salida reciente, comandos terminados) en el prompt de la IA al enviar un mensaje. Solo se lee al enviar — nada se guarda. Desactívalo si prefieres que la IA nunca vea tu pantalla.",
         _ => "???",
     }
 }

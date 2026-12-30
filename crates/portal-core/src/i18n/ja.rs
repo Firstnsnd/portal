@@ -379,6 +379,8 @@ pub fn t(key: &str) -> &'static str {
         "request_notification_permission" => "通知権限をリクエスト",
         "notification_permission_dev_hint" => "開発ビルドは未バンドルのため、macOS は権限ダイアログを表示できず、システム設定にも表示されません。.app としてパッケージ化すれば、有効化した時点でシステムの承認ダイアログが表示されます。",
         "open_notification_settings" => "システムの通知設定を開く",
+        "ai_terminal_context" => "AIにターミナルを見せる",
+        "ai_terminal_context_desc" => "メッセージ送信時に、フォーカス中のターミナルのスナップショット（画面テキスト・最近の出力・完了コマンド）をAIプロンプトに含めます。送信時にのみ読み取られ、保存はされません。AIに画面を見せたくない場合はオフにしてください。",
         _ => "???",
     }
 }

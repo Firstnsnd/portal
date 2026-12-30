@@ -226,6 +226,9 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             roster: panel_ctx.roster.clone(),
             window: panel_ctx.window,
             default_scope: panel_ctx.default_scope,
+            // Commit 1 lands the field; the drawer's capture wiring follows in
+            // the UI commit.
+            terminal_digest: None,
         };
         begin_ai_turn(
             llm_config,

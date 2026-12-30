@@ -1426,6 +1426,14 @@ pub struct PortalSettings {
     /// Terminal long-command completions (OSC 133 shell integration).
     #[serde(default = "default_true")]
     pub job_notifications_terminal: bool,
+    /// Include a snapshot of the focused terminal (screen text, the
+    /// scrollback just above it, recently finished long jobs) in the AI
+    /// system prompt at send time. Privacy gate: the terminal is only ever
+    /// read for the message being sent — nothing is stored — but the
+    /// screen can contain text you typed (passwords, tokens), so it can be
+    /// switched off entirely.
+    #[serde(default = "default_true")]
+    pub ai_terminal_context: bool,
 }
 
 fn default_true() -> bool {
@@ -1467,6 +1475,7 @@ impl Default for PortalSettings {
             job_notifications_agent: true,
             job_notifications_transfers: true,
             job_notifications_terminal: true,
+            ai_terminal_context: true,
         }
     }
 }

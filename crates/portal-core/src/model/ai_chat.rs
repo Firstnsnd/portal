@@ -181,6 +181,11 @@ pub struct AgentContext {
     /// What an omitted file-tool `scope` means for this turn: the focused
     /// pane's host (remote for an SSH pane, local otherwise).
     pub default_scope: crate::agent::types::Scope,
+    /// Snapshot of the focused terminal (viewport text, scrollback tail,
+    /// finished long jobs) captured at send time — the agent's window onto
+    /// the screen. `None` when the privacy toggle is off, the session is
+    /// blank, or extraction failed; the prompt then simply omits the block.
+    pub terminal_digest: Option<crate::terminal::digest::TerminalDigest>,
 }
 
 impl std::fmt::Debug for AgentContext {
@@ -195,6 +200,10 @@ impl std::fmt::Debug for AgentContext {
             .field("roster", &self.roster)
             .field("window", &self.window)
             .field("default_scope", &self.default_scope)
+            .field(
+                "terminal_digest",
+                &self.terminal_digest.as_ref().map(|d| d.char_count()),
+            )
             .finish()
     }
 }
@@ -274,6 +283,9 @@ pub fn build_agent_system_prompt(ctx: &AgentContext) -> String {
         }
     }
     s.push_str(&crate::agent::session::roster_prompt_block(&ctx.roster));
+    if let Some(d) = &ctx.terminal_digest {
+        s.push_str(&crate::terminal::digest::prompt_block(d));
+    }
     s.push_str(
         "\nTool rules:\n\
          - Paths must be absolute.\n\
@@ -302,6 +314,7 @@ pub fn build_agent_system_prompt(ctx: &AgentContext) -> String {
 pub fn build_system_prompt(
     env: &ExecutionEnvironment,
     roster: &[crate::agent::session::SessionInfo],
+    terminal: Option<&crate::terminal::digest::TerminalDigest>,
 ) -> String {
     let location = match &env.host {
         Some(host) => format!("connected to remote host {host}"),
@@ -337,6 +350,9 @@ pub fn build_system_prompt(
         cwd = cwd,
     );
     s.push_str(&crate::agent::session::roster_prompt_block(roster));
+    if let Some(d) = terminal {
+        s.push_str(&crate::terminal::digest::prompt_block(d));
+    }
     s
 }
 
@@ -350,7 +366,10 @@ fn mode_capabilities(agent_mode: bool, ctx: &AgentContext) -> (Vec<ToolSpec>, St
             build_agent_system_prompt(ctx),
         )
     } else {
-        (Vec::new(), build_system_prompt(&ctx.env, &ctx.roster))
+        (
+            Vec::new(),
+            build_system_prompt(&ctx.env, &ctx.roster, ctx.terminal_digest.as_ref()),
+        )
     }
 }
 
@@ -422,6 +441,7 @@ mod tests {
             roster: Vec::new(),
             window: crate::ui_port::WindowToken(0xA11),
             default_scope: crate::agent::types::Scope::Local,
+            terminal_digest: None,
         }
     }
 
@@ -456,7 +476,7 @@ mod tests {
     #[test]
     fn system_prompt_embeds_local_environment() {
         let env = ExecutionEnvironment::local();
-        let prompt = build_system_prompt(&env, &[]);
+        let prompt = build_system_prompt(&env, &[], None);
         // OS, arch, shell, and working directory should all be described.
         assert!(prompt.contains(&env.os));
         assert!(prompt.contains(&env.arch));
@@ -481,7 +501,7 @@ mod tests {
             cwd: "/home/alice".to_string(),
             host: Some("alice@prod-01".to_string()),
         };
-        let prompt = build_system_prompt(&env, &[]);
+        let prompt = build_system_prompt(&env, &[], None);
         assert!(prompt.contains("Linux"));
         assert!(prompt.contains("x86_64"));
         assert!(prompt.contains("bash"));
@@ -516,7 +536,10 @@ mod tests {
         let (tools, prompt) = mode_capabilities(false, &ctx);
         assert!(tools.is_empty(), "chat mode must advertise no tools");
         // The chat prompt is the command-assistant one (env + code blocks).
-        assert_eq!(prompt, build_system_prompt(&ctx.env, &ctx.roster));
+        assert_eq!(
+            prompt,
+            build_system_prompt(&ctx.env, &ctx.roster, ctx.terminal_digest.as_ref())
+        );
         assert!(prompt.contains("```sh"));
         // Empty roster → no roster block.
         assert!(!prompt.contains("Addressing contract"));
@@ -526,7 +549,7 @@ mod tests {
     fn system_prompt_grounds_session_ids_from_roster() {
         let mut ctx = agent_ctx();
         ctx.roster = vec![roster_row(7, 3, true)];
-        let prompt = build_system_prompt(&ctx.env, &ctx.roster);
+        let prompt = build_system_prompt(&ctx.env, &ctx.roster, ctx.terminal_digest.as_ref());
         assert!(prompt.contains("tab 7 \"Terminal 7\" [active]"));
         assert!(prompt.contains("session 3"));
         assert!(prompt.contains("never guess or invent ids"));
@@ -614,6 +637,49 @@ mod tests {
         assert!(p.contains("prod-01"));
         assert!(p.contains("no SFTP endpoint"));
         assert!(p.contains("report that instead of writing to the local machine"));
+    }
+
+    #[test]
+    fn both_prompts_render_terminal_digest_block() {
+        let digest = crate::terminal::digest::TerminalDigest {
+            viewport: "vaniot@mac ~ % cargo test".to_string(),
+            tail: "warning: unused import".to_string(),
+            jobs: vec![crate::terminal::digest::JobSummary {
+                exit_code: Some(0),
+                ran: std::time::Duration::from_secs(125),
+                finished_ago: std::time::Duration::from_secs(240),
+            }],
+        };
+        // Agent prompt: the block rides AgentContext.
+        let mut ctx = agent_ctx();
+        // The ordering assertion needs a roster block to anchor against
+        // (agent_ctx() ships an empty roster → no roster section).
+        ctx.roster = vec![roster_row(7, 3, true)];
+        ctx.terminal_digest = Some(digest.clone());
+        let agent_p = build_agent_system_prompt(&ctx);
+        assert!(agent_p.contains("Focused terminal snapshot"));
+        assert!(agent_p.contains("vaniot@mac ~ % cargo test"));
+        assert!(agent_p.contains("- exit code 0, ran 2m 05s, finished 4m 00s ago"));
+        // The block lands after the roster section.
+        let roster_at = agent_p.find("Addressing contract").expect("roster present");
+        let digest_at = agent_p
+            .find("Focused terminal snapshot")
+            .expect("digest present");
+        assert!(digest_at > roster_at);
+        // Chat prompt: the block is the third parameter.
+        let chat_p = build_system_prompt(&ctx.env, &ctx.roster, Some(&digest));
+        assert!(chat_p.contains("Focused terminal snapshot"));
+        assert!(chat_p.contains("Scrollback just above the screen"));
+    }
+
+    #[test]
+    fn no_digest_renders_no_block() {
+        let ctx = agent_ctx();
+        assert!(ctx.terminal_digest.is_none());
+        let agent_p = build_agent_system_prompt(&ctx);
+        assert!(!agent_p.contains("Focused terminal snapshot"));
+        let chat_p = build_system_prompt(&ctx.env, &ctx.roster, None);
+        assert!(!chat_p.contains("Focused terminal snapshot"));
     }
 
     #[test]

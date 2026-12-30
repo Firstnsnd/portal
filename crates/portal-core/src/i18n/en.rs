@@ -397,6 +397,8 @@ pub fn t(key: &str) -> &'static str {
         "request_notification_permission" => "Request notification permission",
         "notification_permission_dev_hint" => "Dev builds run unbundled: macOS can't show the grant prompt, and the app doesn't appear in system settings. Packaged as an .app, the prompt appears as soon as you enable this.",
         "open_notification_settings" => "Open system notification settings",
+        "ai_terminal_context" => "Let the AI see the terminal",
+        "ai_terminal_context_desc" => "Include a snapshot of the focused terminal (screen text, recent output, finished commands) in the AI prompt when you send a message. Read only when sending — nothing is stored. Turn off if you prefer the AI never sees your screen.",
         _ => "???",
     }
 }

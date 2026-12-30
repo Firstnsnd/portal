@@ -318,6 +318,32 @@ impl SessionKind {
         }
     }
 
+    /// The session's OSC 133 job tracker (shared with the reader thread).
+    /// The AI digest path needs the Arc itself (not a drained snapshot) so a
+    /// watcher thread can peek recent jobs long after the arming frame.
+    pub fn jobs_tracker(&self) -> Arc<Mutex<crate::terminal::jobs::JobTracker>> {
+        match self {
+            SessionKind::Local(real, _) => Arc::clone(&real.jobs),
+            SessionKind::Ssh(ssh, _, _) => Arc::clone(&ssh.jobs),
+        }
+    }
+
+    /// Snapshot this session's terminal for the AI prompt: live viewport
+    /// text, scrollback tail, recently finished long jobs. `None` when the
+    /// screen/tail/jobs are all empty or a lock is poisoned — a blank
+    /// session contributes no prompt block at all. Read-only and brief:
+    /// the grid lock is held only for the extraction.
+    pub fn capture_terminal_digest(
+        &self,
+        now: std::time::Instant,
+    ) -> Option<crate::terminal::digest::TerminalDigest> {
+        let grid = match self {
+            SessionKind::Local(s, _) => Arc::clone(&s.grid),
+            SessionKind::Ssh(s, _, _) => Arc::clone(&s.grid),
+        };
+        crate::terminal::digest::capture_from_arcs(&grid, &self.jobs_tracker(), now)
+    }
+
     /// Whether this pane is an SSH session. The agent's file tools default
     /// to the remote scope for an SSH pane's host even while its SFTP
     /// channel is still opening — an omitted-scope call then fails cleanly
@@ -945,6 +971,35 @@ mod tests {
         s.last_cols = cols;
         s.last_rows = rows;
         s
+    }
+
+    #[test]
+    fn capture_terminal_digest_reads_the_focused_grid() {
+        // dead_placeholder gives a session-shaped SessionKind::Local with a
+        // real (empty) grid and NO PTY/reader thread — a live shell would
+        // race its prompt into the cells and flake both assertions.
+        let real = RealPtySession::dead_placeholder(12, 3);
+        {
+            let mut g = real.grid.lock().unwrap();
+            for (row, cells) in g.cells.iter_mut().enumerate() {
+                // One visible char per row; the rest of each row stays blank
+                // and must trim away.
+                cells[0].c = (b'a' + row as u8) as char;
+            }
+        }
+        let kind = SessionKind::Local(real, "/bin/sh".to_string());
+        let d = kind
+            .capture_terminal_digest(Instant::now())
+            .expect("visible cells must produce a digest");
+        assert_eq!(d.viewport, "a\nb\nc");
+
+        // Blank screen, empty scrollback, no finished jobs → no digest, no
+        // prompt block for an untouched session.
+        let blank = SessionKind::Local(
+            RealPtySession::dead_placeholder(12, 3),
+            "/bin/sh".to_string(),
+        );
+        assert!(blank.capture_terminal_digest(Instant::now()).is_none());
     }
 
     /// ROOT-CAUSE regression: the grid and the PTY must NEVER diverge. If the

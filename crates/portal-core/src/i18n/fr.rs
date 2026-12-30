@@ -379,6 +379,8 @@ pub fn t(key: &str) -> &'static str {
         "request_notification_permission" => "Demander l'autorisation de notification",
         "notification_permission_dev_hint" => "Les builds de développement ne sont pas packagés : macOS ne peut pas afficher la boîte de dialogue d'autorisation et l'app n'apparaît pas dans Réglages Système. Une fois packagée en .app, la boîte apparaît dès l'activation de cette option.",
         "open_notification_settings" => "Ouvrir les réglages de notification du système",
+        "ai_terminal_context" => "Laisser l'IA voir le terminal",
+        "ai_terminal_context_desc" => "Inclut un instantané du terminal au premier plan (texte à l'écran, sortie récente, commandes terminées) dans le prompt de l'IA à l'envoi d'un message. Lu uniquement à l'envoi — rien n'est conservé. Désactivez si vous préférez que l'IA ne voie jamais votre écran.",
         _ => "???",
     }
 }

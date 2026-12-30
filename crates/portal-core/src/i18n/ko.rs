@@ -379,6 +379,8 @@ pub fn t(key: &str) -> &'static str {
         "request_notification_permission" => "알림 권한 요청",
         "notification_permission_dev_hint" => "개발 빌드는 번들링되지 않아 macOS가 권한 대화상자를 표시할 수 없고 시스템 설정에도 나타나지 않습니다. .app으로 패키징하면 이 옵션을 켜는 즉시 시스템 승인 대화상자가 나타납니다.",
         "open_notification_settings" => "시스템 알림 설정 열기",
+        "ai_terminal_context" => "AI가 터미널 보기 허용",
+        "ai_terminal_context_desc" => "메시지를 보낼 때 포커스된 터미널의 스냅샷(화면 텍스트, 최근 출력, 완료된 명령)을 AI 프롬프트에 포함합니다. 전송 시에만 읽히며 저장되지 않습니다. AI가 화면을 보지 못하게 하려면 끄세요.",
         _ => "???",
     }
 }

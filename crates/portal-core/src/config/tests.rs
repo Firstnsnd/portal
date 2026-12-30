@@ -597,4 +597,12 @@ mod tests {
         assert!(resolved.username.is_none());
         assert!(resolved.password.is_none());
     }
+
+    #[test]
+    fn ai_terminal_context_defaults_on() {
+        // Missing key → serde default → ON. The privacy gate exists so users
+        // can switch the terminal snapshot off, not so upgrades start silent.
+        let parsed: PortalSettings = serde_json::from_str("{}").unwrap();
+        assert!(parsed.ai_terminal_context);
+    }
 }

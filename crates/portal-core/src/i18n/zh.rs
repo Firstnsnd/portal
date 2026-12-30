@@ -397,6 +397,8 @@ pub fn t(key: &str) -> &'static str {
         "request_notification_permission" => "请求通知权限",
         "notification_permission_dev_hint" => "开发构建未打包为 .app:macOS 无法弹出授权提示,应用也不会出现在系统设置中。打包后开启此开关即会直接弹出系统授权框。",
         "open_notification_settings" => "打开系统通知设置",
+        "ai_terminal_context" => "让 AI 看到终端内容",
+        "ai_terminal_context_desc" => "发送消息时,将当前终端的快照(屏幕文本、最近输出、已完成的命令)附入 AI 提示词。仅在发送时读取,不做任何存储。若不希望 AI 看到你的屏幕,可关闭此功能。",
         _ => "???",
     }
 }

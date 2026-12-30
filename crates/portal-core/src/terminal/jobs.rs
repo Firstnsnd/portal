@@ -28,6 +28,13 @@ pub const MIN_JOB_DURATION: Duration = Duration::from_secs(10);
 /// (dropping the oldest keeps the most recent — the ones still on screen).
 const FINISHED_QUEUE_CAP: usize = 16;
 
+/// Bounded log of recent long jobs for the AI terminal digest
+/// ([`JobTracker::recent_finished`]). Never drained — the notification
+/// poll drains [`JobTracker::finished`] every frame, so a digest peek at
+/// send time would almost always see it empty; this second log survives
+/// the poll so the AI still sees what finished minutes ago.
+const RECENT_QUEUE_CAP: usize = 5;
+
 /// One completed long-running command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FinishedJob {
@@ -53,6 +60,9 @@ impl FinishedJob {
 pub struct JobTracker {
     running_since: Option<Instant>,
     finished: VecDeque<FinishedJob>,
+    /// Never drained; peeked by the AI terminal digest. See
+    /// [`RECENT_QUEUE_CAP`].
+    recent: VecDeque<FinishedJob>,
 }
 
 impl JobTracker {
@@ -101,11 +111,27 @@ impl JobTracker {
             finished_at,
             exit_code,
         });
+        if self.recent.len() >= RECENT_QUEUE_CAP {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(FinishedJob {
+            started_at,
+            finished_at,
+            exit_code,
+        });
     }
 
     /// Drain completions for the UI's per-frame poll.
     pub fn take_finished(&mut self) -> Vec<FinishedJob> {
         self.finished.drain(..).collect()
+    }
+
+    /// Peek the most recent long jobs, oldest first, without consuming
+    /// anything (the notification poll owns `finished`'s drain). Takes
+    /// `&self` on purpose: a `&mut self` here would invite a draining
+    /// implementation later and silently starve the digest.
+    pub fn recent_finished(&self, max: usize) -> Vec<FinishedJob> {
+        self.recent.iter().rev().take(max).rev().copied().collect()
     }
 
     /// State-machine visibility for the parse-path tests (the byte-level
@@ -223,5 +249,60 @@ mod tests {
             done.last().unwrap().exit_code,
             Some((FINISHED_QUEUE_CAP + 3) as i64)
         );
+    }
+
+    #[test]
+    fn recent_finished_peeks_without_consuming() {
+        let mut t = JobTracker::new();
+        let t0 = Instant::now();
+        t.on_command_start(t0);
+        t.on_command_end(t0 + secs(30), Some(0));
+        t.on_command_start(t0 + secs(60));
+        t.on_command_end(t0 + secs(120), Some(1));
+        // Peeking twice returns the same jobs (oldest first).
+        let first = t.recent_finished(5);
+        let second = t.recent_finished(5);
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].exit_code, Some(0));
+        assert_eq!(first[1].exit_code, Some(1));
+        // The notification poll drains `finished`, but `recent` survives it —
+        // a digest peek at send time must still see what already drained.
+        assert_eq!(t.take_finished().len(), 2);
+        assert_eq!(t.recent_finished(5).len(), 2);
+    }
+
+    #[test]
+    fn recent_finished_caps_dropping_the_oldest() {
+        let mut t = JobTracker::new();
+        let t0 = Instant::now();
+        for i in 0..(RECENT_QUEUE_CAP + 3) as u64 {
+            let start = t0 + secs(i * 100);
+            t.on_command_start(start);
+            t.on_command_end(start + secs(20), Some(i as i64));
+        }
+        let recent = t.recent_finished(usize::MAX);
+        assert_eq!(recent.len(), RECENT_QUEUE_CAP);
+        // Oldest dropped → first surviving exit code is 3.
+        assert_eq!(recent[0].exit_code, Some(3));
+        assert_eq!(
+            recent.last().unwrap().exit_code,
+            Some((RECENT_QUEUE_CAP + 2) as i64)
+        );
+    }
+
+    #[test]
+    fn recent_finished_honors_max() {
+        let mut t = JobTracker::new();
+        let t0 = Instant::now();
+        for i in 0..3i64 {
+            let start = t0 + secs(i as u64 * 100);
+            t.on_command_start(start);
+            t.on_command_end(start + secs(20), Some(i));
+        }
+        let recent = t.recent_finished(1);
+        assert_eq!(recent.len(), 1);
+        // max takes the NEWEST jobs, still oldest-first within the slice.
+        assert_eq!(recent[0].exit_code, Some(2));
     }
 }
