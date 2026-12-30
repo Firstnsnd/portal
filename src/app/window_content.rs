@@ -245,11 +245,12 @@ impl PortalApp {
 
         // ── Poll session notifications ──
         {
-            let window = &mut self.windows[window_idx];
-            for tab in &window.tabs {
+            let m = &mut self.windows[window_idx].m;
+            let (tabs, notifications) = (&m.tabs, &mut m.notifications);
+            for tab in tabs {
                 for session in &tab.sessions {
                     let new_notifications = session.kind.drain_notifications();
-                    window.notifications.extend(new_notifications);
+                    notifications.extend(new_notifications);
                 }
             }
         }
@@ -413,12 +414,13 @@ impl PortalApp {
                         ctx.data_mut(|d| *d.get_temp_mut_or_default::<bool>(more_menu_id));
 
                     let window = &mut self.windows[window_idx];
+                    let m = &mut window.m;
                     let action = render_tab_bar(
                         ui,
                         ctx,
-                        &window.tabs,
-                        window.active_tab,
-                        &mut window.tab_drag,
+                        &m.tabs,
+                        m.active_tab,
+                        &mut m.tab_drag,
                         &self.theme,
                         &self.language,
                         &mut showmore_menu_id,
@@ -1486,9 +1488,10 @@ impl PortalApp {
                             }
                             if chip.clicked() {
                                 let w = &mut self.windows[window_idx];
+                                let at = w.active_tab;
                                 if let Some(s) = w
                                     .tabs
-                                    .get_mut(w.active_tab)
+                                    .get_mut(at)
                                     .and_then(|t| t.sessions.get_mut(t.focused_session))
                                 {
                                     if transfer.is_active() {
@@ -1570,7 +1573,8 @@ impl PortalApp {
         let pane_result = {
             let window = &mut self.windows[window_idx];
             let ai_composer_id = window.ai_composer_id();
-            let tab = &mut window.tabs[active];
+            let m = &mut window.m;
+            let tab = &mut m.tabs[active];
             // The AI composer's TextEdit must be able to hold keyboard
             // focus; while it does, the terminal panes stand down from
             // re-claiming focus every frame (see render_terminal_session).
@@ -1587,9 +1591,9 @@ impl PortalApp {
                 focused,
                 ai_composer_holds_focus,
                 tab.broadcast_enabled,
-                &mut window.ime_composing,
-                &mut window.ime_preedit,
-                &mut window.key_char_suppress,
+                &mut m.ime_composing,
+                &mut m.ime_preedit,
+                &mut m.key_char_suppress,
                 can_close,
                 &self.theme,
                 self.settings.font_size,
@@ -1900,9 +1904,10 @@ impl PortalApp {
             if submitted && !remote.is_empty() {
                 let dir = config::zmodem_download_dir();
                 let window = &mut self.windows[window_idx];
+                let at = window.active_tab;
                 if let Some(session) = window
                     .tabs
-                    .get_mut(window.active_tab)
+                    .get_mut(at)
                     .and_then(|t| t.sessions.get_mut(t.focused_session))
                 {
                     if let Err(e) = session.kind.start_zmodem_download(&remote, &dir) {
@@ -1944,8 +1949,9 @@ impl PortalApp {
         // owner (gate_reconnect bounds-checks every index itself).
         let queued_reconnect = {
             let window = &mut self.windows[window_idx];
-            if window.active_tab < window.tabs.len() {
-                let tab = &mut window.tabs[window.active_tab];
+            let at = window.active_tab;
+            if at < window.tabs.len() {
+                let tab = &mut window.tabs[at];
                 let focused = tab.focused_session;
                 std::mem::take(&mut tab.pending_ai_reconnect).then_some(focused)
             } else {
@@ -1961,10 +1967,11 @@ impl PortalApp {
             );
         }
         let window = &mut self.windows[window_idx];
-        if window.active_tab >= window.tabs.len() {
+        let at = window.active_tab;
+        if at >= window.tabs.len() {
             return;
         }
-        let tab = &mut window.tabs[window.active_tab];
+        let tab = &mut window.tabs[at];
         let prev_offset = tab.ai_chat.lock().map(|s| s.orb_offset).unwrap_or_default();
         // Hide the orb while the drawer is open (it overlaps the drawer area and
         // its Foreground Area would otherwise steal the drawer's input).

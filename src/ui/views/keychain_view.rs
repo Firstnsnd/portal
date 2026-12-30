@@ -483,13 +483,14 @@ pub fn render_credential_drawer(
                             // Password type fields
                             if window.credential_dialog.cred_type == crate::ui::types::dialogs::CredentialTypeChoice::Password {
                                 // Username + Password in same row
+                                let dialog = &mut window.credential_dialog;
                                 widgets::form_field_2col_mixed(
                                     ui,
                                     cx.language.t("username"), true,
-                                    &mut window.credential_dialog.username,
+                                    &mut dialog.username,
                                     cx.language.t("username_hint"), 125.0,
                                     cx.language.t("password"), true,
-                                    &mut window.credential_dialog.password,
+                                    &mut dialog.password,
                                     cx.language.t("password_hint"), 125.0,
                                     cx.theme
                                 );

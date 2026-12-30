@@ -5,13 +5,9 @@
 
 use crate::ui::types::sftp_types::SftpPanel;
 
-/// A single entry in a drag payload.
-#[derive(Clone)]
-pub struct DragEntry {
-    pub full_path: String,
-    pub entry_name: String,
-    pub is_dir: bool,
-}
+// Domain clipboard/drag-entry types moved to the lib (`portal::model::sftp_types`);
+// these re-exports keep the old paths working.
+pub use portal::model::sftp_types::{DragEntry, SftpClipboard};
 
 /// Drag-and-drop payload for SFTP panel file transfers (supports multi-select).
 #[derive(Clone)]
@@ -39,15 +35,6 @@ pub enum SelectionAction {
 pub struct MoveToDirRequest {
     pub source_entries: Vec<DragEntry>,
     pub target_dir: String,
-}
-
-/// App-internal file clipboard: a snapshot taken at copy time. `origin` and
-/// the entry paths are frozen then, so navigating elsewhere or toggling a
-/// panel between local/remote afterwards doesn't change where a paste routes.
-#[derive(Clone)]
-pub struct SftpClipboard {
-    pub origin: SftpPanel,
-    pub entries: Vec<DragEntry>,
 }
 
 /// Keyboard shortcut request raised by `render_file_panel` (⌘C/⌘V on the

@@ -428,16 +428,17 @@ pub fn render_snippet_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &m
                         .inner_margin(egui::Margin::symmetric(widgets::FORM_LEFT_MARGIN, 0.0))
                         .show(ui, |ui| {
                             // Name + Group in same row
+                            let state = &mut window.snippet_view_state;
                             widgets::form_field_2col(
                                 ui,
                                 cx.language.t("name"),
                                 true,
-                                &mut window.snippet_view_state.new_name,
+                                &mut state.new_name,
                                 cx.language.t("snippet_name_hint"),
                                 170.0,
                                 cx.language.t("group"),
                                 false,
-                                &mut window.snippet_view_state.new_group,
+                                &mut state.new_group,
                                 cx.language.t("snippet_default_group"),
                                 120.0,
                                 cx.theme,

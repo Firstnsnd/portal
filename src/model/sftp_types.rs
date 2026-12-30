@@ -104,6 +104,23 @@ impl SftpEmbeddedEditor {
     }
 }
 
+/// A single entry in a drag payload.
+#[derive(Clone)]
+pub struct DragEntry {
+    pub full_path: String,
+    pub entry_name: String,
+    pub is_dir: bool,
+}
+
+/// App-internal file clipboard: a snapshot taken at copy time. `origin` and
+/// the entry paths are frozen then, so navigating elsewhere or toggling a
+/// panel between local/remote afterwards doesn't change where a paste routes.
+#[derive(Clone)]
+pub struct SftpClipboard {
+    pub origin: SftpPanel,
+    pub entries: Vec<DragEntry>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

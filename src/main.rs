@@ -240,7 +240,8 @@ impl eframe::App for PortalApp {
             // Poll right panel SFTP browser
             let mut pending_content: Option<(String, Vec<u8>)> = None;
             let mut pending_too_large: Option<(String, u64)> = None;
-            if let Some(ref mut browser) = window.sftp_browser {
+            let m = &mut window.m;
+            if let Some(ref mut browser) = m.sftp_browser {
                 if browser.transfer.is_some() {
                     sftp_active = true;
                 }
@@ -249,7 +250,7 @@ impl eframe::App for PortalApp {
                 browser.poll();
                 // Auto-refresh local browser after download completes
                 if had_transfer && browser.transfer.is_none() && was_download {
-                    window.local_browser_right.refresh_background();
+                    m.local_browser_right.refresh_background();
                 }
                 // Park async editor reads; delivered after the borrow ends.
                 pending_content = browser.pending_file_content.take();
@@ -274,7 +275,8 @@ impl eframe::App for PortalApp {
             // Poll left panel SFTP browser
             let mut pending_content: Option<(String, Vec<u8>)> = None;
             let mut pending_too_large: Option<(String, u64)> = None;
-            if let Some(ref mut browser) = window.sftp_browser_left {
+            let m = &mut window.m;
+            if let Some(ref mut browser) = m.sftp_browser_left {
                 if browser.transfer.is_some() {
                     sftp_active = true;
                 }
@@ -283,7 +285,7 @@ impl eframe::App for PortalApp {
                 browser.poll();
                 // Auto-refresh local browser after download completes
                 if had_transfer && browser.transfer.is_none() && was_download {
-                    window.local_browser_left.refresh_background();
+                    m.local_browser_left.refresh_background();
                 }
                 // Park async editor reads; delivered after the borrow ends.
                 pending_content = browser.pending_file_content.take();

@@ -719,16 +719,17 @@ pub fn render_add_host_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &
                             ui.add_space(widgets::SPACING_FIELD);
 
                             // Host + Port in same row
+                            let dialog = &mut window.add_host_dialog;
                             widgets::form_field_2col(
                                 ui,
                                 cx.language.t("host_ip"),
                                 true,
-                                &mut window.add_host_dialog.host,
+                                &mut dialog.host,
                                 cx.language.t("host_ip_hint"),
                                 170.0,
                                 cx.language.t("port"),
                                 true,
-                                &mut window.add_host_dialog.port,
+                                &mut dialog.port,
                                 cx.language.t("port_hint"),
                                 80.0,
                                 cx.theme,
@@ -736,16 +737,17 @@ pub fn render_add_host_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &
                             ui.add_space(widgets::SPACING_FIELD);
 
                             // Username + Group in same row
+                            let dialog = &mut window.add_host_dialog;
                             widgets::form_field_2col(
                                 ui,
                                 cx.language.t("username"),
                                 true,
-                                &mut window.add_host_dialog.username,
+                                &mut dialog.username,
                                 cx.language.t("username_hint"),
                                 125.0,
                                 cx.language.t("group"),
                                 false,
-                                &mut window.add_host_dialog.group,
+                                &mut dialog.group,
                                 cx.language.t("group_hint"),
                                 125.0,
                                 cx.theme,
@@ -1595,11 +1597,10 @@ pub fn render_add_host_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &
         if !missing.is_empty() {
             window.add_host_dialog.error =
                 cx.language.tf("required_fields_error", &missing.join(", "));
+            let error = window.add_host_dialog.error.clone();
             window
                 .notifications
-                .push(crate::ssh::AppNotification::warning(
-                    window.add_host_dialog.error.clone(),
-                ));
+                .push(crate::ssh::AppNotification::warning(error));
             return;
         }
 

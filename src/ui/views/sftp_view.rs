@@ -1498,10 +1498,11 @@ pub fn render_sftp_view(
         // Directory-transfer completion: surface the failure tally as the
         // shared error dialog (shown once; skipped-only completions are
         // routine and stay silent).
-        let summary_dialog = window
+        let m = &mut window.m;
+        let summary_dialog = m
             .sftp_browser
             .iter_mut()
-            .chain(window.sftp_browser_left.iter_mut())
+            .chain(m.sftp_browser_left.iter_mut())
             .find_map(|b| b.take_completed_summary().map(|s| (s, b)));
         if let Some((summary, _)) = summary_dialog {
             window.sftp_error_dialog = Some(SftpErrorDialog {

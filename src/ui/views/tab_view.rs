@@ -181,7 +181,7 @@ fn render_tabs_inner(
 
         tab_drag.ensure_size(tabs.len());
         let current_time = ctx.input(|i| i.time);
-        let tab_width = tab_drag.ghost_size.x.max(100.0);
+        let tab_width = tab_drag.ghost_size.0.max(100.0);
 
         // Calculate target offsets for drag animation
         if let (Some(source), Some(target)) = (tab_drag.source_index, tab_drag.target_index) {
@@ -334,7 +334,7 @@ fn render_tabs_inner(
 
             if sense_resp.drag_started() {
                 tab_drag.source_index = Some(i);
-                tab_drag.ghost_size = tab_rect.size();
+                tab_drag.ghost_size = (tab_rect.size().x, tab_rect.size().y);
                 tab_drag.ghost_title = focused_session_title(tab);
                 tab_drag.target_index = None;
                 tab_drag.is_merge = false;
@@ -485,7 +485,8 @@ fn render_tabs_inner(
                 }
 
                 // Draw ghost tab
-                let ghost_rect = egui::Rect::from_center_size(pos, tab_drag.ghost_size);
+                let ghost_size = egui::vec2(tab_drag.ghost_size.0, tab_drag.ghost_size.1);
+                let ghost_rect = egui::Rect::from_center_size(pos, ghost_size);
                 let painter = ctx.layer_painter(egui::LayerId::new(
                     egui::Order::Middle,
                     egui::Id::new("tab_ghost"),

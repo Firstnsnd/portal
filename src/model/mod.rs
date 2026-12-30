@@ -22,3 +22,8 @@ pub use sftp_types::SftpPanel;
 // owner-gate authorization flow)
 pub mod ai_chat;
 pub mod owner_gate;
+
+// Pane tree, workspace tab, per-window domain state, replay playback engine
+pub mod pane;
+pub mod replay;
+pub mod window;
