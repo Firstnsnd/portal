@@ -19,9 +19,9 @@ pub(crate) struct AgentPanelContext {
     pub remote_host: Option<String>,
     /// Roster of this window's tabs/sessions (AI addressing grounding).
     pub roster: Vec<crate::agent::session::SessionInfo>,
-    /// This window's viewport id — the token session-control requests are
-    /// bound to.
-    pub window: egui::ViewportId,
+    /// This window's opaque token — session-control requests are bound to
+    /// it (`crate::ui_port::WindowToken`).
+    pub window: crate::ui_port::WindowToken,
     /// Call-time resolution of the focused SSH pane's SFTP endpoint — the
     /// agent's remote file store waits out a still-connecting session
     /// through it. `None` for local panes.
@@ -87,7 +87,7 @@ pub(crate) fn agent_panel_context(window: &AppWindow) -> AgentPanelContext {
         remote_state: None,
         exec_status: ExecEnvStatus::Local,
         roster: crate::app::ai_session_bridge::session_roster(window),
-        window: window.viewport_id,
+        window: window.token(),
         default_scope: crate::agent::types::Scope::Local,
     };
     match focused {

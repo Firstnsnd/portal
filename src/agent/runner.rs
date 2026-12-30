@@ -127,10 +127,10 @@ pub struct AgentEnv {
     /// empty list: the request builders then degrade any tool-carrying
     /// history to plain text echoes (see `llm::types::degrade_tool_history`).
     pub tools: Vec<ToolSpec>,
-    /// The window hosting the drawer that spawned this run — the token
-    /// every session request is bound to (the bridge refuses requests for
-    /// other windows).
-    pub window: egui::ViewportId,
+    /// The window hosting the drawer that spawned this run — the opaque
+    /// token every session request is bound to (the bridge refuses requests
+    /// for other windows).
+    pub window: crate::ui_port::WindowToken,
     /// Session-request sender (see [`SessionSender`]); `None` = the static
     /// channel.
     pub session_tx: Option<SessionSender>,
@@ -921,7 +921,7 @@ mod tests {
             default_scope: Scope::Local,
             system_prompt: "sys".to_string(),
             tools: tool_specs(),
-            window: egui::ViewportId(egui::Id::new("runner-test-window")),
+            window: crate::ui_port::WindowToken(0xC01),
             session_tx: None,
         }
     }
@@ -1560,7 +1560,7 @@ mod tests {
             default_scope: Scope::Local,
             system_prompt: "sys".to_string(),
             tools: Vec::new(), // chat mode
-            window: egui::ViewportId(egui::Id::new("chat-test-window")),
+            window: crate::ui_port::WindowToken(0xC02),
             session_tx: None,
         };
         let mut p = RecordTools(Vec::new());

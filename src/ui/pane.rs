@@ -458,6 +458,15 @@ impl AppWindow {
         egui::Id::new("ai_composer").with(self.viewport_id)
     }
 
+    /// Opaque token for the port surface (`crate::ui_port`): agent
+    /// session-control requests and notification activations name this
+    /// window by it. Derived from the viewport id — egui keeps the only
+    /// stored identity, and the u64 key matches the one already stamped
+    /// into `notify::Activation.viewport_key`.
+    pub fn token(&self) -> crate::ui_port::WindowToken {
+        crate::ui_port::WindowToken(self.viewport_id.0.value())
+    }
+
     /// Deliver an async remote file read to the embedded editor that
     /// requested it. Safe no-op when the editor was closed (or replaced by
     /// another file) mid-flight.

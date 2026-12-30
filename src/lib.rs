@@ -49,3 +49,4 @@ pub mod secret_store;
 pub mod sftp;
 pub mod ssh;
 pub mod terminal;
+pub mod ui_port;

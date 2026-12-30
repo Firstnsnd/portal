@@ -81,11 +81,7 @@ impl PortalApp {
 
     fn handle_session_request(&mut self, _ctx: &egui::Context, req: SessionRequest) {
         let window_token = req.window();
-        let Some(win_idx) = self
-            .windows
-            .iter()
-            .position(|w| w.viewport_id == window_token)
-        else {
+        let Some(win_idx) = self.windows.iter().position(|w| w.token() == window_token) else {
             let err = "the window that hosts this AI drawer is closed; start a new request from an open window".to_string();
             answer(req, err);
             return;

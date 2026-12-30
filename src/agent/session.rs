@@ -7,10 +7,10 @@
 //! `OnceLock`+`drain` pattern: runners live on plain threads and cannot touch
 //! GUI state, so all access is marshalled through here.
 //!
-//! The module is UI-agnostic in the sense that it references no UI types —
-//! the one pragmatic leak is `egui::ViewportId` as the window token, which
-//! the GUI already stamps on every window. Requests that name a window which
-//! no longer exists are answered with an error, never executed.
+//! The module is UI-agnostic: it references no UI types. Windows are named
+//! by the opaque [`crate::ui_port::WindowToken`] the GUI stamps on every
+//! window (see `ui_port`). Requests that name a window which no longer
+//! exists are answered with an error, never executed.
 //!
 //! Credentials never travel through this channel: roster rows and replies
 //! carry labels (`user@host`) and states only.
@@ -20,6 +20,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedReceiver;
+
+use crate::ui_port::WindowToken;
 
 /// Reply payload of every session request: human/model-readable outcome or a
 /// recoverable error message.
@@ -88,8 +90,8 @@ impl std::fmt::Debug for ArmedCommand {
 
 /// A session-control request from an agent runner to the GUI.
 ///
-/// Every variant carries the originating window's viewport id: the bridge
-/// only ever acts inside THAT window, so a drawer can't steer other windows.
+/// Every variant carries the originating window's token: the bridge only
+/// ever acts inside THAT window, so a drawer can't steer other windows.
 ///
 /// Producers are the runner-side session tools
 /// (`agent::tools::ToolRequest::…`); the bridge in `app::ai_session_bridge`
@@ -99,18 +101,18 @@ impl std::fmt::Debug for ArmedCommand {
 pub enum SessionRequest {
     /// Fresh roster of the requesting window's tabs/sessions (read-only).
     ListSessions {
-        window: egui::ViewportId,
+        window: WindowToken,
         reply: SessionReply,
     },
     /// Switch the window's active tab (a pure view change; no approval).
     SwitchTab {
-        window: egui::ViewportId,
+        window: WindowToken,
         tab: u64,
         reply: SessionReply,
     },
     /// Close a tab. The bridge refuses to close a window's last tab.
     CloseTab {
-        window: egui::ViewportId,
+        window: WindowToken,
         tab: u64,
         reply: SessionReply,
     },
@@ -119,7 +121,7 @@ pub enum SessionRequest {
     /// The reply hands back the armed capture; it does NOT wait for the
     /// command to finish.
     RunCommand {
-        window: egui::ViewportId,
+        window: WindowToken,
         session: Option<u64>,
         command: String,
         reply: tokio::sync::oneshot::Sender<Result<ArmedCommand, String>>,
@@ -127,7 +129,7 @@ pub enum SessionRequest {
     /// Open a new local tab in the requesting window, optionally in `cwd`.
     /// An inaccessible `cwd` is refused without raising permission dialogs.
     NewTab {
-        window: egui::ViewportId,
+        window: WindowToken,
         cwd: Option<String>,
         reply: SessionReply,
     },
@@ -135,13 +137,13 @@ pub enum SessionRequest {
     /// name. Raw hostnames are not accepted here — the model can only ask
     /// for hosts the user already configured.
     ConnectHost {
-        window: egui::ViewportId,
+        window: WindowToken,
         name: String,
         reply: SessionReply,
     },
     /// Split the focused pane of a tab (the active tab when `tab` is `None`).
     SplitPane {
-        window: egui::ViewportId,
+        window: WindowToken,
         tab: Option<u64>,
         direction: Option<SplitArg>,
         reply: SessionReply,
@@ -151,7 +153,7 @@ pub enum SessionRequest {
     /// Credentials are never collected from the model. Protected hosts
     /// still pass through the owner gate on the GUI side.
     ReconnectPane {
-        window: egui::ViewportId,
+        window: WindowToken,
         session: Option<u64>,
         reply: SessionReply,
     },
@@ -159,7 +161,7 @@ pub enum SessionRequest {
 
 impl SessionRequest {
     /// The window this request is bound to.
-    pub fn window(&self) -> egui::ViewportId {
+    pub fn window(&self) -> WindowToken {
         match self {
             SessionRequest::ListSessions { window, .. }
             | SessionRequest::SwitchTab { window, .. }
@@ -370,7 +372,7 @@ mod tests {
             let reply_tx = reply_tx;
             std::thread::spawn(move || {
                 let sent = send_session_request(SessionRequest::ListSessions {
-                    window: egui::ViewportId(egui::Id::new("bridge-test-window")),
+                    window: WindowToken(0xB01),
                     reply: reply_tx,
                 });
                 sent.expect("send must succeed once the GUI initialized the channel");
@@ -399,10 +401,7 @@ mod tests {
         assert_eq!(pending.len(), 1, "exactly one queued request expected");
         match pending.into_iter().next().unwrap() {
             SessionRequest::ListSessions { window, reply } => {
-                assert_eq!(
-                    window,
-                    egui::ViewportId(egui::Id::new("bridge-test-window"))
-                );
+                assert_eq!(window, WindowToken(0xB01));
                 reply
                     .send(Ok("2 tabs, 3 sessions".to_string()))
                     .expect("reply must reach the runner");

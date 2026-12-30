@@ -16,6 +16,7 @@ mod update;
 
 use portal::{
     agent, attention, config, llm, local_auth, notify, opener, repaint, sftp, ssh, terminal,
+    ui_port,
 };
 
 use app::PortalApp;

@@ -172,9 +172,10 @@ pub struct AgentContext {
     /// Roster of the hosting window's tabs/sessions (read-only snapshot at
     /// send time) so prompts can ground session addressing by stable id.
     pub roster: Vec<crate::agent::session::SessionInfo>,
-    /// The hosting window's viewport id — every session-control request the
-    /// runner makes is bound to this token (the bridge refuses others).
-    pub window: egui::ViewportId,
+    /// The hosting window's opaque token (`crate::ui_port::WindowToken`) —
+    /// every session-control request the runner makes is bound to it (the
+    /// bridge refuses others).
+    pub window: crate::ui_port::WindowToken,
     /// What an omitted file-tool `scope` means for this turn: the focused
     /// pane's host (remote for an SSH pane, local otherwise).
     pub default_scope: crate::agent::types::Scope,
@@ -417,7 +418,7 @@ mod tests {
             remote_watch: None,
             remote_state: None,
             roster: Vec::new(),
-            window: egui::ViewportId(egui::Id::new("ai-chat-test-window")),
+            window: crate::ui_port::WindowToken(0xA11),
             default_scope: crate::agent::types::Scope::Local,
         }
     }
