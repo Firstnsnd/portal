@@ -732,7 +732,7 @@ impl PortalApp {
         ui.add_space(SPACE_SM);
 
         use crate::config::ShortcutAction;
-        use crate::ui::input::ShortcutResolver;
+        use crate::ui::input::key_to_string;
 
         let actions = [
             (ShortcutAction::SplitHorizontal, "shortcut_split_h"),
@@ -821,7 +821,7 @@ impl PortalApp {
                         if *key == egui::Key::Escape {
                             return Some(None);
                         }
-                        let key_str = ShortcutResolver::key_to_string(*key);
+                        let key_str = key_to_string(*key);
                         return Some(Some(crate::config::KeyBinding {
                             action: recording_action.clone(),
                             key: key_str,

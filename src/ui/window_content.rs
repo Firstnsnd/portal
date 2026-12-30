@@ -11,6 +11,7 @@ use crate::config;
 use crate::config::ShortcutAction;
 use crate::ssh::{NotificationLevel, SshConnectionState};
 use crate::ui::icons::{self, Icon, IconStyle};
+use crate::ui::input::ShortcutMatcher;
 use crate::ui::pane::{PaneAction, PaneNode, SplitDirection};
 use crate::ui::pane_view::WindowContext;
 use crate::ui::state::ai_chat::{begin_ai_turn, AgentContext};

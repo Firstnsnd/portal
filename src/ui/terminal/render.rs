@@ -11,7 +11,7 @@ use crate::ssh::SshConnectionState;
 use crate::terminal;
 use crate::ui::i18n::Language;
 use crate::ui::icons::{self, Icon, IconStyle};
-use crate::ui::input::{key_to_char, key_to_ctrl_byte, ShortcutResolver};
+use crate::ui::input::{key_to_char, key_to_ctrl_byte, ShortcutMatcher, ShortcutResolver};
 use crate::ui::pane::{split_rect, PaneAction, PaneNode, SplitDirection};
 use crate::ui::theme::ThemeColors;
 use crate::ui::types::session::{SearchMatch, SessionKind, TerminalSession};

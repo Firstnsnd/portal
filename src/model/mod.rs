@@ -27,3 +27,6 @@ pub mod owner_gate;
 pub mod pane;
 pub mod replay;
 pub mod window;
+
+// Keyboard-shortcut binding table + toolkit-neutral matching
+pub mod shortcut;
