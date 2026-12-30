@@ -112,6 +112,10 @@ harness = false
 name = "edit_ops"
 harness = false
 
+[[bench]]
+name = "draw_cmds"
+harness = false
+
 [dev-dependencies]
 # Testing utilities
 tempfile = "3.10"
