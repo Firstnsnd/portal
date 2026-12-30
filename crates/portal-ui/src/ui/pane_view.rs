@@ -86,6 +86,11 @@ pub struct WindowContext<'a> {
 
     // LLM integration config (non-secret; API key lives in keychain)
     pub llm_config: &'a portal::llm::types::LlmConfig,
+
+    /// Whether the AI may see a snapshot of the focused terminal (settings
+    /// privacy gate, read fresh each frame — toggling applies on the next
+    /// send without a restart).
+    pub ai_terminal_context: bool,
 }
 
 impl<'a> WindowContext<'a> {
@@ -103,6 +108,7 @@ impl<'a> WindowContext<'a> {
         runtime: &'a tokio::runtime::Runtime,
         font_size: f32,
         llm_config: &'a portal::llm::types::LlmConfig,
+        ai_terminal_context: bool,
         host_sftp_support: &'a std::collections::HashMap<
             String,
             portal::ssh::capability::HostCapability,
@@ -121,6 +127,7 @@ impl<'a> WindowContext<'a> {
             runtime,
             font_size,
             llm_config,
+            ai_terminal_context,
         }
     }
 }

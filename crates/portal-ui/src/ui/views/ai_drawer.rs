@@ -26,7 +26,7 @@
 
 use eframe::egui;
 
-use crate::ui::pane::AppWindow;
+use crate::ui::pane::{AppWindow, Tab};
 use crate::ui::pane_view::WindowContext;
 use crate::ui::state::ai_chat::{begin_ai_turn, AgentContext, DiffViewerState};
 use portal::llm::types::ExecutionEnvironment;
@@ -59,6 +59,22 @@ use transcript::draw_transcript;
 /// (the drawer's own width logic reserves it; the diff panel does not — it
 /// covers the nav sidebar and terminal entirely while open).
 const MIN_TERMINAL_PX: f32 = 260.0;
+
+/// Snapshot the focused session's terminal for the AI system prompt, gated
+/// by the settings privacy toggle. Off (or no focused session, or a blank
+/// terminal) → `None` → no prompt block. The grid/jobs locks are held only
+/// for the extraction; no egui, so headless tests can drive this directly.
+pub(crate) fn focused_terminal_digest(
+    tab: &Tab,
+    enabled: bool,
+) -> Option<portal::terminal::digest::TerminalDigest> {
+    if !enabled {
+        return None;
+    }
+    tab.sessions
+        .get(tab.focused_session)
+        .and_then(|s| s.kind.capture_terminal_digest(std::time::Instant::now()))
+}
 
 /// Render the AI chat drawer on the right side of a window (if open), plus the
 /// "run" confirmation window. Called from `AppWindow::render_drawers`.
@@ -216,6 +232,11 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             })
             .unwrap_or_else(ExecutionEnvironment::local);
 
+        // Frozen at send: the prompt block reflects the screen as the user
+        // saw it when they hit send (the runner re-prepends the same system
+        // prompt every agent turn).
+        let terminal_digest = focused_terminal_digest(tab, cx.ai_terminal_context);
+
         let ctx = AgentContext {
             env,
             local_root: panel_ctx.local_root.clone(),
@@ -226,9 +247,7 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             roster: panel_ctx.roster.clone(),
             window: panel_ctx.window,
             default_scope: panel_ctx.default_scope,
-            // Commit 1 lands the field; the drawer's capture wiring follows in
-            // the UI commit.
-            terminal_digest: None,
+            terminal_digest,
         };
         begin_ai_turn(
             llm_config,

@@ -669,6 +669,7 @@ mod tests {
             &runtime,
             13.0,
             &llm_config,
+            false, // test construction — no AI terminal snapshot
             &host_sftp_support,
         );
 
@@ -793,6 +794,7 @@ mod tests {
             &runtime,
             13.0,
             &llm_config,
+            false, // test construction — no AI terminal snapshot
             &host_sftp_support,
         );
 

@@ -318,4 +318,43 @@ mod tests {
         assert!(ctx.remote_watch.is_none());
         assert_eq!(ctx.local_root, "/tmp/local");
     }
+
+    #[test]
+    fn focused_terminal_digest_follows_focus_and_gate() {
+        use crate::ui::views::ai_drawer::focused_terminal_digest;
+
+        // Content in the focused pane → Some, reading that pane's grid.
+        let tab = tab_with(1, vec![local_session(10, "/tmp")]);
+        {
+            let mut g = tab.sessions[0].grid.lock().unwrap();
+            g.cells[0][0].c = 'h';
+            g.cells[0][1].c = 'i';
+        }
+        let d = focused_terminal_digest(&tab, true).expect("content present");
+        assert!(d.viewport.contains("hi"));
+
+        // The privacy gate wins even over content.
+        assert!(focused_terminal_digest(&tab, false).is_none());
+
+        // Blank terminal (and no finished jobs) → no block at all.
+        let blank = tab_with(2, vec![local_session(20, "/tmp")]);
+        assert!(focused_terminal_digest(&blank, true).is_none());
+
+        // Split tab: the digest follows focused_session, not session 0.
+        let mut split = tab_with(3, vec![local_session(30, "/a"), local_session(31, "/b")]);
+        {
+            let mut g = split.sessions[1].grid.lock().unwrap();
+            g.cells[0][0].c = 'B';
+        }
+        split.focused_session = 1;
+        let d = focused_terminal_digest(&split, true).expect("focused pane content");
+        assert_eq!(d.viewport, "B");
+
+        // Focus back on the still-blank pane 0: nothing to send.
+        split.focused_session = 0;
+        assert!(
+            focused_terminal_digest(&split, true).is_none(),
+            "pane 0 is blank — the unfocused pane's content must not leak in"
+        );
+    }
 }

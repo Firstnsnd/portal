@@ -443,6 +443,7 @@ impl PortalApp {
                 &self.runtime,
                 self.settings.font_size,
                 &self.settings.llm,
+                self.settings.ai_terminal_context,
                 &self.host_sftp_support,
             );
             self.windows[window_idx].render_drawers(ctx, &mut cx);
@@ -504,6 +505,7 @@ impl PortalApp {
                                 &self.runtime,
                                 self.settings.font_size,
                                 &self.settings.llm,
+                                self.settings.ai_terminal_context,
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -525,6 +527,7 @@ impl PortalApp {
                                 &self.runtime,
                                 self.settings.font_size,
                                 &self.settings.llm,
+                                self.settings.ai_terminal_context,
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -545,6 +548,7 @@ impl PortalApp {
                                 &self.runtime,
                                 self.settings.font_size,
                                 &self.settings.llm,
+                                self.settings.ai_terminal_context,
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -568,6 +572,7 @@ impl PortalApp {
                                 &self.runtime,
                                 self.settings.font_size,
                                 &self.settings.llm,
+                                self.settings.ai_terminal_context,
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -588,6 +593,7 @@ impl PortalApp {
                                 &self.runtime,
                                 self.settings.font_size,
                                 &self.settings.llm,
+                                self.settings.ai_terminal_context,
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -1880,6 +1886,17 @@ impl PortalApp {
                 let capture = armed.capture;
                 let slot = armed.slot;
 
+                // Terminal digest for the feedback prompt: snapshot the
+                // privacy gate + clone the grid/jobs Arcs here (watcher
+                // threads can't touch GUI data) and extract at landing — the
+                // point of the feedback turn is the post-command screen, so
+                // arming-time text would only duplicate feedback_text. The
+                // clones can keep a closed tab's grid alive for at most the
+                // feedback window (30s output timeout + 120s idle wait).
+                let digest_enabled = self.settings.ai_terminal_context;
+                let digest_grid = std::sync::Arc::clone(&session.grid);
+                let digest_jobs = session.kind.jobs_tracker();
+
                 let ai = std::sync::Arc::clone(&tab.ai_chat);
                 let llm_config = self.settings.llm.clone();
                 // The drawer shares the right rail with the tools drawer; the
@@ -1956,6 +1973,18 @@ impl PortalApp {
                             let mut st = ai.lock().unwrap();
                             st.open = true;
                         }
+                        // Landing-time screen snapshot (see digest_enabled at
+                        // arming): what the terminal looks like now that the
+                        // command finished. Poisoned locks → None → no block.
+                        let terminal_digest = if digest_enabled {
+                            portal::terminal::digest::capture_from_arcs(
+                                &digest_grid,
+                                &digest_jobs,
+                                std::time::Instant::now(),
+                            )
+                        } else {
+                            None
+                        };
                         let ctx = AgentContext {
                             env,
                             local_root,
@@ -1966,9 +1995,7 @@ impl PortalApp {
                             roster,
                             window: panel_ctx.window,
                             default_scope: panel_ctx.default_scope,
-                            // Wired to a real capture on the watcher path in
-                            // the UI commit; field lands first in core.
-                            terminal_digest: None,
+                            terminal_digest,
                         };
                         begin_ai_turn(
                             llm_config,

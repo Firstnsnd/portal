@@ -688,6 +688,24 @@ impl PortalApp {
                 self.clear_llm_key_now();
             }
         });
+
+        // Terminal-context privacy gate: what the AI may read from the
+        // focused terminal at send time (terminal/digest.rs). Read fresh
+        // from settings each frame — the next send picks the toggle up
+        // with no restart.
+        ui.add_space(SPACE_SM);
+        let digest = ui.checkbox(
+            &mut self.settings.ai_terminal_context,
+            lang.t("ai_terminal_context"),
+        );
+        if digest.changed() {
+            *changed = true;
+        }
+        ui.label(
+            egui::RichText::new(lang.t("ai_terminal_context_desc"))
+                .color(theme.fg_dim)
+                .size(FONT_SM),
+        );
     }
 
     /// The keychain write behind the AI API-key save button — shared by the
