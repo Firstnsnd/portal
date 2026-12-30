@@ -12,6 +12,10 @@ pub const ORB_MARGIN: f32 = 20.0;
 
 /// Render the draggable orb in the bottom-right of a tab's terminal area.
 ///
+/// The persisted offset is a toolkit-neutral `(f32, f32)` (it lives on
+/// `AiChatState`, which the model crate owns) — this adapter converts at its
+/// own boundary.
+///
 /// Returns `(clicked, new_offset)`:
 /// - `clicked` — a clean click (no drag) that should open the drawer.
 /// - `new_offset` — the absolute drag offset to persist.
@@ -19,8 +23,9 @@ pub fn render_orb(
     ctx: &egui::Context,
     tab_rect: egui::Rect,
     theme: &crate::ui::ThemeColors,
-    prev_offset: egui::Vec2,
-) -> (bool, egui::Vec2) {
+    prev_offset: (f32, f32),
+) -> (bool, (f32, f32)) {
+    let prev_offset = egui::vec2(prev_offset.0, prev_offset.1);
     let anchor = egui::pos2(
         tab_rect.right() - ORB_MARGIN,
         tab_rect.bottom() - ORB_MARGIN,
@@ -69,5 +74,5 @@ pub fn render_orb(
             }
         });
 
-    (opened, offset)
+    (opened, (offset.x, offset.y))
 }

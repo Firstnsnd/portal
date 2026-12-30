@@ -1684,7 +1684,7 @@ pub fn render_sftp_view(
             visible_entry(entries, &visible, i).is_some_and(|e| e.kind == SftpEntryKind::Directory)
         });
         window.sftp_context_menu = Some(SftpContextMenu {
-            pos,
+            pos: (pos.x, pos.y),
             panel: SftpPanel::LeftLocal,
             entry_indices: indices,
             entry_names: names,
@@ -1727,7 +1727,7 @@ pub fn render_sftp_view(
             visible_entry(entries, &visible, i).is_some_and(|e| e.kind == SftpEntryKind::Directory)
         });
         window.sftp_context_menu = Some(SftpContextMenu {
-            pos,
+            pos: (pos.x, pos.y),
             panel: SftpPanel::RightLocal,
             entry_indices: indices,
             entry_names: names,
@@ -1764,7 +1764,7 @@ pub fn render_sftp_view(
                     .is_some_and(|e| e.kind == SftpEntryKind::Directory)
             });
             window.sftp_context_menu = Some(SftpContextMenu {
-                pos,
+                pos: (pos.x, pos.y),
                 panel: SftpPanel::RightRemote,
                 entry_indices: indices,
                 entry_names: names,
@@ -1802,7 +1802,7 @@ pub fn render_sftp_view(
                     .is_some_and(|e| e.kind == SftpEntryKind::Directory)
             });
             window.sftp_context_menu = Some(SftpContextMenu {
-                pos,
+                pos: (pos.x, pos.y),
                 panel: SftpPanel::LeftRemote,
                 entry_indices: indices,
                 entry_names: names,
@@ -1828,7 +1828,7 @@ pub fn render_sftp_view(
         let is_single = entry_indices.len() == 1;
         let mut close_menu = false;
         let area_resp = egui::Area::new(egui::Id::new("sftp_context_menu"))
-            .fixed_pos(pos)
+            .fixed_pos(egui::pos2(pos.0, pos.1))
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
                 egui::Frame {

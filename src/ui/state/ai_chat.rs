@@ -64,8 +64,10 @@ pub struct AiChatState {
     pub open: bool,
     /// Draft text in the composer.
     pub input: String,
-    /// Drag offset of the orb relative to its default bottom-right anchor.
-    pub orb_offset: egui::Vec2,
+    /// Drag offset of the orb relative to its default bottom-right anchor,
+    /// as an `(x, y)` pair so this state stays toolkit-neutral (the egui
+    /// adapter converts at its boundary).
+    pub orb_offset: (f32, f32),
     /// A command awaiting user confirmation before running (from a code block).
     pub confirm_run: Option<String>,
     /// A command queued to run on the next frame (see `Tab::pending_ai_command`).
@@ -132,7 +134,7 @@ impl Default for AiChatState {
         Self {
             open: false,
             input: String::new(),
-            orb_offset: egui::Vec2::ZERO,
+            orb_offset: (0.0, 0.0),
             confirm_run: None,
             pending_run: None,
             agent_mode: false,

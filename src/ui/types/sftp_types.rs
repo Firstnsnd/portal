@@ -36,7 +36,10 @@ impl SftpPanel {
 
 /// SFTP right-click context menu state (supports multi-selection)
 pub struct SftpContextMenu {
-    pub pos: egui::Pos2,
+    /// Pointer position at open, in UI points as `(x, y)` — toolkit-neutral
+    /// so this state type stays egui-free; the view converts to its own
+    /// point type when anchoring the menu.
+    pub pos: (f32, f32),
     pub panel: SftpPanel,
     pub entry_indices: Vec<usize>,
     pub entry_names: Vec<String>,
