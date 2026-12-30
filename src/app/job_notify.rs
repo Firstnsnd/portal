@@ -6,11 +6,12 @@
 //! [`PortalApp::route_job_completion`]. Split in two along the only seam
 //! that pays for itself:
 //!
-//! - **Engine** ([`classify`] + [`job_level`] + [`OsBurst`]): the pure
-//!   routing decision and the outbound burst coalescer. Knows nothing
-//!   about [`PortalApp`], egui, or what kind of activity finished —
-//!   identity enters as an opaque key, content as a ready-made message,
-//!   and the verdict comes back. Unit-tested headlessly here.
+//! - **Engine** ([`classify`] + [`job_level`] + [`passes_duration_gate`] +
+//!   [`OsBurst`]): the pure routing decision and the outbound burst
+//!   coalescer. Knows nothing about [`PortalApp`], egui, or what kind of
+//!   activity finished — identity enters as an opaque key, content as a
+//!   ready-made message, and the verdict comes back. Unit-tested
+//!   headlessly here.
 //! - **Glue** (the `impl PortalApp` below): executes the verdict (in-app
 //!   toast / OS ping). Deliberately logic-free; message wording lives with
 //!   each source.
@@ -40,7 +41,7 @@ use crate::agent::types::{AgentPhase, RunStatus};
 use crate::notify::{Activation, NotifyRequest};
 use crate::sftp::{TransferNotice, TransferOutcome};
 use crate::ssh::{AppNotification, NotificationLevel};
-use crate::terminal::jobs::FinishedJob;
+use crate::terminal::jobs::{FinishedJob, MIN_JOB_DURATION};
 use crate::ui::i18n::Language;
 
 use super::PortalApp;
@@ -83,6 +84,17 @@ pub(crate) fn job_level(exit_code: Option<i64>) -> NotificationLevel {
         Some(_) => NotificationLevel::Error,
         None => NotificationLevel::Warning,
     }
+}
+
+/// Duration gate for the agent and SFTP sources — the terminal tracker
+/// applies [`MIN_JOB_DURATION`] itself at capture time. A success that
+/// finished almost as soon as it started is not "that long thing I
+/// started is done". Errors pass at any duration: they are rare, urgent,
+/// and for transfers the notice carries no duration at all (`secs` is 0
+/// by design — an echoed failed job has no start time), so a duration
+/// rule there would mute every failure notice.
+pub(crate) fn passes_duration_gate(secs: u64, level: &NotificationLevel) -> bool {
+    *level == NotificationLevel::Error || secs >= MIN_JOB_DURATION.as_secs()
 }
 
 /// Agent-run completion edge: the previous scan's phase → this scan's phase.
@@ -464,15 +476,20 @@ impl PortalApp {
                     agent_completion_edge(prev, cur, stopped).map(|level| (level, secs, error))
                 };
                 if let Some((level, secs, error)) = fired {
-                    completions.push(Completion {
-                        viewport_key,
-                        tab_id: tab.id,
-                        tab_title: tab.title.clone(),
-                        secs,
-                        error,
-                        level,
-                        focused,
-                    });
+                    // Same bar as the terminal source: sub-threshold runs
+                    // don't announce, failures do (see
+                    // `passes_duration_gate`).
+                    if passes_duration_gate(secs, &level) {
+                        completions.push(Completion {
+                            viewport_key,
+                            tab_id: tab.id,
+                            tab_title: tab.title.clone(),
+                            secs,
+                            error,
+                            level,
+                            focused,
+                        });
+                    }
                 }
             }
         }
@@ -511,6 +528,12 @@ impl PortalApp {
             return;
         }
         let level = transfer_level(notice.outcome);
+        // Same bar as the terminal source: sub-threshold successes don't
+        // announce, failures do (see `passes_duration_gate` — and a
+        // failure's `secs` is 0 anyway).
+        if !passes_duration_gate(notice.secs, &level) {
+            return;
+        }
         let message = transfer_message(&self.language, &notice);
         self.route_job_completion(viewport_key, None, window_focused, message, level);
         self.schedule_burst_wake(ctx);
@@ -767,6 +790,19 @@ mod tests {
             transfer_level(TransferOutcome::Failed),
             NotificationLevel::Error
         );
+    }
+
+    /// The agent/SFTP duration gate: successes and warnings need the
+    /// terminal's 10s bar, errors pass at any duration — a transfer
+    /// failure carries `secs: 0` by design, so a strict duration rule
+    /// would mute every failure notice.
+    #[test]
+    fn duration_gate_requires_length_except_errors() {
+        assert!(passes_duration_gate(10, &NotificationLevel::Info));
+        assert!(passes_duration_gate(3600, &NotificationLevel::Warning));
+        assert!(passes_duration_gate(0, &NotificationLevel::Error));
+        assert!(!passes_duration_gate(9, &NotificationLevel::Info));
+        assert!(!passes_duration_gate(2, &NotificationLevel::Warning));
     }
 
     /// Transfer message wording: direction + name for single files, file

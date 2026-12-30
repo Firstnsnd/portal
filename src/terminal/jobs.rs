@@ -17,7 +17,10 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-/// A shorter job than this is not worth a notification.
+/// A shorter job than this is not worth a notification — the bar all
+/// three job sources share: terminal commands gate here at capture time,
+/// while the agent and SFTP sources gate through
+/// `job_notify::passes_duration_gate`, which exempts errors.
 pub const MIN_JOB_DURATION: Duration = Duration::from_secs(10);
 
 /// Bounded queue of undelivered completions, so a session that produces
