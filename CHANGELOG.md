@@ -2,6 +2,17 @@
 
 All notable changes to Portal will be documented in this file.
 
+## [0.19.21] - 2026-12-30
+
+### Added
+
+- **OS notifications now work in dev builds** - macOS ships `UNUserNotificationCenter` only to bundled processes — the getter raises (rather than answering nil) for a bare binary, which is why a plain `cargo run` silently dropped every notification. Two ways in: an unbundled build's delivery falls back to `osascript display notification` (works from any process; the trade is banner-only — the system attributes it to Script Editor and there is no click-through, so the activation payload is dropped), and `make dev` assembles the same debug binary into a minimal Portal-dev.app (its own `com.portal.dev` bundle id, ad-hoc signed, registered with LaunchServices) that gets the full feature set — authorization prompt, click-through routing, relaunch-on-tap after quit — with notification permission independent of the release app's.
+- **Agent runs and SFTP transfers pass the job duration gate** - The terminal's rule that only jobs running ≥ 10 s announce now covers all three sources: a two-second unfocused transfer or an agent command that finished as soon as it started no longer pings. The gate is success-only by design: errors (and SFTP partial results, which are warning-level but leave files behind) pass at any duration — a transfer failure's notice carries no duration at all (`secs` is 0: an echoed failed job has no start time), so a duration rule there would mute every failure notice, and failures are the one case worth interrupting for.
+
+### Fixed
+
+- **"Open Portal here" now fronts the app** - The IPC OpenWindow path ordered the new window in but never activated Portal, so a window created while Portal sat behind the current app appeared buried; it now sends Focus, which doubles as activate-inside-winit.
+
 ## [0.19.20] - 2026-12-29
 
 ### Added
