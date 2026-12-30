@@ -1,8 +1,6 @@
 //! # UI state modules
 //!
-//! Shared mutable state that outlives a single frame. Kept separate from
-//! `ui::types` (plain data structures) — these types hold live interaction
-//! state (e.g. an in-flight chat reply).
+//! Re-export shim: the shared state modules now live in the lib
+//! (`portal::model`); these paths keep working while callers migrate.
 
-pub mod ai_chat;
-pub mod owner_gate;
+pub use portal::model::{ai_chat, owner_gate};

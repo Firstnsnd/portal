@@ -17,3 +17,8 @@ pub mod dialogs;
 // SFTP types
 pub mod sftp_types;
 pub use sftp_types::SftpPanel;
+
+// Live interaction state that outlives a single frame (in-flight chat reply,
+// owner-gate authorization flow)
+pub mod ai_chat;
+pub mod owner_gate;
