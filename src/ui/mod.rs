@@ -53,6 +53,9 @@ pub mod tokens;
 pub mod types;
 pub mod views;
 pub mod widgets;
+// Render half of window content (inherent PortalApp methods); the app-side
+// orchestrator lives in `app::window_content`.
+pub mod window_content;
 
 // Re-export all public types for convenient access via `use ui::*`
 pub use i18n::Language;

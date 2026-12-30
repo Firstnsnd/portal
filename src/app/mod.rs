@@ -8,8 +8,8 @@ pub(crate) mod ai_session_bridge;
 mod job_notify;
 mod owner_gate;
 mod session_restore;
-mod tab_management;
-mod window_content;
+pub(crate) mod tab_management;
+pub(crate) mod window_content;
 
 use crate::config::{ConnectionRecord, Credential, HostEntry, ShortcutAction, Snippet};
 use crate::ui::input::ShortcutResolver;
