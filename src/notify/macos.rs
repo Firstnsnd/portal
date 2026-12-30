@@ -20,8 +20,13 @@
 //! `NSInternalInconsistencyException` (`bundleProxyForCurrentProcess is
 //! nil`) rather than answering nil, and an Objective-C exception escaping
 //! into Rust aborts the process — so the bundle shape is checked before
-//! that getter is ever messaged and every entry point degrades to a logged
-//! no-op in dev builds.
+//! that getter is ever messaged. Delivery then degrades to an `osascript`
+//! fallback so a plain `cargo run` still pings (banner only: macOS
+//! attributes it to Script Editor and there is no click-through — the
+//! full feature set needs the binary inside a bundle, see
+//! `scripts/dev-app.sh`); the permission entry points stay logged no-ops,
+//! since there is no center to ask and nothing for System Settings to
+//! list.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -156,9 +161,13 @@ impl super::Notifier for MacNotifier {
     }
 
     fn notify(&self, req: &NotifyRequest) -> Result<(), String> {
+        let Some(center) = (unsafe { center() }) else {
+            // Unbundled dev build — the getter is guarded so this cannot
+            // raise; deliver through osascript instead of dropping the
+            // notification.
+            return osascript_notify(req);
+        };
         unsafe {
-            let center = center().ok_or("no UNUserNotificationCenter (unbundled build?)")?;
-
             // The delegate must be in place before the first delivery;
             // setting it repeatedly is idempotent and the object itself is
             // registered/allocated once.
@@ -271,6 +280,60 @@ fn bundled_app() -> bool {
         }
         matches!(ns_str(msg_send![bundle, bundlePath]), Some(p) if p.ends_with(".app"))
     }
+}
+
+/// Dev-build delivery: `osascript -e 'display notification …'`, which any
+/// process may call, bundle or not. Trade-offs: macOS attributes the
+/// banner to Script Editor (not Portal) and there is no click-through, so
+/// the [`Activation`] payload is dropped — the full feature set needs the
+/// binary inside a bundle (`scripts/dev-app.sh`). Runs on the one-shot
+/// worker thread [`super::send`] spawns per request, so waiting on
+/// osascript here blocks nothing the user is waiting on.
+fn osascript_notify(req: &NotifyRequest) -> Result<(), String> {
+    let script = osascript_script(&req.title, &req.body, req.urgent);
+    log::debug!("notify: unbundled build, delivering via osascript");
+    let st = std::process::Command::new("osascript")
+        .arg("-e")
+        .arg(&script)
+        .status()
+        .map_err(|e| format!("spawning osascript: {e}"))?;
+    if st.success() {
+        Ok(())
+    } else {
+        Err(format!("osascript exited with {st}"))
+    }
+}
+
+/// The `display notification` incantation: body, then `with title`, and a
+/// default sound only for urgent pings — mirroring the center path, where
+/// successes stay silent.
+fn osascript_script(title: &str, body: &str, urgent: bool) -> String {
+    let mut script = format!(
+        "display notification {} with title {}",
+        apple_script_string(body),
+        apple_script_string(title),
+    );
+    if urgent {
+        script.push_str(" sound name \"default\"");
+    }
+    script
+}
+
+/// Rust string → AppleScript double-quoted literal. Inside such a literal
+/// only `\` and `"` carry meaning; everything else — newlines, CJK,
+/// emoji — passes through verbatim.
+fn apple_script_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 unsafe fn nil_ptr() -> Id {
@@ -434,5 +497,30 @@ mod tests {
         unsafe {
             assert!(center().is_none());
         }
+    }
+
+    /// The dev fallback composes the osascript one-liner: body, then
+    /// title, with a sound only for urgent pings (mirroring the center
+    /// path, where successes stay silent).
+    #[test]
+    fn osascript_script_shape() {
+        assert_eq!(
+            osascript_script("Portal", "job done", false),
+            "display notification \"job done\" with title \"Portal\""
+        );
+        assert_eq!(
+            osascript_script("Portal", "failed", true),
+            "display notification \"failed\" with title \"Portal\" sound name \"default\""
+        );
+    }
+
+    /// AppleScript string literals escape backslash and double quote;
+    /// everything else passes through verbatim.
+    #[test]
+    fn apple_script_string_escapes_minimally() {
+        assert_eq!(apple_script_string("plain"), "\"plain\"");
+        assert_eq!(apple_script_string("a\"b"), "\"a\\\"b\"");
+        assert_eq!(apple_script_string("a\\b"), "\"a\\\\b\"");
+        assert_eq!(apple_script_string("行\n宽 🎉"), "\"行\n宽 🎉\"");
     }
 }

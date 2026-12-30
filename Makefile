@@ -5,7 +5,7 @@ CARGO ?= cargo
 
 UNAME_S := $(shell uname -s)
 
-.PHONY: help run run-log build build-release check test bench fmt fmt-check clippy lint icons dmg release clean integrate integrate-remove
+.PHONY: help run run-log dev build build-release check test bench fmt fmt-check clippy lint icons dmg release clean integrate integrate-remove
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -18,6 +18,9 @@ run: ## Run the app (debug build)
 
 run-log: ## Run with debug logging (RUST_LOG=debug) — shows port-forward diagnostics
 	RUST_LOG=debug $(CARGO) run
+
+dev: ## Run the debug build inside Portal-dev.app (macOS OS notifications work, unlike cargo run)
+	./scripts/dev-app.sh
 
 build: ## Build (debug)
 	$(CARGO) build
