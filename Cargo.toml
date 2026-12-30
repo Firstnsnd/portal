@@ -5,7 +5,7 @@ resolver = "2"
 # Shared version/edition — member crates inherit via `version.workspace`.
 # This is the single `version = "..."` line scripts/release.sh rewrites.
 [workspace.package]
-version = "0.19.21"
+version = "0.19.22"
 edition = "2021"
 
 # Composition root: egui frame loop bootstrap, platform hooks, single-instance
@@ -46,7 +46,7 @@ winresource = "0.1"
 [package.metadata.bundle]
 name = "Portal"
 identifier = "com.portal.app"
-version = "0.19.21"
+version = "0.19.22"
 copyright = "Copyright © 2024 Portal"
 category = "public.app-category.developer-tools"
 short_description = "A modern terminal emulator with GUI"
