@@ -205,16 +205,13 @@ impl super::Notifier for MacNotifier {
                 let k = nsstring("portal_window")?;
                 let (): () = msg_send![dict, setObject: win_key forKey: k];
                 let (): () = msg_send![k, release];
-                let (): () = msg_send![win_key, release];
                 if let Some(tab_id) = a.tab_id {
                     let tab = nsnumber(tab_id as i64);
                     let k = nsstring("portal_tab")?;
                     let (): () = msg_send![dict, setObject: tab forKey: k];
                     let (): () = msg_send![k, release];
-                    let (): () = msg_send![tab, release];
                 }
                 let (): () = msg_send![content, setUserInfo: dict];
-                let _: () = msg_send![dict, release];
             }
 
             // Unique id per request; trigger nil = deliver now.
@@ -236,9 +233,18 @@ impl super::Notifier for MacNotifier {
             let (): () = msg_send![center,
                 addNotificationRequest: request withCompletionHandler: &*done];
 
-            // Ownership: `new`/`alloc…init` results are ours — release
-            // once the center has taken its copies.
-            let _: () = msg_send![request, release];
+            // Ownership: only `new`/`alloc…init` results are ours — release
+            // those once the center has taken its copies (`content`, and the
+            // alloc/init strings). Everything else in this function comes
+            // from a convenience class method — `dictionary`,
+            // `numberWithLongLong:`, `requestWithIdentifier:content:trigger:`,
+            // `defaultSound` — and is autoreleased on this worker thread.
+            // Releasing an autoreleased object deallocates it while the
+            // thread's implicit pool still holds the pointer, and the pool
+            // pop at thread exit then releases freed memory: that was the
+            // portal-notify SIGSEGV (pthread TSD cleanup →
+            // objc_autoreleasePoolPop → objc_release on a dangling pointer).
+            // The pool owns them; do not release.
             let _: () = msg_send![content, release];
             let _: () = msg_send![identifier, release];
             let (): () = msg_send![body, release];
