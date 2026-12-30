@@ -205,7 +205,7 @@ mod tests {
 
         for lang in LANGS {
             let src =
-                std::fs::read_to_string(manifest.join("src/ui/i18n").join(format!("{}.rs", lang)))
+                std::fs::read_to_string(manifest.join("src/i18n").join(format!("{}.rs", lang)))
                     .expect("language file readable");
 
             let t_keys = table_keys(&src, "t");

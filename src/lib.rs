@@ -40,6 +40,7 @@ pub mod agent;
 pub mod attention;
 pub mod config;
 pub mod file_security;
+pub mod i18n;
 pub mod llm;
 pub mod local_auth;
 pub mod notify;

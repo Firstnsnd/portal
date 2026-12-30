@@ -38,7 +38,10 @@
 //! - Future: Telnet, serial, etc.
 
 pub mod fonts;
-pub mod i18n;
+// Re-export of the lib-side `i18n` module (moved out of `ui` so engine code
+// like `app::job_notify` can share it): `ui::i18n` and the `Language`
+// re-export below keep their old paths.
+pub use portal::i18n;
 pub mod icons;
 pub mod input;
 pub mod pane;
