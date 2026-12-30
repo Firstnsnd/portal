@@ -24,9 +24,12 @@ use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows::Win32::System::Console::{
     ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON,
 };
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, GetProcessId,
     InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
     WaitForSingleObject, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
     PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTUPINFOEXW, STARTUPINFOW,
@@ -371,6 +374,13 @@ impl Pty for WindowsPty {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
     }
+
+    fn child_pid(&self) -> Option<u32> {
+        // `None` after teardown: the handle is closed (reset to default/null)
+        // and GetProcessId answers 0, which is never a real pid.
+        let pid = unsafe { GetProcessId(self.h_process) };
+        (pid != 0).then_some(pid)
+    }
 }
 
 impl WindowsPty {
@@ -419,4 +429,57 @@ impl Drop for WindowsPty {
         // resources (and conhost.exe) are leaked otherwise.
         self.teardown();
     }
+}
+
+/// Nested-shell detection, Windows side of the unix `pgrep -P` scan:
+/// enumerate the direct children of the spawned shell from one toolhelp
+/// snapshot, then let the shared [`super::pick_nested_shell`] policy choose.
+/// Handles "the user ran `pwsh` inside the login `cmd`" — and `wsl`, whose
+/// real shell lives in a Linux namespace this snapshot can't see, so the
+/// reported name is `wsl` itself.
+///
+/// Free function on purpose: the snapshot walks the whole process table
+/// (a few ms) and must be callable without holding the PTY mutex. Callers
+/// on the UI path run it on a background thread (see
+/// `RealPtySession::refresh_shell_name`).
+pub fn detect_shell_name(child_pid: u32, direct_name: Option<String>) -> Option<String> {
+    let nested = super::pick_nested_shell(direct_name.as_deref(), &child_image_names(child_pid));
+    nested.or(direct_name)
+}
+
+/// Image names of the direct children of `parent_pid`, from one toolhelp
+/// snapshot: `(pid, image file name)` pairs; empty when the snapshot fails.
+fn child_image_names(parent_pid: u32) -> Vec<(u32, String)> {
+    let mut children = Vec::new();
+    // SAFETY: the snapshot handle is closed on every path; `entry.dwSize`
+    // is set before Process32FirstW, as the API requires.
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return children;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                if entry.th32ParentProcessID == parent_pid {
+                    let len = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    children.push((
+                        entry.th32ProcessID,
+                        String::from_utf16_lossy(&entry.szExeFile[..len]),
+                    ));
+                }
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    children
 }

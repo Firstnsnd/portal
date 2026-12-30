@@ -95,11 +95,20 @@ fn uninstall() -> Result<(), String> {
 }
 
 fn status() -> IntegrationStatus {
-    if open_key(&format!("{DIRECTORY_SHELL}\\{}", ACTIONS[0].0)) {
-        IntegrationStatus::Installed
-    } else {
-        IntegrationStatus::NotInstalled
+    // The install set is 2 actions × 2 locations, each key carrying its
+    // `command` subkey. Only the full set shows both menu entries, so a
+    // partial registry (an interrupted install, a leftover from another
+    // version) is Stale — reinstalling writes every key again.
+    let total = ACTIONS.len() * key_paths(ACTIONS[0].0).len();
+    let mut present = 0usize;
+    for (key, _, _) in ACTIONS {
+        for path in key_paths(key) {
+            if open_key(&path) && open_key(&format!("{path}\\command")) {
+                present += 1;
+            }
+        }
     }
+    super::classify_status(present, total)
 }
 
 // ── Registry helpers ─────────────────────────────────────────────────────────

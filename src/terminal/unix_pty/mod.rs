@@ -530,38 +530,27 @@ pub fn detect_shell_name(child_pid: i32) -> Option<String> {
 
     // 2. Scan direct children for a nested known interactive shell.
     //    Handles "zsh → user ran `bash`" — the visible shell is the
-    //    child, not the PTY's login shell.
+    //    child, not the PTY's login shell. The known-shell / newest-pid
+    //    policy lives in the shared [`super::pick_nested_shell`].
+    let mut children = Vec::new();
+    if let Ok(out) = std::process::Command::new("pgrep")
+        .args(["-P", &child_pid.to_string()])
+        .output()
     {
-        use std::process::Command;
-        const KNOWN: &[&str] = &["bash", "zsh", "fish", "ksh", "csh", "tcsh", "dash"];
-        if let Ok(out) = Command::new("pgrep")
-            .args(["-P", &child_pid.to_string()])
-            .output()
-        {
-            if out.status.success() {
-                let mut best: Option<(u32, String)> = None;
-                for line in String::from_utf8_lossy(&out.stdout).lines() {
-                    let cpid: u32 = match line.trim().parse() {
-                        Ok(p) => p,
-                        Err(_) => continue,
-                    };
-                    if let Some(comm) = ps_comm(cpid) {
-                        if KNOWN.contains(&comm.as_str())
-                            && comm != direct_name
-                            && best.as_ref().is_none_or(|(pid, _)| cpid > *pid)
-                        {
-                            best = Some((cpid, comm));
-                        }
-                    }
-                }
-                if let Some((_, name)) = best {
-                    return Some(name);
+        if out.status.success() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let cpid: u32 = match line.trim().parse() {
+                    Ok(p) => p,
+                    Err(_) => continue,
+                };
+                if let Some(comm) = ps_comm(cpid) {
+                    children.push((cpid, comm));
                 }
             }
         }
     }
 
-    Some(direct_name)
+    Some(super::pick_nested_shell(Some(&direct_name), &children).unwrap_or(direct_name))
 }
 
 impl Drop for UnixPty {

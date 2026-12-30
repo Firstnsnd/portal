@@ -44,10 +44,30 @@ pub enum IntegrationStatus {
     Stale,
 }
 
+/// Shared 3-way classification from an install-piece checklist. Every
+/// backend's `install()` writes a fixed set of pieces (registry keys,
+/// scripts, service menus); `status()` counts how many are present:
+/// all → [`IntegrationStatus::Installed`], none → `NotInstalled`, anything
+/// between → `Stale` (a partial set never shows the full menu and a
+/// reinstall writes the missing pieces).
+///
+/// Only the Windows/Linux backends count pieces; the macOS `status()` is
+/// deliberately plist-only (present-or-NotInstalled), so this is unused on
+/// that platform's lib build.
+#[allow(dead_code)]
+pub(crate) fn classify_status(present: usize, total: usize) -> IntegrationStatus {
+    match present {
+        0 => IntegrationStatus::NotInstalled,
+        n if n == total => IntegrationStatus::Installed,
+        _ => IntegrationStatus::Stale,
+    }
+}
+
 /// Platform shell integration: install/uninstall the right-click actions
 /// and report their install state for the Settings UI.
 pub trait ShellIntegration {
-    /// Backend display name for log lines.
+    /// Human-facing file-manager name ("Finder" / "Explorer" /
+    /// "Nautilus/Dolphin") — used in log lines and the Settings description.
     fn name(&self) -> &'static str;
     fn install(&self) -> Result<(), String>;
     fn uninstall(&self) -> Result<(), String>;
@@ -89,6 +109,12 @@ pub fn status() -> IntegrationStatus {
     it.status()
 }
 
+/// The file-manager name the actions install into, for the Settings
+/// description text ("Right-click a folder in {name} …").
+pub fn file_manager_name() -> &'static str {
+    platform_integration().name()
+}
+
 /// The portal binary to invoke. `PORTAL_BIN` keeps dev builds working;
 /// installed packages resolve to their installed path via `current_exe`.
 /// (macOS deliberately routes through `open -nb` instead — see macos.rs.)
@@ -107,4 +133,20 @@ pub(crate) fn portal_bin() -> String {
 
 pub(crate) fn home_dir() -> Result<PathBuf, String> {
     dirs::home_dir().ok_or_else(|| "cannot resolve home directory".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_status_is_three_way() {
+        assert_eq!(classify_status(0, 4), IntegrationStatus::NotInstalled);
+        assert_eq!(classify_status(4, 4), IntegrationStatus::Installed);
+        // Any partial set is Stale — the menus will be visibly incomplete.
+        assert_eq!(classify_status(1, 4), IntegrationStatus::Stale);
+        assert_eq!(classify_status(3, 4), IntegrationStatus::Stale);
+        assert_eq!(classify_status(0, 3), IntegrationStatus::NotInstalled);
+        assert_eq!(classify_status(3, 3), IntegrationStatus::Installed);
+    }
 }

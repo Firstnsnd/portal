@@ -4,8 +4,9 @@
 //! failure leaves passwords in the config JSON as a documented fallback, and
 //! recordings persist every echoed output byte), so everything Portal writes
 //! to disk must be readable by the owning user only. Unix tightens the mode
-//! to 0600; Windows relies on the NTFS ACLs the user profile already
-//! applies (see [`windows`]).
+//! to 0600; Windows rewrites the NTFS DACL down to the current user
+//! (`icacls /inheritance:r /grant:r`) and copies an existing DACL across
+//! atomic rewrites (see [`windows`]).
 //!
 //! The shared write paths that route through this module:
 //! `config::write_private_file` (all on-disk config/session files) and

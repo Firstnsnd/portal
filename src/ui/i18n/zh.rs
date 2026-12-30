@@ -57,7 +57,6 @@ pub fn t(key: &str) -> &'static str {
         "duplicate_suffix" => "副本",
         "duplicate" => "复制主机",
         "integration_section" => "文件管理器集成",
-        "integration_desc" => "在 Finder 右键文件夹，即可在该路径打开新的 Portal 标签页或窗口。",
         "integration_installed" => "已安装",
         "integration_not_installed" => "未安装",
         "integration_stale" => "需要重新安装",
@@ -65,6 +64,7 @@ pub fn t(key: &str) -> &'static str {
         "integration_uninstall" => "卸载",
         "cwd_permission_title" => "无法进入文件夹",
         "cwd_permission_desc" => "macOS 隐私保护拒绝了 Portal 访问该文件夹。请为启动 Portal 的应用授予「完全磁盘访问」权限后重试。",
+        "cwd_permission_desc_os" => "操作系统拒绝了 Portal 访问该文件夹。请确认当前账户有权限打开它，然后重试。",
         "open_auth_settings" => "打开授权设置",
         "retry" => "重试",
         "open_terminal_here" => "在此处打开终端",
@@ -233,6 +233,7 @@ pub fn t(key: &str) -> &'static str {
         "snippets" => "命令片段",
         "tools" => "工具",
         "metrics" => "监控",
+        "metrics_unavailable" => "指标不可用 —— 远端指标需要 Linux 主机（/proc）。",
         "new_snippet" => "新建片段",
         "edit_snippet" => "编辑片段",
         "snippet_name" => "名称",
@@ -314,6 +315,7 @@ pub fn t(key: &str) -> &'static str {
         "update_downloading" => "下载中…",
         "update_open" => "打开",
         "update_close" => "关闭",
+        "update_restart" => "重启以更新",
         "update_check_error" => "检查更新失败",
         "file_content" => "文件内容",
         "session_ended" => "[会话已结束]",
@@ -401,6 +403,11 @@ pub fn t(key: &str) -> &'static str {
 
 pub fn tf(key: &str, arg: &str) -> String {
     match key {
+        // arg = the OS file manager name (Finder / Explorer / Nautilus/Dolphin)
+        "integration_desc" => format!(
+            "在 {} 右键文件夹，即可在该路径打开新的 Portal 标签页或窗口。",
+            arg
+        ),
         "delete_confirm" => format!("删除 \"{}\"？", arg),
         "delete_credential_bound_warning" => format!(
             "该凭据仍被以下主机使用：{}。删除后这些主机的已保存登录将失效",
@@ -423,6 +430,7 @@ pub fn tf(key: &str, arg: &str) -> String {
         "downloading" => format!("正在下载 {}", arg),
         "update_available" => format!("v{} 可用 — 是否升级？", arg),
         "update_ready" => format!("已下载 v{} — 请跟随安装窗口操作。", arg),
+        "update_applied" => format!("v{} 已就地安装 —— 重启后即可使用。", arg),
         "recording_failed" => format!("录制失败：{}", arg),
         "replay_load_failed" => format!("加载录制失败：{}", arg),
         "recordings_files" => format!("{} 个录制", arg),

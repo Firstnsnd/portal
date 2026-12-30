@@ -125,15 +125,16 @@ pub(crate) fn feed_chunk(
 }
 
 /// 1-minute load average of the local machine. sysinfo's `load_average` is
-/// unix-only; platforms without the syscall report 0.
-fn platform_load_1() -> f32 {
+/// unix-only; Windows has no such syscall, so the metric is reported absent
+/// (`None`) and the metrics drawer hides the row instead of showing 0.
+fn platform_load_1() -> Option<f32> {
     #[cfg(unix)]
     {
-        System::load_average().one as f32
+        Some(System::load_average().one as f32)
     }
     #[cfg(windows)]
     {
-        0.0f32
+        None
     }
 }
 
@@ -387,11 +388,11 @@ impl RealPtySession {
     }
 
     /// Get the shell name. Served from a 1 s cache; refreshes happen on a
-    /// background thread — the unix detection (`ps` + `pgrep`) costs 5–30 ms
-    /// and this runs on the UI thread every frame (status line), so a
-    /// synchronous refresh was a recurring frame hitch. Callers see the
-    /// stale value (or `None`, which the UI maps to the shell-path fallback)
-    /// until the fresh one lands.
+    /// background thread — platform detection (unix `ps` + `pgrep`, Windows
+    /// toolhelp snapshot) costs 5–30 ms and this runs on the UI thread every
+    /// frame (status line), so a synchronous refresh was a recurring frame
+    /// hitch. Callers see the stale value (or `None`, which the UI maps to
+    /// the shell-path fallback) until the fresh one lands.
     pub fn get_shell_name(&self) -> Option<String> {
         const TTL: std::time::Duration = std::time::Duration::from_secs(1);
 

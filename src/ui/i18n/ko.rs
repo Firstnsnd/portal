@@ -57,7 +57,6 @@ pub fn t(key: &str) -> &'static str {
         "duplicate_suffix" => "복사본",
         "duplicate" => "복제",
         "integration_section" => "파일 관리자 통합",
-        "integration_desc" => "Finder에서 폴더를 우클릭하여 해당 경로로 새 Portal 탭 또는 창을 엽니다.",
         "integration_installed" => "설치됨",
         "integration_not_installed" => "설치 안 됨",
         "integration_stale" => "재설치 필요",
@@ -65,6 +64,7 @@ pub fn t(key: &str) -> &'static str {
         "integration_uninstall" => "제거",
         "cwd_permission_title" => "폴더에 들어갈 수 없음",
         "cwd_permission_desc" => "macOS 개인정보 보호가 접근을 거부했습니다. Portal을 실행한 앱에 '전체 디스크 접근' 권한을 부여한 후 다시 시도하세요.",
+        "cwd_permission_desc_os" => "운영 체제가 이 폴더에 대한 Portal 접근을 거부했습니다. 계정에 폴더를 열 권한이 있는지 확인한 후 다시 시도하세요.",
         "open_auth_settings" => "권한 설정 열기",
         "retry" => "재시도",
         "open_terminal_here" => "여기서 터미널 열기",
@@ -231,6 +231,7 @@ pub fn t(key: &str) -> &'static str {
         "snippets" => "스니펫",
         "tools" => "도구",
         "metrics" => "모니터링",
+        "metrics_unavailable" => "메트릭을 사용할 수 없습니다 — 원격 메트릭에는 Linux 호스트(/proc)가 필요합니다.",
         "new_snippet" => "새 스니펫",
         "edit_snippet" => "스니펫 편집",
         "snippet_name" => "이름",
@@ -294,6 +295,7 @@ pub fn t(key: &str) -> &'static str {
         "update_downloading" => "다운로드 중…",
         "update_open" => "열기",
         "update_close" => "닫기",
+        "update_restart" => "재시작하여 업데이트",
         "update_check_error" => "업데이트 확인 실패",
         "file_content" => "파일 내용",
         "no_snippets" => "스니펫이 없습니다",
@@ -383,6 +385,11 @@ pub fn t(key: &str) -> &'static str {
 
 pub fn tf(key: &str, arg: &str) -> String {
     match key {
+        // arg = the OS file manager name (Finder / Explorer / Nautilus/Dolphin)
+        "integration_desc" => format!(
+            "{}에서 폴더를 우클릭하여 해당 경로로 새 Portal 탭 또는 창을 엽니다.",
+            arg
+        ),
         "delete_confirm" => format!("\"{}\"을(를) 삭제하시겠습니까?", arg),
         "delete_credential_bound_warning" => format!(
             "다음 호스트에서 아직 사용 중: {}. 삭제하면 이 호스트들의 저장된 로그인이 무효화됩니다",
@@ -408,6 +415,10 @@ pub fn tf(key: &str, arg: &str) -> String {
         "downloading" => format!("다운로드 중 {}", arg),
         "update_available" => format!("v{} 사용 가능 — 업그레이드할까요?", arg),
         "update_ready" => format!("v{} 다운로드 완료 — 설치 프로그램 안내를 따르세요.", arg),
+        "update_applied" => format!(
+            "v{} 업데이트가 그 자리에 설치되었습니다 — 재시작하면 사용할 수 있습니다.",
+            arg
+        ),
         "recording_failed" => format!("녹화 실패: {}", arg),
         "replay_load_failed" => format!("녹화 로드 실패: {}", arg),
         "recordings_files" => format!("녹화 {}개", arg),

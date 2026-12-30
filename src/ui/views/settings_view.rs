@@ -752,15 +752,9 @@ impl PortalApp {
         let is_recording = self.recording_shortcut.is_some();
 
         for (action, label_key) in &actions {
-            let binding = self
+            let display = self
                 .shortcut_resolver
-                .bindings()
-                .iter()
-                .find(|b| b.action == *action)
-                .cloned();
-            let display = binding
-                .as_ref()
-                .map(ShortcutResolver::display_binding)
+                .display_for(action)
                 .unwrap_or_else(|| "—".to_string());
 
             let is_this_recording = self.recording_shortcut.as_ref() == Some(action);
@@ -1141,9 +1135,11 @@ impl PortalApp {
         );
         ui.add_space(SPACE_XS);
         ui.label(
-            egui::RichText::new(lang.t("integration_desc"))
-                .color(theme.fg_dim)
-                .size(FONT_SM),
+            egui::RichText::new(
+                lang.tf("integration_desc", crate::integration::file_manager_name()),
+            )
+            .color(theme.fg_dim)
+            .size(FONT_SM),
         );
         ui.add_space(SPACE_XS);
         {

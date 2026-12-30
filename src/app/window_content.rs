@@ -669,8 +669,16 @@ impl PortalApp {
                         .color(self.theme.fg_primary),
                 );
                 ui.add_space(12.0);
+                // The TCC wording (launching app + Full Disk Access) describes
+                // macOS's privacy gate only; it tracks the same platform gate
+                // as the deep-link button below.
+                let desc = if crate::opener::has_privacy_settings() {
+                    self.language.t("cwd_permission_desc")
+                } else {
+                    self.language.t("cwd_permission_desc_os")
+                };
                 ui.label(
-                    egui::RichText::new(self.language.t("cwd_permission_desc"))
+                    egui::RichText::new(desc)
                         .size(13.0)
                         .color(self.theme.fg_dim),
                 );
@@ -932,6 +940,79 @@ impl PortalApp {
                             *g = UpdateState::Idle;
                         }
                     });
+                } else if let Some(false) = act {
+                    if let Ok(mut g) = self.update_state.lock() {
+                        *g = UpdateState::Idle;
+                    }
+                }
+            }
+            // Linux-only state: the binary was replaced in place (see
+            // `update::download_and_install`); restart offers the new build.
+            #[cfg(target_os = "linux")]
+            UpdateState::Applied { version, path } => {
+                let mut act = None;
+                crate::ui::widgets::modal_overlay(
+                    ctx,
+                    egui::Id::new("modal_overlay").with("update_applied"),
+                    &self.theme,
+                );
+                egui::Window::new("update_applied")
+                    .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
+                    .title_bar(false)
+                    .resizable(false)
+                    .collapsible(false)
+                    .frame(widgets::dialog_frame(&self.theme))
+                    .show(ctx, |ui| {
+                        ui.label(
+                            egui::RichText::new(self.language.tf("update_applied", &version))
+                                .size(14.0)
+                                .strong()
+                                .color(self.theme.fg_primary),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(path.display().to_string())
+                                .size(12.0)
+                                .color(self.theme.fg_dim),
+                        );
+                        ui.add_space(16.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(widgets::primary_button(
+                                    self.language.t("update_restart"),
+                                    &self.theme,
+                                ))
+                                .clicked()
+                            {
+                                act = Some(true);
+                            }
+                            if ui
+                                .add(widgets::secondary_button(
+                                    self.language.t("update_close"),
+                                    &self.theme,
+                                ))
+                                .clicked()
+                            {
+                                act = Some(false);
+                            }
+                        });
+                    });
+                if let Some(true) = act {
+                    // Relaunch the updated binary detached, then leave through
+                    // the normal close path so sessions are cleaned up.
+                    match std::process::Command::new(&path).spawn() {
+                        Ok(_) => {
+                            if let Ok(mut g) = self.update_state.lock() {
+                                *g = UpdateState::Idle;
+                            }
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Err(e) => {
+                            if let Ok(mut g) = self.update_state.lock() {
+                                *g = UpdateState::Error(format!("failed to relaunch: {e}"));
+                            }
+                        }
+                    }
                 } else if let Some(false) = act {
                     if let Ok(mut g) = self.update_state.lock() {
                         *g = UpdateState::Idle;

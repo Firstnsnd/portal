@@ -57,7 +57,6 @@ pub fn t(key: &str) -> &'static str {
         "duplicate_suffix" => "コピー",
         "duplicate" => "複製",
         "integration_section" => "ファイルマネージャ統合",
-        "integration_desc" => "Finderでフォルダを右クリックして、そのパスで新しいPortalタブまたはウィンドウを開きます。",
         "integration_installed" => "インストール済み",
         "integration_not_installed" => "未インストール",
         "integration_stale" => "再インストールが必要",
@@ -65,6 +64,7 @@ pub fn t(key: &str) -> &'static str {
         "integration_uninstall" => "アンインストール",
         "cwd_permission_title" => "フォルダに入れません",
         "cwd_permission_desc" => "macOSのプライバシー保護によりアクセスが拒否されました。Portalを起動したアプリに「フルディスクアクセス」を許可してから再試行してください。",
+        "cwd_permission_desc_os" => "オペレーティングシステムがこのフォルダへのアクセスを拒否しました。アカウントにフォルダを開く権限があるか確認してから、再試行してください。",
         "open_auth_settings" => "許可設定を開く",
         "retry" => "再試行",
         "open_terminal_here" => "ここでターミナルを開く",
@@ -231,6 +231,7 @@ pub fn t(key: &str) -> &'static str {
         "snippets" => "スニペット",
         "tools" => "ツール",
         "metrics" => "メトリクス",
+        "metrics_unavailable" => "メトリクスは利用できません — リモートメトリクスには Linux ホスト（/proc）が必要です。",
         "new_snippet" => "新規スニペット",
         "edit_snippet" => "スニペットを編集",
         "snippet_name" => "名前",
@@ -294,6 +295,7 @@ pub fn t(key: &str) -> &'static str {
         "update_downloading" => "ダウンロード中…",
         "update_open" => "開く",
         "update_close" => "閉じる",
+        "update_restart" => "再起動して更新",
         "update_check_error" => "更新確認に失敗しました",
         "file_content" => "ファイル内容",
         "no_snippets" => "スニペットが未設定",
@@ -383,6 +385,11 @@ pub fn t(key: &str) -> &'static str {
 
 pub fn tf(key: &str, arg: &str) -> String {
     match key {
+        // arg = the OS file manager name (Finder / Explorer / Nautilus/Dolphin)
+        "integration_desc" => format!(
+            "{}でフォルダを右クリックして、そのパスで新しいPortalタブまたはウィンドウを開きます。",
+            arg
+        ),
         "delete_confirm" => format!("「{}」を削除しますか？", arg),
         "delete_credential_bound_warning" => format!("次のホストがまだ使用中：{}。削除するとこれらのホストの保存済みログインが無効になります", arg),
         "credential_bound_hint" => format!("{} 台のホストで使用中——編集するとそれらの保存済みログインに影響します", arg),
@@ -402,6 +409,7 @@ pub fn tf(key: &str, arg: &str) -> String {
         "downloading" => format!("ダウンロード中 {}", arg),
         "update_available" => format!("v{} が利用可能です — アップグレードしますか？", arg),
         "update_ready" => format!("v{} をダウンロードしました — インストーラーの指示に従ってください。", arg),
+        "update_applied" => format!("v{} をその場でインストールしました — 再起動すると使えます。", arg),
         "recording_failed" => format!("録画に失敗しました: {}", arg),
         "replay_load_failed" => format!("録画の読み込みに失敗しました: {}", arg),
         "recordings_files" => format!("{} 件の録画", arg),

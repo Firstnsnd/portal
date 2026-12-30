@@ -31,13 +31,23 @@ impl ShellIntegration for DesktopIntegration {
         let Ok(home) = home_dir() else {
             return super::IntegrationStatus::NotInstalled;
         };
-        let nautilus = home.join(".local/share/nautilus/scripts/New Portal Tab Here");
-        let dolphin = home.join(".local/share/kio/servicemenus/portal_here.desktop");
-        if nautilus.exists() || dolphin.exists() {
-            super::IntegrationStatus::Installed
-        } else {
-            super::IntegrationStatus::NotInstalled
-        }
+        // The install set: 2 Nautilus scripts + 1 Dolphin service menu (which
+        // may live in either the kio or the legacy kservices5 location). A
+        // partial set only offers some of the actions — Stale, reinstall
+        // writes the rest.
+        let pieces = [
+            home.join(".local/share/nautilus/scripts/New Portal Tab Here")
+                .exists(),
+            home.join(".local/share/nautilus/scripts/New Portal Window Here")
+                .exists(),
+            home.join(".local/share/kio/servicemenus/portal_here.desktop")
+                .exists()
+                || home
+                    .join(".local/share/kservices5/ServiceMenus/portal_here.desktop")
+                    .exists(),
+        ];
+        let present = pieces.iter().filter(|p| **p).count();
+        super::classify_status(present, pieces.len())
     }
 }
 

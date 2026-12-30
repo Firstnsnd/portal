@@ -57,7 +57,6 @@ pub fn t(key: &str) -> &'static str {
         "duplicate_suffix" => "copia",
         "duplicate" => "Duplicar",
         "integration_section" => "Integración con el gestor de archivos",
-        "integration_desc" => "Clic derecho en una carpeta del Finder para abrir una nueva pestaña o ventana de Portal en esa ruta.",
         "integration_installed" => "Instalado",
         "integration_not_installed" => "No instalado",
         "integration_stale" => "Requiere reinstalación",
@@ -65,6 +64,7 @@ pub fn t(key: &str) -> &'static str {
         "integration_uninstall" => "Desinstalar",
         "cwd_permission_title" => "No se puede abrir la carpeta",
         "cwd_permission_desc" => "La protección de privacidad de macOS denegó el acceso. Concede «Acceso total al disco» a la app que inició Portal y reintenta.",
+        "cwd_permission_desc_os" => "El sistema operativo denegó a Portal el acceso a esta carpeta. Comprueba que tu cuenta tenga permiso para abrirla y reintenta.",
         "open_auth_settings" => "Abrir ajustes de autorización",
         "retry" => "Reintentar",
         "open_terminal_here" => "Abrir terminal aquí",
@@ -231,6 +231,7 @@ pub fn t(key: &str) -> &'static str {
         "snippets" => "Fragmentos",
         "tools" => "Herramientas",
         "metrics" => "Métricas",
+        "metrics_unavailable" => "Métricas no disponibles: las métricas remotas requieren un host Linux (/proc).",
         "new_snippet" => "Nuevo fragmento",
         "edit_snippet" => "Editar fragmento",
         "snippet_name" => "Nombre",
@@ -294,6 +295,7 @@ pub fn t(key: &str) -> &'static str {
         "update_downloading" => "Descargando…",
         "update_open" => "Abrir",
         "update_close" => "Cerrar",
+        "update_restart" => "Reiniciar para actualizar",
         "update_check_error" => "Fallo al buscar actualizaciones",
         "file_content" => "Contenido del archivo",
         "no_snippets" => "No hay snippets configurados",
@@ -383,6 +385,11 @@ pub fn t(key: &str) -> &'static str {
 
 pub fn tf(key: &str, arg: &str) -> String {
     match key {
+        // arg = the OS file manager name (Finder / Explorer / Nautilus/Dolphin)
+        "integration_desc" => format!(
+            "Clic derecho en una carpeta de {} para abrir una nueva pestaña o ventana de Portal en esa ruta.",
+            arg
+        ),
         "delete_confirm" => format!("¿Eliminar \"{}\"?", arg),
         "delete_credential_bound_warning" => format!("Aún usado por: {}. Al eliminarlo, los inicios de sesión guardados de estos hosts quedan sin credencial", arg),
         "credential_bound_hint" => format!("Usado por {} host(s) — editarlo cambia su inicio de sesión guardado", arg),
@@ -402,6 +409,7 @@ pub fn tf(key: &str, arg: &str) -> String {
         "downloading" => format!("Descargando {}", arg),
         "update_available" => format!("v{} disponible — ¿Actualizar?", arg),
         "update_ready" => format!("Descargado v{} — sigue la ventana del instalador.", arg),
+        "update_applied" => format!("v{} se instaló en su sitio — reinícialo para empezar a usarlo.", arg),
         "recording_failed" => format!("Error al grabar: {}", arg),
         "replay_load_failed" => format!("Error al cargar la grabación: {}", arg),
         "recordings_files" => format!("{} grabaciones", arg),

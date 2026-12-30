@@ -57,7 +57,6 @@ pub fn t(key: &str) -> &'static str {
         "duplicate_suffix" => "copie",
         "duplicate" => "Dupliquer",
         "integration_section" => "Intégration au gestionnaire de fichiers",
-        "integration_desc" => "Clic droit sur un dossier dans le Finder pour ouvrir un nouvel onglet ou une nouvelle fenêtre Portal à cet emplacement.",
         "integration_installed" => "Installé",
         "integration_not_installed" => "Non installé",
         "integration_stale" => "Réinstallation requise",
@@ -65,6 +64,7 @@ pub fn t(key: &str) -> &'static str {
         "integration_uninstall" => "Désinstaller",
         "cwd_permission_title" => "Impossible d'accéder au dossier",
         "cwd_permission_desc" => "La protection de la vie privée de macOS a refusé l'accès. Accordez l'« Accès complet au disque » à l'application ayant lancé Portal, puis réessayez.",
+        "cwd_permission_desc_os" => "Le système d'exploitation a refusé à Portal l'accès à ce dossier. Vérifiez que votre compte a le droit de l'ouvrir, puis réessayez.",
         "open_auth_settings" => "Ouvrir les réglages d'autorisation",
         "retry" => "Réessayer",
         "open_terminal_here" => "Ouvrir un terminal ici",
@@ -231,6 +231,7 @@ pub fn t(key: &str) -> &'static str {
         "snippets" => "Extraits",
         "tools" => "Outils",
         "metrics" => "Métriques",
+        "metrics_unavailable" => "Métriques indisponibles — les métriques distantes nécessitent un hôte Linux (/proc).",
         "new_snippet" => "Nouvel extrait",
         "edit_snippet" => "Modifier l'extrait",
         "snippet_name" => "Nom",
@@ -294,6 +295,7 @@ pub fn t(key: &str) -> &'static str {
         "update_downloading" => "Téléchargement…",
         "update_open" => "Ouvrir",
         "update_close" => "Fermer",
+        "update_restart" => "Redémarrer pour mettre à jour",
         "update_check_error" => "Échec de la vérification",
         "file_content" => "Contenu du fichier",
         "no_snippets" => "Aucun snippet configuré",
@@ -383,6 +385,11 @@ pub fn t(key: &str) -> &'static str {
 
 pub fn tf(key: &str, arg: &str) -> String {
     match key {
+        // arg = the OS file manager name (Finder / Explorer / Nautilus/Dolphin)
+        "integration_desc" => format!(
+            "Clic droit sur un dossier dans {} pour ouvrir un nouvel onglet ou une nouvelle fenêtre Portal à cet emplacement.",
+            arg
+        ),
         "delete_confirm" => format!("Supprimer \"{}\" ?", arg),
         "delete_credential_bound_warning" => format!("Encore utilisé par : {}. Le supprimer invalide les connexions enregistrées de ces hôtes", arg),
         "credential_bound_hint" => format!("Utilisé par {} hôte(s) — le modifier change leur connexion enregistrée", arg),
@@ -402,6 +409,7 @@ pub fn tf(key: &str, arg: &str) -> String {
         "downloading" => format!("Téléchargement {}", arg),
         "update_available" => format!("v{} disponible — Mettre à jour ?", arg),
         "update_ready" => format!("v{} téléchargé — suivez la fenêtre d'installation.", arg),
+        "update_applied" => format!("v{} a été installé sur place — redémarrez pour commencer à l'utiliser.", arg),
         "recording_failed" => format!("Échec de l'enregistrement : {}", arg),
         "replay_load_failed" => format!("Échec du chargement de l'enregistrement : {}", arg),
         "recordings_files" => format!("{} enregistrements", arg),

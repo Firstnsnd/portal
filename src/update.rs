@@ -54,6 +54,14 @@ pub enum UpdateState {
         version: String,
         path: std::path::PathBuf,
     },
+    /// Linux: the running binary was replaced in place; `path` is the
+    /// updated executable and the UI offers an immediate restart. Every
+    /// other platform (and Linux installs that need root) sees `Ready`.
+    #[cfg(target_os = "linux")]
+    Applied {
+        version: String,
+        path: std::path::PathBuf,
+    },
     Error(String),
 }
 
@@ -315,43 +323,10 @@ pub fn reveal_downloaded(
     if asset_name.ends_with(".tar.gz") {
         let downloads_dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
         let dir_name = asset_name.trim_end_matches(".tar.gz").to_string();
-        let extracted = downloads_dir.join(&dir_name);
+        extract_tarball_to(archive_path, &downloads_dir)?;
 
-        let file = std::fs::File::open(archive_path).map_err(|e| e.to_string())?;
-        let decoder = flate2::read::GzDecoder::new(file);
-        let mut archive = tar::Archive::new(decoder);
-        for entry in archive
-            .entries()
-            .map_err(|e| format!("failed to read archive: {e}"))?
-        {
-            let mut entry = entry.map_err(|e| format!("failed to read archive entry: {e}"))?;
-            let entry_path = entry
-                .path()
-                .map_err(|e| format!("invalid archive path: {e}"))?
-                .into_owned();
-            if entry_path.is_absolute()
-                || entry_path
-                    .components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-            {
-                return Err("update archive contains an unsafe path".to_string());
-            }
-            if entry.header().entry_type().is_symlink()
-                || entry.header().entry_type().is_hard_link()
-            {
-                return Err("update archive contains a link entry".to_string());
-            }
-            let target = downloads_dir.join(&entry_path);
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            entry
-                .unpack(&target)
-                .map_err(|e| format!("failed to extract archive: {e}"))?;
-        }
-
-        let target = if extracted.is_dir() {
-            extracted
+        let target = if downloads_dir.join(&dir_name).is_dir() {
+            downloads_dir.join(&dir_name)
         } else {
             downloads_dir
         };
@@ -363,6 +338,47 @@ pub fn reveal_downloaded(
     }
 }
 
+/// Safely extract a `.tar.gz` into `dest_dir` (entries create their own
+/// parent dirs): absolute paths, parent-dir components, and link entries are
+/// rejected before anything unpacks. Shared by the reveal flow and the
+/// Linux in-place update.
+fn extract_tarball_to(
+    archive_path: &std::path::Path,
+    dest_dir: &std::path::Path,
+) -> Result<(), String> {
+    let file = std::fs::File::open(archive_path).map_err(|e| e.to_string())?;
+    let decoder = flate2::read::GzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+    for entry in archive
+        .entries()
+        .map_err(|e| format!("failed to read archive: {e}"))?
+    {
+        let mut entry = entry.map_err(|e| format!("failed to read archive entry: {e}"))?;
+        let entry_path = entry
+            .path()
+            .map_err(|e| format!("invalid archive path: {e}"))?
+            .into_owned();
+        if entry_path.is_absolute()
+            || entry_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err("update archive contains an unsafe path".to_string());
+        }
+        if entry.header().entry_type().is_symlink() || entry.header().entry_type().is_hard_link() {
+            return Err("update archive contains a link entry".to_string());
+        }
+        let target = dest_dir.join(&entry_path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        entry
+            .unpack(&target)
+            .map_err(|e| format!("failed to extract archive: {e}"))?;
+    }
+    Ok(())
+}
+
 /// Open an already-revealed path again (used by the "Open" button after a
 /// download completes). Returns the path on success.
 pub fn open_revealed(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
@@ -370,20 +386,152 @@ pub fn open_revealed(path: &std::path::Path) -> Result<std::path::PathBuf, Strin
     Ok(path.to_path_buf())
 }
 
-/// Download `url` (for `version`) into the Downloads dir and reveal it.
-pub fn download_and_reveal(
+/// Download `url` (for `version`) into the Downloads dir and install it.
+/// Linux replaces the running binary in place when the install location is
+/// writable ([`UpdateState::Applied`], `path` = the updated executable) and
+/// falls back to extract + reveal when it is not — a system-wide
+/// `/usr/bin/portal` install needs root, and the folder flow still gives the
+/// user a manual path. macOS/Windows always hand the installer to the OS
+/// (`Ready`).
+pub fn download_and_install(
     version: &str,
     asset_name: &str,
     url: &str,
     digest: &str,
     on_progress: impl Fn(u64, Option<u64>),
-) -> Result<std::path::PathBuf, String> {
+) -> UpdateState {
     let downloads_dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
     let dest = downloads_dir.join(asset_name);
-    download_to_path(url, &dest, digest, on_progress)?;
-    let path = reveal_downloaded(asset_name, &dest)?;
-    let _ = version; // documented for callers; not used in naming
-    Ok(path)
+    if let Err(e) = download_to_path(url, &dest, digest, on_progress) {
+        return UpdateState::Error(e);
+    }
+    #[cfg(target_os = "linux")]
+    match apply_linux_binary(&dest) {
+        Ok(bin) => {
+            return UpdateState::Applied {
+                version: version.to_string(),
+                path: bin,
+            };
+        }
+        Err(e) => {
+            log::warn!("in-place update failed ({e}); revealing the download instead");
+        }
+    }
+    match reveal_downloaded(asset_name, &dest) {
+        Ok(path) => UpdateState::Ready {
+            version: version.to_string(),
+            path,
+        },
+        Err(e) => UpdateState::Error(e),
+    }
+}
+
+// ── Linux in-place binary update ────────────────────────────────────────
+
+/// Replace the running binary with the one from the downloaded tarball:
+/// extract to a staging dir, locate the `portal` executable, sanity-check it
+/// (ELF magic), then atomically swap it over the current executable, keeping
+/// the old one as `<name>.bak`.
+#[cfg(target_os = "linux")]
+pub fn apply_linux_binary(archive_path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let staging_root = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
+    let staging = staging_root.join(format!("portal-apply-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    let result = (|| -> Result<std::path::PathBuf, String> {
+        extract_tarball_to(archive_path, &staging)?;
+        let new_bin = find_binary_in(&staging)?;
+        let target = std::env::current_exe()
+            .map_err(|e| format!("cannot locate the running binary: {e}"))?;
+        replace_binary(&new_bin, &target)?;
+        Ok(target)
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+/// Depth-limited search for the update binary: exactly one regular file
+/// named `portal` carrying ELF magic (the release tarball's
+/// `Portal-linux-*/portal` layout). Anything else — a missing binary, a
+/// shell script standing in for one, several matches — is an error.
+#[cfg(any(target_os = "linux", test))]
+fn find_binary_in(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let mut found = Vec::new();
+    collect_binaries(dir, 0, &mut found);
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err("update archive contains no portal binary".to_string()),
+        _ => Err("update archive contains multiple portal binaries".to_string()),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn collect_binaries(dir: &std::path::Path, depth: usize, out: &mut Vec<std::path::PathBuf>) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => collect_binaries(&path, depth + 1, out),
+            Ok(t) if t.is_file() => {
+                if path.file_name().is_some_and(|n| n == "portal") && has_elf_magic(&path) {
+                    out.push(path);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn has_elf_magic(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut buf = [0u8; 4];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .map(|_| buf == *b"\x7fELF")
+        .unwrap_or(false)
+}
+
+/// Atomically swap `new_bin` in as `target`, keeping the old binary as
+/// `target.bak`. The new file is staged in the target's directory so the
+/// final rename is a same-filesystem atomic replace, and hard-linking the
+/// old file to `.bak` FIRST means there is no moment where `target` is
+/// missing. All failures leave the previous state intact.
+#[cfg(any(target_os = "linux", test))]
+fn replace_binary(new_bin: &std::path::Path, target: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = target
+        .parent()
+        .ok_or_else(|| "target has no parent directory".to_string())?;
+    let staged = dir.join(format!(".portal-update-{}", uuid::Uuid::new_v4()));
+    let bak = target.with_extension("bak");
+    let cleanup = |p: &std::path::Path| {
+        let _ = std::fs::remove_file(p);
+    };
+
+    std::fs::copy(new_bin, &staged)
+        .map_err(|e| format!("cannot stage the update in {}: {e}", dir.display()))?;
+    if let Err(e) = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)) {
+        cleanup(&staged);
+        return Err(format!("cannot mark the update executable: {e}"));
+    }
+    let _ = std::fs::remove_file(&bak);
+    if let Err(e) = std::fs::hard_link(target, &bak) {
+        cleanup(&staged);
+        return Err(format!("cannot back up the current binary: {e}"));
+    }
+    if let Err(e) = std::fs::rename(&staged, target) {
+        // The target is untouched at this point; drop the backup link and
+        // the staged copy.
+        cleanup(&bak);
+        cleanup(&staged);
+        return Err(format!("cannot replace the running binary: {e}"));
+    }
+    Ok(())
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -578,5 +726,52 @@ mod tests {
         replace_file_atomically(&temp, &dest).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"newer");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_binary_swaps_in_place_and_keeps_a_backup() {
+        use std::os::unix::fs::PermissionsExt;
+        let install_dir = tempfile::tempdir().unwrap();
+        let downloads_dir = tempfile::tempdir().unwrap();
+        let target = install_dir.path().join("portal");
+        std::fs::write(&target, b"old-binary").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The staged binary lives elsewhere (the Downloads dir); replace_binary
+        // copies it into the target's directory before the atomic rename.
+        let new_bin = downloads_dir.path().join("portal");
+        std::fs::write(&new_bin, b"new-binary").unwrap();
+
+        replace_binary(&new_bin, &target).unwrap();
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"new-binary");
+        let bak = install_dir.path().join("portal.bak");
+        assert_eq!(std::fs::read(&bak).unwrap(), b"old-binary");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        // No staging leftovers: exactly target + .bak in the install dir.
+        let leftovers: Vec<String> = std::fs::read_dir(install_dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(leftovers.len(), 2, "got {leftovers:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_binary_requires_the_exact_name_and_elf_magic() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("Portal-linux-x86_64-v9.9.9");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("README.md"), b"notes").unwrap();
+        // No binary at all → error.
+        assert!(find_binary_in(dir.path()).is_err());
+        // A script named `portal` without ELF magic is rejected…
+        std::fs::write(inner.join("portal"), b"#!/bin/sh\necho hi\n").unwrap();
+        assert!(find_binary_in(dir.path()).is_err());
+        // …and the real ELF-magic binary is found one level down.
+        std::fs::write(inner.join("portal"), b"\x7fELF-fake-payload").unwrap();
+        assert_eq!(find_binary_in(dir.path()).unwrap(), inner.join("portal"));
     }
 }

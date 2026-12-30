@@ -1178,7 +1178,19 @@ impl SshSession {
                            echo =C=; head -n1 /proc/stat";
                 if let Ok(out) = exec_command(&metrics_handle, cmd).await {
                     if let Ok(mut snap) = metrics_arc.lock() {
-                        crate::terminal::metrics::parse_remote(&out, &mut snap);
+                        match crate::terminal::metrics::parse_remote(&out, &mut snap) {
+                            Some(_) => {}
+                            None => {
+                                // Exec succeeded but nothing parsed: the host
+                                // has no Linux /proc (macOS/BSD). Flag the
+                                // snapshot and stop polling — /proc will not
+                                // appear mid-session, so re-running the probe
+                                // every 5 s would only burn exec channels.
+                                snap.unavailable = true;
+                                crate::repaint::notify_repaint();
+                                break;
+                            }
+                        }
                     }
                     // Metrics snapshots change independently of terminal
                     // output; wake the UI so the drawer keeps animating.

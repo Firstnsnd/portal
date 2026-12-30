@@ -25,6 +25,7 @@ impl ShortcutResolver {
     }
 
     pub fn matches(&self, action: ShortcutAction, ctx: &egui::Context) -> bool {
+        let is_mac = cfg!(target_os = "macos");
         for binding in self.bindings.iter() {
             if binding.action != action {
                 continue;
@@ -32,10 +33,13 @@ impl ShortcutResolver {
             if let Some(key) = Self::key_from_string(&binding.key) {
                 let pressed = ctx.input(|i| {
                     i.key_pressed(key)
-                        && i.modifiers.command == binding.command
+                        && modifier_pair_matches(
+                            (binding.command, binding.ctrl),
+                            (i.modifiers.command, i.modifiers.ctrl),
+                            is_mac,
+                        )
                         && i.modifiers.shift == binding.shift
                         && i.modifiers.alt == binding.alt
-                        && i.modifiers.ctrl == binding.ctrl
                 });
                 if pressed {
                     return true;
@@ -212,6 +216,15 @@ impl ShortcutResolver {
     }
 
     pub fn display_binding(binding: &KeyBinding) -> String {
+        if cfg!(target_os = "macos") {
+            Self::display_binding_mac(binding)
+        } else {
+            Self::display_binding_pc(binding)
+        }
+    }
+
+    /// macOS: modifier glyphs, ⌘-last (platform menu convention).
+    fn display_binding_mac(binding: &KeyBinding) -> String {
         let mut parts = Vec::new();
         if binding.ctrl {
             parts.push("\u{2303}");
@@ -225,6 +238,31 @@ impl ShortcutResolver {
         if binding.command {
             parts.push("\u{2318}");
         }
+        let key_display = Self::display_key(binding);
+        parts.push(key_display.as_str());
+        parts.join("")
+    }
+
+    /// Windows/Linux: "Ctrl+Alt+Shift+Key" — and `command`/`ctrl` name the
+    /// same physical key here (egui reports a Ctrl press in both), so the
+    /// pair is folded into one "Ctrl" instead of printing it twice.
+    fn display_binding_pc(binding: &KeyBinding) -> String {
+        let mut parts = Vec::new();
+        if binding.command || binding.ctrl {
+            parts.push("Ctrl");
+        }
+        if binding.alt {
+            parts.push("Alt");
+        }
+        if binding.shift {
+            parts.push("Shift");
+        }
+        let key_display = Self::display_key(binding);
+        parts.push(key_display.as_str());
+        parts.join("+")
+    }
+
+    fn display_key(binding: &KeyBinding) -> String {
         let key_display = match binding.key.as_str() {
             "LeftBracket" | "OpenBracket" => "[".to_string(),
             "RightBracket" | "CloseBracket" => "]".to_string(),
@@ -245,9 +283,30 @@ impl ShortcutResolver {
             "ArrowRight" => "\u{2192}".to_string(),
             other => other.to_string(),
         };
-        parts.push(&key_display);
-        // We must collect String values then join
-        parts.join("")
+        key_display
+    }
+
+    /// Rendered label for `action`'s first binding, or `None` when unbound.
+    pub fn display_for(&self, action: &ShortcutAction) -> Option<String> {
+        self.bindings
+            .iter()
+            .find(|b| b.action == *action)
+            .map(Self::display_binding)
+    }
+}
+
+/// Whether the recorded (command, ctrl) pair matches the pressed pair. On
+/// macOS ⌘ and ⌃ are distinct keys and compare exactly. On Windows/Linux
+/// egui reports one physical Ctrl press in BOTH `command` and `ctrl`
+/// (`command` is "Cmd on Mac, Ctrl elsewhere"), so factory bindings written
+/// as ⌘-only (`command: true, ctrl: false`) would never match a Windows
+/// Ctrl press under exact comparison — the two spellings are folded into a
+/// single "platform primary modifier" there.
+fn modifier_pair_matches(binding: (bool, bool), pressed: (bool, bool), is_mac: bool) -> bool {
+    if is_mac {
+        binding == pressed
+    } else {
+        (binding.0 || binding.1) == (pressed.0 || pressed.1)
     }
 }
 
@@ -343,5 +402,105 @@ pub fn key_to_char(key: &egui::Key, shift: bool) -> Option<char> {
         egui::Key::Pipe => Some('|'),
         egui::Key::Questionmark => Some('?'),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ShortcutAction;
+
+    fn binding(key: &str, ctrl: bool, alt: bool, shift: bool, command: bool) -> KeyBinding {
+        KeyBinding {
+            action: ShortcutAction::SplitHorizontal,
+            key: key.into(),
+            ctrl,
+            alt,
+            shift,
+            command,
+        }
+    }
+
+    #[test]
+    fn mac_labels_use_modifier_glyphs() {
+        // Factory default: ⌘D
+        assert_eq!(
+            ShortcutResolver::display_binding_mac(&binding("D", false, false, false, true)),
+            "\u{2318}D"
+        );
+        // ⌘⇧D — Apple HIG glyph order is ⌃ ⌥ ⇧ ⌘, key last
+        assert_eq!(
+            ShortcutResolver::display_binding_mac(&binding("D", false, false, true, true)),
+            "\u{21e7}\u{2318}D"
+        );
+        // Pure ⌃D stays distinct from ⌘D on macOS
+        assert_eq!(
+            ShortcutResolver::display_binding_mac(&binding("D", true, false, false, false)),
+            "\u{2303}D"
+        );
+    }
+
+    #[test]
+    fn pc_labels_use_ctrl_text_and_fold_command_into_ctrl() {
+        // Factory default (⌘D) renders as Ctrl+D — command IS Ctrl on
+        // Windows/Linux.
+        assert_eq!(
+            ShortcutResolver::display_binding_pc(&binding("D", false, false, false, true)),
+            "Ctrl+D"
+        );
+        // Recorded on Windows: both flags set for one physical key → still
+        // one "Ctrl", never "Ctrl+Ctrl".
+        assert_eq!(
+            ShortcutResolver::display_binding_pc(&binding("D", true, false, false, true)),
+            "Ctrl+D"
+        );
+        assert_eq!(
+            ShortcutResolver::display_binding_pc(&binding("D", false, false, true, true)),
+            "Ctrl+Shift+D"
+        );
+        // Alt comes before Shift (Windows menu convention).
+        assert_eq!(
+            ShortcutResolver::display_binding_pc(&binding("D", false, true, true, true)),
+            "Ctrl+Alt+Shift+D"
+        );
+    }
+
+    #[test]
+    fn mac_matching_compares_command_and_ctrl_exactly() {
+        // ⌘D binding vs a ⌘ press.
+        assert!(modifier_pair_matches((true, false), (true, false), true));
+        // ⌘D binding vs a ⌃ press: distinct keys, no match.
+        assert!(!modifier_pair_matches((true, false), (false, true), true));
+        // Recorded-on-mac ⌃D vs ⌃ press.
+        assert!(modifier_pair_matches((false, true), (false, true), true));
+    }
+
+    #[test]
+    fn pc_matching_folds_command_and_ctrl_together() {
+        // Factory ⌘ binding (command only) must match a Ctrl press, which
+        // egui reports as both flags.
+        assert!(modifier_pair_matches((true, false), (true, true), false));
+        // Recorded-on-Windows binding (both flags) matches too.
+        assert!(modifier_pair_matches((true, true), (true, true), false));
+        // A mac-synced ⌃-only binding also lands on Ctrl.
+        assert!(modifier_pair_matches((false, true), (true, true), false));
+        // No modifier binding must not fire on a plain Ctrl press.
+        assert!(!modifier_pair_matches((false, false), (true, true), false));
+        // ⌘ binding must not fire with no modifier held.
+        assert!(!modifier_pair_matches((true, false), (false, false), false));
+    }
+
+    #[test]
+    fn display_for_finds_the_action_binding() {
+        // Only SplitHorizontal is bound here.
+        let bindings = vec![binding("D", false, false, false, true)];
+        let resolver = ShortcutResolver::new(bindings);
+        assert!(resolver
+            .display_for(&ShortcutAction::SplitHorizontal)
+            .is_some());
+        // No binding recorded for an action → None (caller shows "—").
+        assert!(resolver
+            .display_for(&ShortcutAction::ToggleBroadcast)
+            .is_none());
     }
 }

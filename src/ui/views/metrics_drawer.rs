@@ -26,7 +26,12 @@ use crate::ui::widgets;
 
 /// Draw the 4 metric blocks + sparklines (no panel shell). Used inside the
 /// tools drawer's Metrics section.
-pub fn render_metrics_body(ui: &mut egui::Ui, session: &TerminalSession, theme: &ThemeColors) {
+pub fn render_metrics_body(
+    ui: &mut egui::Ui,
+    session: &TerminalSession,
+    theme: &ThemeColors,
+    language: &crate::ui::i18n::Language,
+) {
     let snap_arc = match session_metrics_snapshot(session) {
         Some(a) => a,
         None => return,
@@ -34,11 +39,14 @@ pub fn render_metrics_body(ui: &mut egui::Ui, session: &TerminalSession, theme: 
     let snap = snap_arc.lock().unwrap();
     if snap.latest.is_none() {
         ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new("Waiting for data\u{2026}")
-                .color(theme.fg_dim)
-                .size(12.0),
-        );
+        let text = if snap.unavailable {
+            // Remote probe proved the host has no Linux /proc — an explicit
+            // verdict instead of "waiting" for samples that never come.
+            language.t("metrics_unavailable")
+        } else {
+            "Waiting for data\u{2026}"
+        };
+        ui.label(egui::RichText::new(text).color(theme.fg_dim).size(12.0));
         return;
     }
     let m = snap.latest.as_ref().unwrap();
@@ -69,13 +77,17 @@ pub fn render_metrics_body(ui: &mut egui::Ui, session: &TerminalSession, theme: 
         &rate(m.net_rx_bytes_per_sec),
         &rate(m.net_tx_bytes_per_sec),
     );
-    row(
-        ui,
-        theme,
-        "Load 1 min",
-        &format!("{:.2}", m.load_1),
-        &snap.load_history,
-    );
+    // Load average is absent on platforms without the metric (Windows
+    // locally; never on Linux remotes) — hide the row rather than fake a 0.
+    if let Some(load) = m.load_1 {
+        row(
+            ui,
+            theme,
+            "Load 1 min",
+            &format!("{:.2}", load),
+            &snap.load_history,
+        );
+    }
 }
 
 // ── Tools drawer (broadcast + snippets + metrics in one panel) ────
@@ -210,7 +222,7 @@ pub fn render_tools_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut
                                 .get(active)
                                 .and_then(|t| t.sessions.get(focused))
                             {
-                                render_metrics_body(ui, session, theme);
+                                render_metrics_body(ui, session, theme, &language);
                             } else {
                                 ui.label(
                                     egui::RichText::new("No active session")

@@ -57,7 +57,6 @@ pub fn t(key: &str) -> &'static str {
         "duplicate_suffix" => "copy",
         "duplicate" => "Duplicate",
         "integration_section" => "File Manager Integration",
-        "integration_desc" => "Right-click a folder in Finder to open a new Portal tab or window at that path.",
         "integration_installed" => "Installed",
         "integration_not_installed" => "Not Installed",
         "integration_stale" => "Needs Reinstall",
@@ -65,6 +64,7 @@ pub fn t(key: &str) -> &'static str {
         "integration_uninstall" => "Uninstall",
         "cwd_permission_title" => "Cannot Enter Folder",
         "cwd_permission_desc" => "Portal was denied access to this folder by macOS privacy protection. Grant Full Disk Access to the app that launched Portal, then retry.",
+        "cwd_permission_desc_os" => "The operating system denied Portal access to this folder. Check that your account has permission to open it, then retry.",
         "open_auth_settings" => "Open Authorization Settings",
         "retry" => "Retry",
         "open_terminal_here" => "Open Terminal Here",
@@ -233,6 +233,7 @@ pub fn t(key: &str) -> &'static str {
         "snippets" => "Snippets",
         "tools" => "Tools",
         "metrics" => "Metrics",
+        "metrics_unavailable" => "Metrics unavailable — remote metrics require a Linux host (/proc).",
         "new_snippet" => "New Snippet",
         "edit_snippet" => "Edit Snippet",
         "run_snippet" => "Run Snippet",
@@ -314,6 +315,7 @@ pub fn t(key: &str) -> &'static str {
         "update_downloading" => "Downloading…",
         "update_open" => "Open",
         "update_close" => "Close",
+        "update_restart" => "Restart to update",
         "update_check_error" => "Update check failed",
         "file_content" => "File content",
         "session_ended" => "[Session ended]",
@@ -401,6 +403,11 @@ pub fn t(key: &str) -> &'static str {
 
 pub fn tf(key: &str, arg: &str) -> String {
     match key {
+        // arg = the OS file manager name (Finder / Explorer / Nautilus/Dolphin)
+        "integration_desc" => format!(
+            "Right-click a folder in {} to open a new Portal tab or window at that path.",
+            arg
+        ),
         "delete_confirm" => format!("Delete \"{}\"?", arg),
         "delete_credential_bound_warning" => format!(
             "Still used by: {}. Deleting it unbinds these hosts' saved logins.",
@@ -426,6 +433,10 @@ pub fn tf(key: &str, arg: &str) -> String {
         "downloading" => format!("Downloading {}", arg),
         "update_available" => format!("v{} available — Upgrade?", arg),
         "update_ready" => format!("Downloaded v{} — follow the installer window.", arg),
+        "update_applied" => format!(
+            "v{} was installed in place — restart to start using it.",
+            arg
+        ),
         "recording_failed" => format!("Recording failed: {}", arg),
         "replay_load_failed" => format!("Failed to load recording: {}", arg),
         "recordings_files" => format!("{} recordings", arg),

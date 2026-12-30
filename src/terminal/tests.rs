@@ -3510,3 +3510,44 @@ mod osc133_job_tests {
         assert_eq!(grid.cells[0][1].c, 's');
     }
 }
+
+/// The shared nested-shell policy behind both platform detectors
+/// (unix `pgrep -P` scan, Windows toolhelp snapshot).
+mod nested_shell_pick_tests {
+    use crate::terminal::pick_nested_shell;
+
+    fn kids(pairs: &[(u32, &str)]) -> Vec<(u32, String)> {
+        pairs.iter().map(|(p, n)| (*p, n.to_string())).collect()
+    }
+
+    #[test]
+    fn the_newest_known_child_wins_and_unknowns_are_skipped() {
+        let children = kids(&[(100, "tmux"), (200, "bash"), (300, "vim"), (250, "zsh")]);
+        assert_eq!(
+            pick_nested_shell(Some("zsh"), &children),
+            Some("bash".to_string())
+        );
+    }
+
+    #[test]
+    fn the_direct_child_itself_is_not_nested() {
+        // A login zsh that spawned another zsh reports the direct name, so
+        // the picker must return None (caller keeps `direct_name`).
+        let children = kids(&[(400, "zsh")]);
+        assert_eq!(pick_nested_shell(Some("zsh"), &children), None);
+    }
+
+    #[test]
+    fn windows_image_names_are_stemmed_and_case_folded() {
+        let children = kids(&[(700, "PWSH.EXE")]);
+        assert_eq!(
+            pick_nested_shell(Some("cmd"), &children),
+            Some("pwsh".to_string())
+        );
+    }
+
+    #[test]
+    fn no_children_yields_none() {
+        assert_eq!(pick_nested_shell(Some("zsh"), &[]), None);
+    }
+}

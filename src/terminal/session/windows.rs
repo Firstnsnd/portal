@@ -172,19 +172,33 @@ impl RealPtySession {
         ))
     }
 
-    /// Refresh the cached shell name synchronously. Windows detection is a
-    /// cheap in-process lookup (the file stem of the shell we spawned), so
-    /// unlike the unix `ps`/`pgrep` scan it can run under the pty mutex
-    /// without any risk of a frame hitch.
+    /// Kick off a shell-name refresh on a background thread — the same shape
+    /// as the unix `refresh_shell_name`. The direct name is still a cheap
+    /// in-process lookup (the file stem of the shell we spawned), but nested
+    /// detection walks a toolhelp snapshot of the whole process table (a few
+    /// ms), so it must run unlocked: grab the pid + direct name under a brief
+    /// lock, then scan without the PTY mutex held, or the scan would stall
+    /// keystroke writes. The fresh name lands in the cache asynchronously —
+    /// callers keep seeing the stale value (or `None`, which the shared
+    /// `get_shell_name` maps to the shell-path fallback) until then.
     pub(super) fn refresh_shell_name(&self) -> Option<String> {
-        let Some(ref pty) = self.pty else {
-            return None;
-        };
-        let name = pty.lock().unwrap().get_shell_name();
-        if let Some(name) = &name {
-            *self.cached_shell_name.lock().unwrap() = Some(name.clone());
-        }
-        name
+        let pty = Arc::clone(self.pty.as_ref()?);
+        let cache = Arc::clone(&self.cached_shell_name);
+        let _ = thread::Builder::new()
+            .name("shell-name-detect".to_string())
+            .spawn(move || {
+                let (pid, direct) = {
+                    let pty_ref = pty.lock().unwrap();
+                    (pty_ref.child_pid(), pty_ref.get_shell_name())
+                };
+                if let Some(pid) = pid {
+                    if let Some(name) = crate::terminal::windows_pty::detect_shell_name(pid, direct)
+                    {
+                        *cache.lock().unwrap() = Some(name);
+                    }
+                }
+            });
+        None // the fresh name arrives via the cache, not the return value
     }
 
     // ── ZMODEM ───────────────────────────────────────────────────────────

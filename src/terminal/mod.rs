@@ -177,13 +177,62 @@ pub trait Pty: Send {
         None
     }
 
-    /// OS process id of the spawned child shell, when known (unix). Lets the
+    /// OS process id of the spawned child shell, when known. Lets the
     /// session's background shell-name detection grab the pid under a brief
-    /// lock and then run its `ps`/`pgrep` scan unlocked, so the scan never
-    /// stalls PTY writes. `None` where the transport has no such handle.
+    /// lock and then run its process scan unlocked (unix `ps`/`pgrep`,
+    /// Windows toolhelp snapshot), so the scan never stalls PTY writes.
+    /// `None` where the transport has no such handle.
     fn child_pid(&self) -> Option<u32> {
         None
     }
+}
+
+/// Interactive shells that count as "the shell the user is actually in"
+/// when one is exec'd on top of the PTY's login shell. One unioned table
+/// for both platform scans (unix `ps`/`pgrep`, Windows toolhelp snapshot);
+/// matched against the process image stem, case-insensitively. The Windows
+/// entries double as correct unix detections (`pwsh`, `nu` run there too).
+pub(crate) const NESTED_SHELLS: &[&str] = &[
+    "bash",
+    "zsh",
+    "fish",
+    "ksh",
+    "csh",
+    "tcsh",
+    "dash", // unix login shells
+    "pwsh",
+    "powershell",
+    "cmd",
+    "wsl",
+    "nu", // Windows (+ portable shells)
+];
+
+/// Pick the nested interactive shell the user exec'd on top of the PTY's
+/// direct child: the newest direct child whose image stem is a known shell
+/// and not just the direct child itself. Pure, so both platform detectors
+/// share the policy and it tests without spawning anything. `None` = no
+/// nested shell — callers keep the direct name.
+pub(crate) fn pick_nested_shell(
+    direct_name: Option<&str>,
+    children: &[(u32, String)],
+) -> Option<String> {
+    // Windows image names carry ".exe" and arbitrary casing; unix comms are
+    // already lowercase. Stem + fold both sides so one policy serves both.
+    let direct = direct_name.map(|d| d.to_ascii_lowercase());
+    children
+        .iter()
+        .filter_map(|(pid, name)| {
+            let stem = std::path::Path::new(name)
+                .file_stem()?
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            NESTED_SHELLS
+                .contains(&stem.as_str())
+                .then_some((*pid, stem))
+        })
+        .filter(|(_, stem)| Some(stem.as_str()) != direct.as_deref())
+        .max_by_key(|(pid, _)| *pid)
+        .map(|(_, name)| name)
 }
 
 // Export platform-specific PTY implementation

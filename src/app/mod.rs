@@ -639,7 +639,7 @@ impl PortalApp {
         let v = version.clone();
         let a = asset_name.clone();
         std::thread::spawn(move || {
-            let result = crate::update::download_and_reveal(
+            let next = crate::update::download_and_install(
                 &version,
                 &asset_name,
                 &url,
@@ -656,10 +656,7 @@ impl PortalApp {
                 },
             );
             if let Ok(mut g) = arc.lock() {
-                *g = match result {
-                    Ok(path) => crate::update::UpdateState::Ready { version, path },
-                    Err(e) => crate::update::UpdateState::Error(e),
-                };
+                *g = next;
             }
         });
     }

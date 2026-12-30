@@ -405,7 +405,10 @@ pub fn render_terminal_session(
     let mut ctx_close = false;
     response.context_menu(|ui| {
         if ui
-            .add_enabled(session.selection.has_selection(), egui::Button::new("Copy"))
+            .add_enabled(
+                session.selection.has_selection(),
+                egui::Button::new(language.t("copy")),
+            )
             .clicked()
         {
             ctx_copy = true;
@@ -423,12 +426,12 @@ pub fn render_terminal_session(
             ctx_send_to_ai = true;
             ui.close_menu();
         }
-        if ui.button("Paste").clicked() {
+        if ui.button(language.t("paste")).clicked() {
             ctx_paste = true;
             ui.close_menu();
         }
         ui.separator();
-        if ui.button("Select All").clicked() {
+        if ui.button(language.t("select_all")).clicked() {
             ctx_select_all = true;
             ui.close_menu();
         }
@@ -497,16 +500,26 @@ pub fn render_terminal_session(
             }
         }
         ui.separator();
-        if ui.button("Split Horizontally\t⌘D").clicked() {
+        // Labels carry the live bindings (rebindable in Settings) rendered in
+        // the platform shape: ⌘ glyphs on macOS, Ctrl+… elsewhere.
+        let split_h_label = match shortcut_resolver.display_for(&ShortcutAction::SplitHorizontal) {
+            Some(d) => format!("{}\t{}", language.t("split_h"), d),
+            None => language.t("split_h").to_string(),
+        };
+        let split_v_label = match shortcut_resolver.display_for(&ShortcutAction::SplitVertical) {
+            Some(d) => format!("{}\t{}", language.t("split_v"), d),
+            None => language.t("split_v").to_string(),
+        };
+        if ui.button(split_h_label).clicked() {
             ctx_split_h = true;
             ui.close_menu();
         }
-        if ui.button("Split Vertically\t⌘⇧D").clicked() {
+        if ui.button(split_v_label).clicked() {
             ctx_split_v = true;
             ui.close_menu();
         }
         if ui
-            .add_enabled(can_close_pane, egui::Button::new("Close Pane"))
+            .add_enabled(can_close_pane, egui::Button::new(language.t("close_pane")))
             .clicked()
         {
             ctx_close = true;

@@ -57,7 +57,6 @@ pub fn t(key: &str) -> &'static str {
         "duplicate_suffix" => "копия",
         "duplicate" => "Дублировать",
         "integration_section" => "Интеграция с файловым менеджером",
-        "integration_desc" => "Правый клик по папке в Finder открывает новую вкладку или окно Portal по этому пути.",
         "integration_installed" => "Установлено",
         "integration_not_installed" => "Не установлено",
         "integration_stale" => "Требуется переустановка",
@@ -65,6 +64,7 @@ pub fn t(key: &str) -> &'static str {
         "integration_uninstall" => "Удалить",
         "cwd_permission_title" => "Не удалось открыть папку",
         "cwd_permission_desc" => "Защита конфиденциальности macOS запретила доступ. Выдайте приложению, запустившему Portal, право «Полный доступ к диску» и повторите попытку.",
+        "cwd_permission_desc_os" => "Операционная система запретила Portal доступ к этой папке. Убедитесь, что у вашей учётной записи есть право открывать её, и повторите попытку.",
         "open_auth_settings" => "Открыть настройки авторизации",
         "retry" => "Повторить",
         "open_terminal_here" => "Открыть терминал здесь",
@@ -231,6 +231,7 @@ pub fn t(key: &str) -> &'static str {
         "snippets" => "Фрагменты",
         "tools" => "Инструменты",
         "metrics" => "Метрики",
+        "metrics_unavailable" => "Метрики недоступны — удалённые метрики требуют Linux-хоста (/proc).",
         "new_snippet" => "Новый фрагмент",
         "edit_snippet" => "Редактировать фрагмент",
         "snippet_name" => "Имя",
@@ -294,6 +295,7 @@ pub fn t(key: &str) -> &'static str {
         "update_downloading" => "Скачивание…",
         "update_open" => "Открыть",
         "update_close" => "Закрыть",
+        "update_restart" => "Перезапустить для обновления",
         "update_check_error" => "Не удалось проверить обновления",
         "file_content" => "Содержимое файла",
         "no_snippets" => "Сниппеты не настроены",
@@ -383,6 +385,11 @@ pub fn t(key: &str) -> &'static str {
 
 pub fn tf(key: &str, arg: &str) -> String {
     match key {
+        // arg = the OS file manager name (Finder / Explorer / Nautilus/Dolphin)
+        "integration_desc" => format!(
+            "Правый клик по папке в {} открывает новую вкладку или окно Portal по этому пути.",
+            arg
+        ),
         "delete_confirm" => format!("Удалить \"{}\"?", arg),
         "delete_credential_bound_warning" => format!("Ещё используется хостами: {}. После удаления сохранённые данные входа этих хостов перестанут работать", arg),
         "credential_bound_hint" => format!("Используется {} хост(ами) — изменение затронет их сохранённый вход", arg),
@@ -402,6 +409,7 @@ pub fn tf(key: &str, arg: &str) -> String {
         "downloading" => format!("Скачивание {}", arg),
         "update_available" => format!("Доступна v{} — обновить?", arg),
         "update_ready" => format!("Загружена v{} — следуйте окну установщика.", arg),
+        "update_applied" => format!("Версия v{} установлена на месте — перезапустите, чтобы начать пользоваться.", arg),
         "recording_failed" => format!("Ошибка записи: {}", arg),
         "replay_load_failed" => format!("Не удалось загрузить запись: {}", arg),
         "recordings_files" => format!("{} записей", arg),
