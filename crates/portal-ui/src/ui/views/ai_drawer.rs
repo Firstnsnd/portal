@@ -15,13 +15,13 @@
 //! | `panel_ctx`   | `agent_panel_context` (focused-pane context) + exec-env row     |
 //! | `shared`      | cross-cluster constants and bubble chrome helpers               |
 //! | `header`      | drawer header (title, mode switch)                              |
-//! | `skills`      | Skills entry/back strip + the Skills library view               |
+//! | `skills`      | the composer corner entry + the TTL-cached library scan         |
 //! | `composer`    | the prompt input box                                            |
 //! | `transcript`  | the chat bubble list (streaming, thinking, errors, history)     |
 //! | `tool_cards`  | tool-invocation cards and grouped file-change bubbles           |
 //! | `modals`      | run-confirm + agent approval modals, decision channel           |
 //! | `diff_viewer` | the floating diff viewer opened from cards/approvals            |
-//! | `skill_viewer`| the full-window skill preview opened from a Skills library row |
+//! | `skill_viewer`| the full-window skill browser (library column + preview body)  |
 //! | `test_support`| headless-render harness shared by the modules' tests (`cfg(test)`) |
 //!
 //! Each submodule keeps its own tests inline (`mod tests`).
@@ -57,8 +57,8 @@ use modals::{render_agent_approval, render_run_confirm};
 pub use orb::{render_orb, ORB_MARGIN, ORB_RADIUS};
 pub(crate) use panel_ctx::agent_panel_context;
 use panel_ctx::render_exec_env_row;
-use skill_viewer::render_skill_viewer;
-use skills::{draw_skills_strip, paint_corner_entry, render_skills_view};
+use skill_viewer::{open_state, render_skill_viewer};
+use skills::{ensure_library, paint_corner_entry};
 use transcript::draw_transcript;
 
 /// Terminal panes never shrink below this width while the AI drawer is open
@@ -98,31 +98,22 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
     // windows never share click/animation state. Computed before `tab`
     // borrows the window mutably (same reason as composer_id).
     let mode_switch_id = egui::Id::new("ai_mode_switch").with(window.viewport_id);
-    // Same salting for the skills strip's controls and the list's scroll id.
+    // Same salting for the composer corner entry's interact id.
     let skills_strip_id = egui::Id::new("ai_skills_strip").with(window.viewport_id);
-    let skills_list_id = egui::Id::new("ai_skills_list").with(window.viewport_id);
     // Agent filesystem context must also be gathered before the mutable tab
     // borrow (it reads the window's SFTP panels) — and only for an OPEN
     // drawer: the gather walks local/remote panel state every frame, so a
-    // closed drawer must return before it. The cached skill count feeds the
-    // strip's title row; read here because `get_mut` below re-borrows the
-    // window.
-    let (handle, skills_count) = {
+    // closed drawer must return before it.
+    let handle = {
         let Some(tab) = window.tabs.get(active) else {
             return;
         };
-        let count = tab
-            .skills_cache
-            .as_ref()
-            .map(|(_, files)| files.len())
-            .unwrap_or(0);
-        (tab.ai_chat.clone(), count)
+        tab.ai_chat.clone()
     };
     let open = handle.lock().map(|s| s.open).unwrap_or(false);
     if !open {
         return;
     }
-    let skills_view = handle.lock().map(|s| s.skills_view).unwrap_or(false);
     let panel_ctx = agent_panel_context(window);
     let Some(tab) = window.tabs.get_mut(active) else {
         return;
@@ -152,8 +143,8 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
     // Set by the skill viewer's footer when the user asks for the skills
     // folder; the OS open happens out here, away from the state lock.
     let mut skill_open_wanted: bool = false;
-    // Set by the composer corner entry when the user opens the Skills
-    // library from the input box.
+    // Set by the composer corner entry when the user opens the skill
+    // browser (the full-window takeover) from the input box.
     let mut skills_entry_wanted: bool = false;
     let agent_handle = handle.lock().ok().map(|s| std::sync::Arc::clone(&s.agent));
     let agent_mode = handle.lock().map(|s| s.agent_mode).unwrap_or(false);
@@ -173,20 +164,6 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             crate::ui::widgets::drawer_seam(ui, theme);
             draw_header(ui, theme, lang, &llm_config, &handle, mode_switch_id);
             ui.separator();
-
-            // Skills strip: the library is subordinate to the conversation.
-            // With the library open the strip is its title + count + back
-            // row; in the chat view it draws nothing (the entry moved onto
-            // the composer's input box corner, wired in the dock below).
-            if let Some(want) =
-                draw_skills_strip(ui, theme, lang, skills_view, skills_count, skills_strip_id)
-            {
-                if want != skills_view {
-                    if let Ok(mut st) = handle.lock() {
-                        st.skills_view = want;
-                    }
-                }
-            }
 
             // Selection snapshotting spans the whole drawer content and
             // pairs with `end_frame` after the panel — regardless of which
@@ -221,34 +198,28 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
                             composer_id,
                         },
                     );
-                    // The library entry rides the input box's top-right
-                    // corner (hidden while the library itself is open — its
-                    // back row is the exit).
-                    if !skills_view
-                        && paint_corner_entry(
-                            ui,
-                            theme,
-                            lang,
-                            input_rect,
-                            skills_strip_id.with("corner_entry"),
-                        )
-                    {
+                    // The skill browser's entry rides just outside the input
+                    // box's top-right corner; clicking it opens the
+                    // full-window takeover (folded below the dock).
+                    if paint_corner_entry(
+                        ui,
+                        theme,
+                        lang,
+                        input_rect,
+                        skills_strip_id.with("corner_entry"),
+                    ) {
                         skills_entry_wanted = true;
                     }
                 });
             if skills_entry_wanted {
+                // The corner entry IS the browser's open button: scan (TTL
+                // cached on the tab) and seed the takeover's library. The
+                // fs reads in `open_state` stay outside the state lock.
+                let files = ensure_library(tab);
+                let state = open_state(&files, 0);
                 if let Ok(mut st) = handle.lock() {
-                    st.skills_view = true;
+                    st.skill_viewer = Some(state);
                 }
-            }
-
-            if skills_view {
-                // The library replaces the transcript only — the dock above
-                // stays. A click on a skill row flips the view back and
-                // seeds the composer; next frame draws the Chat view with
-                // the seeded text.
-                render_skills_view(ui, tab, theme, &lang, cx, skills_list_id);
-                return;
             }
 
             // Messages take exactly the space left above the composer dock.
@@ -288,9 +259,6 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             st.input.clear();
             // Keep the sent text reachable through the composer's Up/Down.
             st.record_input_history(&text);
-            // A send belongs to the conversation: sending from the skills
-            // library view flips back to it, so the reply is visible.
-            st.skills_view = false;
         }
 
         // The turn targets this tab's focused session, so describe *that*
@@ -395,7 +363,7 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
         agent_handle.as_ref(),
         composer_id,
     );
-    // Full-skill preview (opened from a Skills library row): the same
+    // Full-skill browser (opened from the composer corner entry): the same
     // takeover shape as the diff viewer, drawn after it and before the
     // selection bookkeeping (its source lines join the same span registry).
     let _ = render_skill_viewer(

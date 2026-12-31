@@ -1,18 +1,19 @@
-//! The full-window skill viewer: covers the nav sidebar AND the tab area
-//! while open, maps its list / header / footer onto those slots, and routes
-//! Ask back to the composer. The shell mirrors the diff viewer deliberately
-//! (`diff_viewer.rs` is the structural template, not a shared abstraction —
-//! that surface is polished and stays untouched); the content is
-//! skill-specific: a Source/Rendered body toggle, mono source lines or
-//! markdown rendering of the skill file.
+//! The full-window skill browser: covers the nav sidebar AND the tab area
+//! while open — at the diff viewer's position — with the library as its
+//! left column and routes Ask back to the composer. The shell mirrors the
+//! diff viewer deliberately (`diff_viewer.rs` is the structural template,
+//! not a shared abstraction — that surface is polished and stays
+//! untouched); the content is skill-specific: the library list, a
+//! Source/Rendered body toggle, mono source lines or markdown rendering of
+//! the selected skill file.
 //!
-//! Opened from a Skills library row (see [`super::skills`]); the library
-//! stays open underneath, and the header ✕ hands only the takeover back.
-//! The Ask button folds through [`super::skills::apply_skill_pick`]:
-//! prefill + back to the conversation + viewer closed. Like the diff
-//! viewer, every rendered line joins the drawer-wide selection capture, so
-//! a drag selects source text and the right-click menu offers
-//! send-to-AI / copy.
+//! Opened from the composer's corner entry (see [`super::skills`]) — this
+//! takeover IS the browser, there is no drawer overlay underneath it, and
+//! the header ✕ closes it back to the conversation. The Ask button folds
+//! through [`super::skills::apply_skill_pick`]: prefill + viewer closed.
+//! Like the diff viewer, every rendered line joins the drawer-wide
+//! selection capture, so a drag selects source text and the right-click
+//! menu offers send-to-AI / copy.
 
 use eframe::egui;
 
@@ -104,7 +105,7 @@ pub(super) fn render_skill_viewer(
     // clicks and footer buttons re-lock, and the lock must never span a
     // draw pass.
     let snap = {
-        let Ok(mut st) = chat.lock() else {
+        let Ok(st) = chat.lock() else {
             return None;
         };
         // Mutual exclusion with the diff viewer: two Middle-order takeovers
@@ -116,20 +117,18 @@ pub(super) fn render_skill_viewer(
             return None;
         }
         let v = st.skill_viewer.as_ref()?;
-        if v.items.is_empty() {
-            // Defensive: nothing to show.
-            st.skill_viewer = None;
-            return None;
-        }
-        let selected = v.selected.min(v.items.len() - 1);
-        let item = &v.items[selected];
+        // An empty library stays open: the takeover is the browser, so it
+        // must render (empty column + the no-content note), not vanish —
+        // the ✕ is the only exit.
+        let selected = v.selected.min(v.items.len().saturating_sub(1));
+        let item = v.items.get(selected);
         Snapshot {
             metas: v.items.iter().map(|i| i.meta.clone()).collect(),
             selected,
             raw: v.raw,
-            body: item.body.clone(),
-            name: item.meta.name.clone(),
-            path: item.meta.path.clone(),
+            body: item.map(|i| i.body.clone()).unwrap_or_default(),
+            name: item.map(|i| i.meta.name.clone()).unwrap_or_default(),
+            path: item.map(|i| i.meta.path.clone()).unwrap_or_default(),
         }
     };
 
@@ -264,6 +263,14 @@ pub(super) fn render_skill_viewer(
                                         .size(tk::FONT_MD)
                                         .strong(),
                                 );
+                                // Library size, right after the title — the
+                                // count the old drawer strip's title row
+                                // carried.
+                                ui.label(
+                                    egui::RichText::new(snap.metas.len().to_string())
+                                        .color(theme.fg_dim)
+                                        .size(tk::FONT_XS),
+                                );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -276,30 +283,36 @@ pub(super) fn render_skill_viewer(
                                     },
                                 );
                             });
-                            ui.add_space(2.0);
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(shorten_path(&snap.path, 64))
-                                        .color(theme.fg_primary)
-                                        .size(tk::FONT_SM)
-                                        .strong()
-                                        .monospace(),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if let Some(raw_new) = view_toggle(
-                                            ui,
-                                            theme,
-                                            lang,
-                                            snap.raw,
-                                            egui::Id::new("skill_view_toggle"),
-                                        ) {
-                                            want_raw = Some(raw_new);
-                                        }
-                                    },
-                                );
-                            });
+                            // Second line (selected skill's path + the
+                            // Source/Rendered toggle) only makes sense with
+                            // a selection — an empty library has no path to
+                            // show.
+                            if !snap.metas.is_empty() {
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(shorten_path(&snap.path, 64))
+                                            .color(theme.fg_primary)
+                                            .size(tk::FONT_SM)
+                                            .strong()
+                                            .monospace(),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if let Some(raw_new) = view_toggle(
+                                                ui,
+                                                theme,
+                                                lang,
+                                                snap.raw,
+                                                egui::Id::new("skill_view_toggle"),
+                                            ) {
+                                                want_raw = Some(raw_new);
+                                            }
+                                        },
+                                    );
+                                });
+                            }
                         });
                     ui.separator();
 
@@ -387,8 +400,8 @@ pub(super) fn render_skill_viewer(
     }
     if ask {
         if let Ok(mut st) = chat.lock() {
-            // apply_skill_pick does the fold: prefill, drawer back to the
-            // conversation, then the viewer closes on top of that.
+            // apply_skill_pick does the fold: prefill + drawer open, then
+            // the viewer closes on top of that.
             apply_skill_pick(&mut st, &lang, &snap.name);
             st.skill_viewer = None;
         }
@@ -404,8 +417,7 @@ pub(super) fn render_skill_viewer(
 /// The header's ✕: the drawer header's exact X face (16px click square,
 /// TAB glyph, hover wash + recolor) with an explicit interact id —
 /// `widgets::icon_button` hashes its position, which would leave headless
-/// tests unable to find the button (the `skills::strip_icon_button`
-/// precedent).
+/// tests unable to find the button (an explicit id is position-independent).
 fn close_icon_button(ui: &mut egui::Ui, theme: &ThemeColors) -> egui::Response {
     let side = IconStyle::TAB.size.max(16.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
@@ -895,7 +907,6 @@ mod tests {
                 selected: 0,
                 raw,
             }),
-            skills_view: true,
             ..Default::default()
         }))
     }
@@ -1552,13 +1563,13 @@ mod tests {
         let st = chat.lock().unwrap();
         assert_eq!(st.input, lang.tf("skills_ask_prefill", "deploy"));
         assert!(st.skill_viewer.is_none(), "Ask must close the viewer");
-        assert!(!st.skills_view, "Ask must fold back to the conversation");
         assert!(st.open, "the drawer must stay open with the prefill");
     }
 
-    /// ✕: closes only the viewer — the library stays open underneath.
+    /// ✕: closes the browser back to the conversation — it is the only
+    /// exit, and it must not touch the composer.
     #[test]
-    fn skill_close_button_keeps_library_open() {
+    fn skill_close_button_closes_the_browser() {
         let chat = viewer_chat(true);
         let theme = theme();
         let ctx = egui::Context::default();
@@ -1613,7 +1624,6 @@ mod tests {
         }
         let st = chat.lock().unwrap();
         assert!(st.skill_viewer.is_none(), "✕ must close the viewer");
-        assert!(st.skills_view, "✕ must leave the library open underneath");
         assert!(st.input.is_empty(), "✕ must not touch the composer");
     }
 
@@ -1850,6 +1860,55 @@ mod tests {
         assert_eq!(
             st.skill_viewer.as_ref().unwrap().items[0].meta.name,
             "yields"
+        );
+    }
+
+    /// An empty library still renders the takeover (it IS the browser —
+    /// the ✕ must stay reachable) and the state is not cleared.
+    #[test]
+    fn skill_viewer_stays_open_on_an_empty_library() {
+        let chat = Arc::new(Mutex::new(AiChatState {
+            skill_viewer: Some(SkillViewerState {
+                items: Vec::new(),
+                selected: 0,
+                raw: true,
+            }),
+            ..Default::default()
+        }));
+        let ctx = egui::Context::default();
+        let mut rect = None;
+        let mut title = false;
+        let mut path_row = false;
+        for _ in 0..2 {
+            let out = ctx.run(raw_input(), |ctx| {
+                let mut open = false;
+                rect = render_skill_viewer(
+                    ctx,
+                    &theme(),
+                    crate::ui::Language::English,
+                    &chat,
+                    composer_id(),
+                    &mut open,
+                );
+            });
+            for clipped in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                    match t.galley.text() {
+                        "Skills" => title = true,
+                        // The fixture-less state has no path to show.
+                        "/skills/deploy.md" => path_row = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let rect = rect.expect("the browser must render even with no skills");
+        assert!(rect.height() > 300.0, "full-height takeover, got {rect:?}");
+        assert!(title, "the header title must render");
+        assert!(!path_row, "no selection means no path row in the header");
+        assert!(
+            chat.lock().unwrap().skill_viewer.is_some(),
+            "an empty library must not clear the state (✕ is the only exit)"
         );
     }
 
