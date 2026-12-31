@@ -352,19 +352,25 @@ pub(super) fn render_skill_viewer(
                         });
 
                     // Body: the exact remainder after both docks — the tab
-                    // content area's slot, terminal-toned.
+                    // content area's slot, terminal-toned. An empty library
+                    // gets its own face: the "where skills live" hint, not
+                    // the misleading no-content note.
                     let body_rect = ui.available_rect_before_wrap();
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(body_rect), |ui| {
-                        render_skill_body(
-                            ui,
-                            theme,
-                            lang,
-                            &snap.body,
-                            snap.raw,
-                            body_rect.width(),
-                            body_rect.height(),
-                            &mut composer,
-                        );
+                        if snap.metas.is_empty() {
+                            render_empty_library(ui, theme, lang, open_wanted);
+                        } else {
+                            render_skill_body(
+                                ui,
+                                theme,
+                                lang,
+                                &snap.body,
+                                snap.raw,
+                                body_rect.width(),
+                                body_rect.height(),
+                                &mut composer,
+                            );
+                        }
                     });
                 });
             });
@@ -589,6 +595,70 @@ fn view_toggle(
             }
         })
         .inner
+}
+
+/// The empty-library face: the takeover stays open (✕ is the only exit), so
+/// an empty library must still teach — where skills live and how to open
+/// the folder. The old drawer overlay's empty state, ported onto the body
+/// slot: accent icon, dim headline, the hint sentence (with the shortened
+/// folder path), and the one action an empty library can offer. The folder
+/// open goes through `open_wanted` — the OS side effect stays with the
+/// caller.
+fn render_empty_library(
+    ui: &mut egui::Ui,
+    theme: &ThemeColors,
+    lang: crate::ui::Language,
+    open_wanted: &mut bool,
+) {
+    ui.painter()
+        .rect_filled(ui.max_rect(), 0.0, theme.bg_primary);
+    // Vertical offset measured on the OUTER ui: inside `vertical_centered`
+    // the wrapping layout reports infinite height, so a fraction of
+    // `available_height` there would be infinity (NaN widget rects).
+    let head = ui.available_height() * 0.18;
+    ui.add_space(head);
+    ui.vertical_centered(|ui| {
+        let _ = icons::show(ui, Icon::FileText, IconStyle::EMPTY, theme.accent);
+        ui.add_space(tk::SPACE_MD);
+        // Same headline tier as the transcript's empty state.
+        ui.label(
+            egui::RichText::new(lang.t("no_skills"))
+                .color(theme.fg_dim)
+                .size(tk::FONT_MD),
+        );
+        ui.add_space(tk::SPACE_MD);
+        // The sentence carries the folder path (middle-truncated so a
+        // narrow body cannot wrap mid-path); a bounded measure keeps the
+        // line readable on wide bodies. The bound lives on a NESTED child:
+        // resetting `set_max_width` back to infinity on this wrapping
+        // layout makes the placer produce NaN widget rects.
+        ui.allocate_ui_with_layout(
+            egui::vec2(440.0, 0.0),
+            egui::Layout::top_down(egui::Align::Center),
+            |ui| {
+                ui.set_max_width(440.0);
+                ui.label(
+                    egui::RichText::new(lang.tf(
+                        "skills_empty_hint",
+                        &shorten_path(&portal::config::skills_dir().to_string_lossy(), 44),
+                    ))
+                    .color(theme.fg_dim)
+                    .size(tk::FONT_SM),
+                );
+            },
+        );
+        ui.add_space(tk::SPACE_MD);
+        if ui
+            .add(widgets::text_button(
+                lang.t("skills_open_folder_btn"),
+                theme.accent,
+            ))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            *open_wanted = true;
+        }
+    });
 }
 
 /// The reading surface: both faces paint the terminal tone first, then
@@ -1864,7 +1934,8 @@ mod tests {
     }
 
     /// An empty library still renders the takeover (it IS the browser —
-    /// the ✕ must stay reachable) and the state is not cleared.
+    /// the ✕ must stay reachable) with the empty face teaching where
+    /// skills live; the misleading no-content note must not appear.
     #[test]
     fn skill_viewer_stays_open_on_an_empty_library() {
         let chat = Arc::new(Mutex::new(AiChatState {
@@ -1879,6 +1950,9 @@ mod tests {
         let mut rect = None;
         let mut title = false;
         let mut path_row = false;
+        let mut headline = false;
+        let mut hint = false;
+        let mut no_content_note = false;
         for _ in 0..2 {
             let out = ctx.run(raw_input(), |ctx| {
                 let mut open = false;
@@ -1893,11 +1967,22 @@ mod tests {
             });
             for clipped in &out.shapes {
                 if let egui::epaint::Shape::Text(t) = &clipped.shape {
-                    match t.galley.text() {
-                        "Skills" => title = true,
-                        // The fixture-less state has no path to show.
-                        "/skills/deploy.md" => path_row = true,
-                        _ => {}
+                    let txt = t.galley.text();
+                    if txt == "Skills" {
+                        title = true;
+                    }
+                    // The fixture-less state has no path to show.
+                    if txt == "/skills/deploy.md" {
+                        path_row = true;
+                    }
+                    if txt == "No skills found" {
+                        headline = true;
+                    }
+                    if txt.starts_with("Put .md skill files in") {
+                        hint = true;
+                    }
+                    if txt == "This skill has no readable content." {
+                        no_content_note = true;
                     }
                 }
             }
@@ -1906,6 +1991,15 @@ mod tests {
         assert!(rect.height() > 300.0, "full-height takeover, got {rect:?}");
         assert!(title, "the header title must render");
         assert!(!path_row, "no selection means no path row in the header");
+        assert!(headline, "the empty-library headline must render");
+        assert!(
+            hint,
+            "the empty library must teach where skills live (path hint)"
+        );
+        assert!(
+            !no_content_note,
+            "an empty library is not an unreadable skill — no no-content note"
+        );
         assert!(
             chat.lock().unwrap().skill_viewer.is_some(),
             "an empty library must not clear the state (✕ is the only exit)"

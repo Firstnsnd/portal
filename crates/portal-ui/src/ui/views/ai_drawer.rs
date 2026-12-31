@@ -114,6 +114,8 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
     if !open {
         return;
     }
+    // First-use gate for the corner entry's immediate hover hint.
+    let skills_entry_used = handle.lock().map(|s| s.skills_entry_used).unwrap_or(true);
     let panel_ctx = agent_panel_context(window);
     let Some(tab) = window.tabs.get_mut(active) else {
         return;
@@ -207,6 +209,7 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
                         lang,
                         input_rect,
                         skills_strip_id.with("corner_entry"),
+                        skills_entry_used,
                     ) {
                         skills_entry_wanted = true;
                     }
@@ -215,9 +218,12 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
                 // The corner entry IS the browser's open button: scan (TTL
                 // cached on the tab) and seed the takeover's library. The
                 // fs reads in `open_state` stay outside the state lock.
+                // The first open also retires the entry's immediate hover
+                // hint (back to the ordinary tooltip).
                 let files = ensure_library(tab);
                 let state = open_state(&files, 0);
                 if let Ok(mut st) = handle.lock() {
+                    st.skills_entry_used = true;
                     st.skill_viewer = Some(state);
                 }
             }

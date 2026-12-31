@@ -422,6 +422,7 @@ pub fn t(key: &str) -> &'static str {
         "skill_view_rendered" => "렌더링",
         "skill_viewer_no_content" => "이 스킬에는 읽을 수 있는 내용이 없습니다.",
         "skill_viewer_close" => "스킬 미리보기 닫기",
+        "skills_entry_hint" => "스킬 라이브러리 열기",
         "memory_deleted" => "(삭제됨)",
         _ => "???",
     }

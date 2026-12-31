@@ -439,6 +439,7 @@ pub fn t(key: &str) -> &'static str {
         "skill_view_rendered" => "Rendered",
         "skill_viewer_no_content" => "This skill has no readable content.",
         "skill_viewer_close" => "Close skill preview",
+        "skills_entry_hint" => "Browse the skills library",
         "memory_deleted" => "(deleted)",
         _ => "???",
     }

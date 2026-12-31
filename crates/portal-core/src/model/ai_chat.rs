@@ -115,10 +115,16 @@ pub struct AiChatState {
     pub agent: AgentRunHandle,
     /// Currently open full-diff viewer, if any.
     pub diff_viewer: Option<DiffViewerState>,
-    /// Currently open full-skill viewer, if any (opened from a Skills
-    /// library row). Mutually exclusive with [`Self::diff_viewer`] — the
+    /// Currently open full-skill viewer, if any (opened from the composer's
+    /// corner entry). Mutually exclusive with [`Self::diff_viewer`] — the
     /// UI never renders two takeovers.
     pub skill_viewer: Option<SkillViewerState>,
+    /// Whether the user has opened the skill browser at least once this
+    /// session. While false, the composer's corner entry paints its hint
+    /// label immediately on hover (egui's tooltip waits out a delay and can
+    /// be missed entirely on a quick hover-and-click); after the first
+    /// open it drops back to the ordinary tooltip.
+    pub skills_entry_used: bool,
     /// Sent messages for the composer's Up/Down history recall, oldest
     /// first, capped at [`MAX_INPUT_HISTORY`].
     pub input_history: Vec<String>,
@@ -179,6 +185,7 @@ impl Default for AiChatState {
             agent: Arc::new(Mutex::new(crate::agent::types::AgentRunState::default())),
             diff_viewer: None,
             skill_viewer: None,
+            skills_entry_used: false,
             input_history: Vec::new(),
             history_pos: None,
             history_draft: None,

@@ -22,13 +22,22 @@ use portal::agent::skill_files::SkillFile;
 /// right edge, a couple of px above its top edge, in the empty margin band.
 /// It allocates no layout space, with the standard hover wash + recolor and
 /// an explicit interact id (hash-free, position-independent) so headless tests
-/// can read and click it. Returns whether it was clicked.
+/// can read and click it.
+///
+/// `used` = the browser has been opened at least once this session. While
+/// it is false, hovering paints the `skills_entry_hint` label immediately
+/// beside the icon — egui's own tooltip waits out a delay and is cancelled
+/// by any pointer wobble, so a first-time user can hover-and-click and
+/// never learn what the icon is; the hint must not be missable until they
+/// have used the entry once. Afterwards the ordinary tooltip takes over.
+/// Returns whether it was clicked.
 pub(super) fn paint_corner_entry(
     ui: &mut egui::Ui,
     theme: &ThemeColors,
     lang: crate::ui::Language,
     input_rect: egui::Rect,
     id: egui::Id,
+    used: bool,
 ) -> bool {
     let side = 16.0;
     let gap = 2.0;
@@ -50,7 +59,25 @@ pub(super) fn paint_corner_entry(
             .rect_filled(rect, tokens::RADIUS_CONTROL, theme.hover_bg);
     }
     icons::paint_in_rect(ui.painter(), rect, Icon::FileText, IconStyle::INLINE, color);
-    let resp = resp.on_hover_text(lang.t("skills"));
+    if hovered && !used {
+        // Immediate first-use hint, right-aligned against the icon (clamped
+        // so it cannot walk out of the drawer's left edge).
+        let galley = ui.painter().layout_no_wrap(
+            lang.t("skills_entry_hint").to_string(),
+            egui::FontId::proportional(tokens::FONT_SM),
+            theme.fg_dim,
+        );
+        let x = (rect.left() - 6.0 - galley.size().x).max(ui.clip_rect().left() + 4.0);
+        let pos = egui::pos2(x, rect.center().y - galley.size().y * 0.5);
+        ui.painter().galley(pos, galley, theme.fg_dim);
+    }
+    // The delayed egui tooltip only joins after the first use — alongside
+    // the immediate hint it would read as two labels.
+    let resp = if used {
+        resp.on_hover_text(lang.t("skills"))
+    } else {
+        resp
+    };
     resp.clicked()
 }
 
@@ -160,7 +187,7 @@ mod tests {
             egui::SidePanel::right("drawer")
                 .exact_width(460.0)
                 .show(ctx, |ui| {
-                    let _ = paint_corner_entry(ui, &theme, lang, anchor, id);
+                    let _ = paint_corner_entry(ui, &theme, lang, anchor, id, false);
                 });
             rect = ctx.read_response(id).map(|r| r.rect);
         });
@@ -190,7 +217,7 @@ mod tests {
                 egui::SidePanel::right("drawer")
                     .exact_width(460.0)
                     .show(ctx, |ui| {
-                        if paint_corner_entry(ui, &theme, lang, anchor, id) {
+                        if paint_corner_entry(ui, &theme, lang, anchor, id, false) {
                             clicked = true;
                         }
                     });
@@ -199,6 +226,53 @@ mod tests {
                 assert!(clicked, "clicking the corner entry must report true");
             }
         }
+    }
+
+    /// The first-use hint paints immediately beside the icon on hover and
+    /// disappears once the entry has been used — it must not depend on
+    /// egui's delayed (and easily cancelled) tooltip.
+    #[test]
+    fn skills_entry_hint_paints_until_first_use() {
+        use super::super::test_support::{raw_input, theme};
+        let lang = crate::ui::Language::English;
+        let theme = theme();
+        let id = egui::Id::new("test_corner_entry_hint");
+        let anchor = egui::Rect::from_min_size(egui::pos2(560.0, 300.0), egui::vec2(420.0, 60.0));
+        let hint = lang.t("skills_entry_hint");
+        let hover_frame = |ctx: &egui::Context, used: bool| {
+            let mut input = raw_input();
+            input.events.push(egui::Event::PointerMoved(
+                anchor.right_top() - egui::vec2(8.0, 10.0),
+            ));
+            let out = ctx.run(input, |ctx| {
+                egui::SidePanel::right("drawer")
+                    .exact_width(460.0)
+                    .show(ctx, |ui| {
+                        let _ = paint_corner_entry(ui, &theme, lang, anchor, id, used);
+                    });
+            });
+            out.shapes
+                .iter()
+                .any(|clipped| matches!(&clipped.shape, egui::epaint::Shape::Text(t) if t.galley.text() == hint))
+        };
+        let ctx = egui::Context::default();
+        // Warm-up frame so the pointer position from the hover event lands
+        // (hover state registers on the frame after the move).
+        let _ = ctx.run(raw_input(), |ctx| {
+            egui::SidePanel::right("drawer")
+                .exact_width(460.0)
+                .show(ctx, |ui| {
+                    let _ = paint_corner_entry(ui, &theme, lang, anchor, id, false);
+                });
+        });
+        assert!(
+            hover_frame(&ctx, false),
+            "hover must paint the hint immediately before the first use"
+        );
+        assert!(
+            !hover_frame(&ctx, true),
+            "after the first use the hint must give way to the ordinary tooltip"
+        );
     }
 
     /// Ask: prefills the composer and keeps the drawer open on the

@@ -422,6 +422,7 @@ pub fn t(key: &str) -> &'static str {
         "skill_view_rendered" => "Отображение",
         "skill_viewer_no_content" => "У этого навыка нет читаемого содержимого.",
         "skill_viewer_close" => "Закрыть просмотр навыка",
+        "skills_entry_hint" => "Открыть библиотеку навыков",
         "memory_deleted" => "(удалено)",
         _ => "???",
     }

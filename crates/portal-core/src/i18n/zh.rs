@@ -439,6 +439,7 @@ pub fn t(key: &str) -> &'static str {
         "skill_view_rendered" => "渲染",
         "skill_viewer_no_content" => "此技能没有可读取的内容。",
         "skill_viewer_close" => "关闭技能预览",
+        "skills_entry_hint" => "浏览技能库",
         "memory_deleted" => "（已删除）",
         _ => "???",
     }

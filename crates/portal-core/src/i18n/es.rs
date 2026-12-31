@@ -422,6 +422,7 @@ pub fn t(key: &str) -> &'static str {
         "skill_view_rendered" => "Renderizado",
         "skill_viewer_no_content" => "Esta habilidad no tiene contenido legible.",
         "skill_viewer_close" => "Cerrar la vista previa de la habilidad",
+        "skills_entry_hint" => "Abrir la biblioteca de habilidades",
         "memory_deleted" => "(eliminado)",
         _ => "???",
     }

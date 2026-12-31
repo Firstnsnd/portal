@@ -422,6 +422,7 @@ pub fn t(key: &str) -> &'static str {
         "skill_view_rendered" => "レンダリング",
         "skill_viewer_no_content" => "このスキルに読める内容はありません。",
         "skill_viewer_close" => "スキルプレビューを閉じる",
+        "skills_entry_hint" => "スキルライブラリを開く",
         "memory_deleted" => "（削除済み）",
         _ => "???",
     }

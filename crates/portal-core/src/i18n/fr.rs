@@ -422,6 +422,7 @@ pub fn t(key: &str) -> &'static str {
         "skill_view_rendered" => "Rendu",
         "skill_viewer_no_content" => "Cette compétence n'a pas de contenu lisible.",
         "skill_viewer_close" => "Fermer l'aperçu de la compétence",
+        "skills_entry_hint" => "Ouvrir la bibliothèque de compétences",
         "memory_deleted" => "(supprimé)",
         _ => "???",
     }
