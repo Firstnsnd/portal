@@ -43,6 +43,24 @@ pub enum HostKeyPolicy {
     AcceptAll,
 }
 
+/// The transport config for a real TCP leg: keepalive mapping plus
+/// `TCP_NODELAY`. russh defaults `nodelay` to false (Nagle active), which
+/// is the classic interactive-session lag: a keystroke packet sits in the
+/// local socket waiting for Nagle/delayed-ACK before it leaves, so typing
+/// in a remote pane (vim, shells) feels rubber-banded. OpenSSH sets
+/// TCP_NODELAY for interactive sessions for the same reason.
+fn client_config(keepalive: Option<(Duration, usize)>) -> russh::client::Config {
+    let mut config = russh::client::Config {
+        nodelay: true,
+        ..Default::default()
+    };
+    if let Some((interval, max)) = keepalive {
+        config.keepalive_interval = Some(interval);
+        config.keepalive_max = max;
+    }
+    config
+}
+
 /// Open the transport (TCP + key exchange) without authenticating.
 ///
 /// `keepalive` mirrors the previous per-caller russh configs: the direct
@@ -59,12 +77,7 @@ pub async fn open_ssh_connection(
     remote_forwards: Arc<Mutex<Vec<PortForwardConfig>>>,
     proxy: Option<&crate::config::ResolvedProxy>,
 ) -> Result<russh::client::Handle<SshClient>, String> {
-    let mut config = russh::client::Config::default();
-    if let Some((interval, max)) = keepalive {
-        config.keepalive_interval = Some(interval);
-        config.keepalive_max = max;
-    }
-    let config = Arc::new(config);
+    let config = Arc::new(client_config(keepalive));
 
     let client = SshClient::with_policy(host, port, policy, remote_forwards);
 
@@ -302,4 +315,23 @@ pub async fn connect_and_authenticate(
     authenticate(&mut handle, username, auth, bridge).await?;
 
     Ok(handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The transport config always opts out of Nagle (interactive-session
+    /// keystroke latency) and maps the keepalive tuple onto russh's fields.
+    #[test]
+    fn client_config_sets_nodelay_and_maps_keepalive() {
+        let plain = client_config(None);
+        assert!(plain.nodelay, "TCP_NODELAY must be on for every transport");
+        assert!(plain.keepalive_interval.is_none());
+
+        let kept = client_config(Some((Duration::from_secs(15), 30)));
+        assert!(kept.nodelay);
+        assert_eq!(kept.keepalive_interval, Some(Duration::from_secs(15)));
+        assert_eq!(kept.keepalive_max, 30);
+    }
 }
