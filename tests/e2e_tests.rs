@@ -315,6 +315,7 @@ mod e2e_tests {
             name: "Test Snippet".to_string(),
             command: "echo 'Hello, World!'".to_string(),
             group: "Test".to_string(),
+            description: String::new(),
         }];
 
         portal::config::save_snippets(&path, &snippets);

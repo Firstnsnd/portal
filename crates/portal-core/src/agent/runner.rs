@@ -151,6 +151,10 @@ pub struct AgentEnv {
     /// reach here; this is the defensive backstop with its own clean
     /// error).
     pub memory: Option<MemoryHandle>,
+    /// The snippet library snapshot frozen at send time. Empty = skills
+    /// are disabled for the turn (capability-filtered tools never reach
+    /// here; an empty list still resolves as "unknown skill" cleanly).
+    pub skills: Vec<crate::config::Snippet>,
 }
 
 /// Tool-result content fed back when this run has no remote endpoint at all
@@ -387,7 +391,8 @@ fn execute_call(
         | ToolRequest::NewTab { .. }
         | ToolRequest::ConnectHost { .. }
         | ToolRequest::SplitPane { .. }
-        | ToolRequest::ReconnectPane { .. } => {
+        | ToolRequest::ReconnectPane { .. }
+        | ToolRequest::RunSkill { .. } => {
             return execute_session_call(env, handle, call, &request, card_base, decision_rx)
         }
         ToolRequest::ListDir { .. }
@@ -580,6 +585,22 @@ fn execute_session_call(
     }
 
     // ── Approval-gated tools: describe the action, park for the modal ──
+    // run_skill resolves its snippet and expands parameters BEFORE the
+    // modal: an unknown/ambiguous name or a missing parameter is a
+    // self-correctable error (no park, nothing shown to the user), while an
+    // approved run must show the fully expanded command.
+    let skill_expanded = match request {
+        ToolRequest::RunSkill { name, params } => {
+            match crate::config::resolve_snippet_command(&env.skills, name, params) {
+                Ok(c) => c,
+                Err(e) => {
+                    let msg = format!("Error: {e}");
+                    return (card_base(ToolStatus::Error(msg.clone()), None), msg);
+                }
+            }
+        }
+        _ => String::new(),
+    };
     let pending = match request {
         ToolRequest::CloseTab { tab_id } => PendingApproval::Action {
             call_id: call.id.clone(),
@@ -634,6 +655,12 @@ fn execute_session_call(
             target_label: request.target_label(),
             command: command.clone(),
         },
+        ToolRequest::RunSkill { .. } => PendingApproval::Command {
+            call_id: call.id.clone(),
+            name: request.name().to_string(),
+            target_label: request.target_label(),
+            command: skill_expanded.clone(),
+        },
         _ => unreachable!("file tools never reach the session path"),
     };
 
@@ -658,6 +685,11 @@ fn execute_session_call(
             session_id,
             command,
         } => execute_run_command(env, card_base, *session_id, command.clone(), &abort),
+        // A skill runs like run_command, targeting the focused session
+        // (session_id None) with the command resolved at parse time.
+        ToolRequest::RunSkill { .. } => {
+            execute_run_command(env, card_base, None, skill_expanded, &abort)
+        }
         other => {
             let (tx, rx) = tokio::sync::oneshot::channel();
             let req = match other {
@@ -1180,6 +1212,7 @@ mod tests {
             memory: Some(Arc::new(Mutex::new(
                 crate::agent::memory::MemoryStore::empty(std::path::Path::new("/tmp/nonexistent")),
             ))),
+            skills: Vec::new(),
         }
     }
 
@@ -1822,6 +1855,7 @@ mod tests {
             host: None,
             cwd: None,
             memory: None,
+            skills: Vec::new(),
         };
         let mut p = RecordTools(Vec::new());
         run_agent_loop(&mut p, &env, &handle, "hi".into());
@@ -2134,6 +2168,270 @@ mod tests {
                 assert!(content.contains("hi"));
             }
             other => panic!("expected tool results, got {other:?}"),
+        }
+    }
+
+    fn skill_env(answer: impl Fn(SessionRequest) + Send + Sync + 'static) -> AgentEnv {
+        let mut env = env_with_answer(answer);
+        env.skills = vec![
+            crate::config::Snippet {
+                id: "1".into(),
+                name: "deploy".into(),
+                command: "deploy {{host}} --tag {{tag}}".into(),
+                group: String::new(),
+                description: String::new(),
+            },
+            crate::config::Snippet {
+                id: "2".into(),
+                name: "status".into(),
+                command: "systemctl status app".into(),
+                group: String::new(),
+                description: String::new(),
+            },
+        ];
+        env
+    }
+
+    #[test]
+    fn run_skill_parks_with_fully_expanded_command() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = skill_env(|_req| panic!("a skill must not reach the bridge before approval"));
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Deploying.",
+                    vec![call(
+                        "c1",
+                        "run_skill",
+                        serde_json::json!(
+                            {"name": "deploy", "params": {"host": "web-01", "tag": "v2"}}
+                        ),
+                    )],
+                ),
+                outcome("Waiting for approval.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "ship v2 to web-01".into())
+        });
+
+        assert!(wait_for_pending(&handle));
+        {
+            let s = handle.lock().unwrap();
+            match s.pending.as_ref().unwrap() {
+                PendingApproval::Command {
+                    name,
+                    target_label,
+                    command,
+                    ..
+                } => {
+                    assert_eq!(name, "run_skill");
+                    assert_eq!(target_label, "skill \"deploy\"");
+                    assert_eq!(command, "deploy web-01 --tag v2");
+                }
+                other => panic!("expected a command approval, got {other:?}"),
+            }
+        }
+        // The user rejects: nothing reaches the session bridge.
+        send_decision(&handle, ApprovalDecision::Reject);
+        runner.join().unwrap();
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Rejected);
+    }
+
+    #[test]
+    fn run_skill_apply_sends_expanded_command_over_the_bridge() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = skill_env(move |req| match req {
+            SessionRequest::RunCommand { command, reply, .. } => {
+                assert_eq!(
+                    command, "deploy web-01 --tag v2",
+                    "the bridge must receive the EXPANDED command"
+                );
+                let (capture, slot) = completed_capture(b"shipped", 0);
+                let _ = reply.send(Ok(ArmedCommand {
+                    capture,
+                    slot,
+                    session_label: "tab 1 · session 3 (ssh)".to_string(),
+                }));
+            }
+            other => panic!("unexpected request {other:?}"),
+        });
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Deploying.",
+                    vec![call(
+                        "c1",
+                        "run_skill",
+                        serde_json::json!(
+                            {"name": "deploy", "params": {"host": "web-01", "tag": "v2"}}
+                        ),
+                    )],
+                ),
+                outcome("Shipped.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "ship it".into())
+        });
+
+        assert!(wait_for_pending(&handle));
+        send_decision(&handle, ApprovalDecision::Apply);
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Ok);
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                let content = &results[0].content;
+                assert!(content.contains("Ran in tab 1 · session 3 (ssh)"));
+                assert!(content.contains("shipped"));
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_skill_unknown_name_errors_without_parking() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = skill_env(|req| panic!("no request may fire for an unknown skill: {req:?}"));
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Trying.",
+                    vec![call("c1", "run_skill", serde_json::json!({"name": "nope"}))],
+                ),
+                outcome("Got it, not available.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "run the thing".into())
+        });
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        assert!(s.pending.is_none(), "an unknown skill must never park");
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        match &card.status {
+            ToolStatus::Error(m) => {
+                assert!(m.contains("unknown skill \"nope\""), "{m}");
+                assert!(m.contains("available skills"), "{m}");
+                assert!(m.contains("deploy"), "{m}");
+            }
+            other => panic!("expected an error status, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_skill_ambiguous_name_errors_without_parking() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let mut env =
+            skill_env(|req| panic!("no request may fire for an ambiguous skill: {req:?}"));
+        env.skills.push(crate::config::Snippet {
+            id: "3".into(),
+            name: "Deploy".into(),
+            command: "deploy-alt".into(),
+            group: String::new(),
+            description: String::new(),
+        });
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Trying.",
+                    vec![call(
+                        "c1",
+                        "run_skill",
+                        serde_json::json!({"name": "DEPLOY"}),
+                    )],
+                ),
+                outcome("Understood.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "run deploy".into())
+        });
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        assert!(s.pending.is_none(), "an ambiguous skill must never park");
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        match &card.status {
+            ToolStatus::Error(m) => {
+                assert!(m.contains("ambiguous skill name"), "{m}");
+                assert!(m.contains("candidates"), "{m}");
+            }
+            other => panic!("expected an error status, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_skill_missing_param_errors_before_any_approval() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = skill_env(|req| panic!("no request may fire for a missing param: {req:?}"));
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Deploying.",
+                    vec![call(
+                        "c1",
+                        "run_skill",
+                        serde_json::json!({"name": "deploy", "params": {"host": "web-01"}}),
+                    )],
+                ),
+                outcome("Understood.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "ship it".into())
+        });
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        assert!(s.pending.is_none(), "a missing param must never park");
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        match &card.status {
+            ToolStatus::Error(m) => {
+                assert!(m.contains("missing value for parameter \"tag\""), "{m}");
+            }
+            other => panic!("expected an error status, got {other:?}"),
         }
     }
 

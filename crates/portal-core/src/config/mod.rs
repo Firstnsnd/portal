@@ -1112,6 +1112,149 @@ pub struct Snippet {
     pub name: String,
     pub command: String,
     pub group: String, // Category group
+    /// Optional human/AI-facing description of what the snippet does.
+    /// `#[serde(default)]` keeps older snippets.json files loadable.
+    #[serde(default)]
+    pub description: String,
+}
+
+impl Snippet {
+    /// Parameter names declared via `{{name}}` placeholders in the command,
+    /// in first-occurrence order, deduplicated.
+    ///
+    /// A placeholder only counts when its token is non-empty and every
+    /// character is alphanumeric, `_` or `-`. Anything else — `{{}}`,
+    /// `{{a b}}`, dotted Go/Helm template expressions like `{{.Values.x}}` —
+    /// is left verbatim so templated commands stay inert. `{{` always opens a
+    /// scan; an unclosed `{{` makes the rest of the string literal.
+    pub fn param_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        let mut rest = self.command.as_str();
+        while let Some(start) = rest.find("{{") {
+            let after = &rest[start + 2..];
+            let Some(end) = after.find("}}") else {
+                break; // unclosed opener: rest of the string is literal
+            };
+            let token = after[..end].trim();
+            if is_param_token(token) && !names.iter().any(|n| n == token) {
+                names.push(token.to_string());
+            }
+            rest = &after[end + 2..];
+        }
+        names
+    }
+
+    /// True when the command declares at least one `{{name}}` parameter.
+    pub fn requires_params(&self) -> bool {
+        !self.param_names().is_empty()
+    }
+
+    /// Substitute every declared parameter with the given value. Missing
+    /// values error out naming the first missing parameter; extra entries in
+    /// `params` are ignored; tokens that are not valid parameter names pass
+    /// through untouched.
+    pub fn expand(
+        &self,
+        params: &std::collections::BTreeMap<String, String>,
+    ) -> Result<String, String> {
+        let mut out = String::with_capacity(self.command.len());
+        let mut rest = self.command.as_str();
+        while let Some(start) = rest.find("{{") {
+            let after = &rest[start + 2..];
+            let Some(end) = after.find("}}") else {
+                break;
+            };
+            let token = after[..end].trim();
+            out.push_str(&rest[..start]);
+            if is_param_token(token) {
+                match params.get(token) {
+                    Some(value) => out.push_str(value),
+                    None => return Err(format!("missing value for parameter \"{token}\"")),
+                }
+            } else {
+                // Not a valid parameter name: keep the placeholder verbatim.
+                out.push_str("{{");
+                out.push_str(&after[..end]);
+                out.push_str("}}");
+            }
+            rest = &after[end + 2..];
+        }
+        out.push_str(rest);
+        Ok(out)
+    }
+}
+
+/// A token is a valid parameter name when non-empty and made only of
+/// alphanumeric characters, `_` or `-` (dots are excluded on purpose).
+fn is_param_token(token: &str) -> bool {
+    !token.is_empty()
+        && token
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Resolve a skill by name and expand its parameters in one step.
+///
+/// Lookup is by exact name first, then by a single ASCII-case-insensitive
+/// match; several case-insensitive hits are ambiguous and zero hits are
+/// unknown — both errors list candidates so the caller (the model or the
+/// fill-params modal) can self-correct.
+pub fn resolve_snippet_command(
+    snippets: &[Snippet],
+    name: &str,
+    params: &std::collections::BTreeMap<String, String>,
+) -> Result<String, String> {
+    let requested = name.trim();
+    let matches: Vec<&Snippet> = snippets
+        .iter()
+        .filter(|s| s.name.trim() == requested)
+        .collect();
+    if matches.len() > 1 {
+        return Err(format!(
+            "ambiguous skill name \"{requested}\"; candidates: {}",
+            list_names(&matches)
+        ));
+    }
+    let resolved = match matches.first() {
+        Some(s) => *s,
+        None => {
+            let ci: Vec<&Snippet> = snippets
+                .iter()
+                .filter(|s| s.name.trim().eq_ignore_ascii_case(requested))
+                .collect();
+            match ci.len() {
+                1 => ci[0],
+                0 => {
+                    return Err(format!(
+                        "unknown skill \"{requested}\"; available skills: {}",
+                        list_names(&snippets.iter().collect::<Vec<_>>())
+                    ));
+                }
+                _ => {
+                    return Err(format!(
+                        "ambiguous skill name \"{requested}\"; candidates: {}",
+                        list_names(&ci)
+                    ));
+                }
+            }
+        }
+    };
+    resolved.expand(params)
+}
+
+/// Comma-joined snippet names, capped so an error message cannot balloon.
+fn list_names(snippets: &[&Snippet]) -> String {
+    const MAX_NAMES: usize = 8;
+    let names: Vec<&str> = snippets.iter().map(|s| s.name.trim()).collect();
+    let mut listed: Vec<String> = names
+        .iter()
+        .take(MAX_NAMES)
+        .map(|s| (*s).to_string())
+        .collect();
+    if names.len() > MAX_NAMES {
+        listed.push(format!("… ({} more)", names.len() - MAX_NAMES));
+    }
+    listed.join(", ")
 }
 
 /// Get the snippets file path
@@ -1448,6 +1591,11 @@ pub struct PortalSettings {
     /// stays usable while off.
     #[serde(default = "default_true")]
     pub ai_memory_enabled: bool,
+    /// Let the AI see saved snippets and run them via the `run_skill` tool.
+    /// Every run parks on the same command-approval dialog as `run_command`;
+    /// this switch removes both the skills prompt block and the tool.
+    #[serde(default = "default_true")]
+    pub ai_skills_enabled: bool,
 }
 
 fn default_true() -> bool {
@@ -1491,6 +1639,7 @@ impl Default for PortalSettings {
             job_notifications_terminal: true,
             ai_terminal_context: true,
             ai_memory_enabled: true,
+            ai_skills_enabled: true,
         }
     }
 }

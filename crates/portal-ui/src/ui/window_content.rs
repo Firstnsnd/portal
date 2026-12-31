@@ -2015,6 +2015,9 @@ impl PortalApp {
                             default_scope: panel_ctx.default_scope,
                             terminal_digest,
                             memory: memory_enabled.then(|| std::sync::Arc::clone(&ai_memory)),
+                            // Skills wiring lands with the settings toggle
+                            // (next commit).
+                            skills: Vec::new(),
                         };
                         begin_ai_turn(
                             llm_config,

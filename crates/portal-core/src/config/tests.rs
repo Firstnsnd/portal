@@ -4,6 +4,8 @@
 mod tests {
     use super::super::*;
 
+    use std::collections::BTreeMap;
+
     use tempfile::NamedTempFile;
 
     fn create_temp_file() -> (NamedTempFile, std::path::PathBuf) {
@@ -115,6 +117,7 @@ mod tests {
             name: "Deploy Script".to_string(),
             command: "kubectl apply -f deployment.yaml".to_string(),
             group: "Kubernetes".to_string(),
+            description: "Applies the k8s deployment manifest".to_string(),
         };
 
         let json = serde_json::to_string(&snippet).unwrap();
@@ -123,6 +126,7 @@ mod tests {
         assert_eq!(parsed.name, snippet.name);
         assert_eq!(parsed.command, snippet.command);
         assert_eq!(parsed.group, snippet.group);
+        assert_eq!(parsed.description, snippet.description);
     }
 
     #[test]
@@ -179,6 +183,7 @@ mod tests {
             name: "Test Snippet".to_string(),
             command: "echo test".to_string(),
             group: "Test".to_string(),
+            description: "Prints a greeting".to_string(),
         }];
 
         save_snippets(&path, &original);
@@ -187,6 +192,179 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].name, "Test Snippet");
         assert_eq!(loaded[0].command, "echo test");
+        assert_eq!(loaded[0].description, "Prints a greeting");
+    }
+
+    #[test]
+    fn old_snippets_json_without_description_loads_empty() {
+        // Snippets saved by an older build carry no description key; the
+        // serde default must fill it in rather than quarantine the file.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("snippets.json");
+        std::fs::write(
+            &path,
+            r#"[{"id":"1","name":"df","command":"df -h","group":"Disk"}]"#,
+        )
+        .unwrap();
+
+        let loaded = load_snippets(&path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].description, "");
+        assert!(path.exists(), "a legacy file must load, not quarantine");
+    }
+
+    #[test]
+    fn param_names_extract_in_first_occurrence_order_and_dedupe() {
+        let s = Snippet {
+            id: "1".into(),
+            name: "deploy".into(),
+            command: "deploy {{host}} --user {{user}} -t {{host}} {{ tag }}".into(),
+            group: String::new(),
+            description: String::new(),
+        };
+        assert_eq!(s.param_names(), vec!["host", "user", "tag"]);
+        assert!(s.requires_params());
+    }
+
+    #[test]
+    fn param_names_ignore_invalid_tokens() {
+        // Dotted Go/Helm templates, spaced tokens, empty and unclosed
+        // placeholders must stay verbatim — the charset gate keeps them
+        // from being mistaken for parameters.
+        let s = Snippet {
+            id: "1".into(),
+            name: "helm".into(),
+            command: "helm tpl {{.Values.name}} {{}} {{a b}} ${VAR} {{{x}}} {{ok}} {{unclosed".into(),
+            group: String::new(),
+            description: String::new(),
+        };
+        assert_eq!(s.param_names(), vec!["ok"]);
+    }
+
+    #[test]
+    fn expand_substitutes_every_occurrence() {
+        let s = Snippet {
+            id: "1".into(),
+            name: "ping".into(),
+            command: "ping {{host}} -c {{count}} && ping {{host}} -c {{count}}".into(),
+            group: String::new(),
+            description: String::new(),
+        };
+        let params = BTreeMap::from([
+            ("host".to_string(), "example.com".to_string()),
+            ("count".to_string(), "3".to_string()),
+        ]);
+        assert_eq!(
+            s.expand(&params).unwrap(),
+            "ping example.com -c 3 && ping example.com -c 3"
+        );
+    }
+
+    #[test]
+    fn expand_missing_param_errors_naming_it() {
+        let s = Snippet {
+            id: "1".into(),
+            name: "ssh".into(),
+            command: "ssh {{user}}@{{host}}".into(),
+            group: String::new(),
+            description: String::new(),
+        };
+        let params = BTreeMap::from([("user".to_string(), "root".to_string())]);
+        let err = s.expand(&params).unwrap_err();
+        assert!(err.contains("host"), "error must name the missing param: {err}");
+    }
+
+    #[test]
+    fn expand_extra_params_ignored() {
+        let s = Snippet {
+            id: "1".into(),
+            name: "df".into(),
+            command: "df -h".into(),
+            group: String::new(),
+            description: String::new(),
+        };
+        let params = BTreeMap::from([("unused".to_string(), "x".to_string())]);
+        assert_eq!(s.expand(&params).unwrap(), "df -h");
+    }
+
+    #[test]
+    fn expand_without_params_returns_template_verbatim() {
+        let s = Snippet {
+            id: "1".into(),
+            name: "plain".into(),
+            command: "systemctl status nginx {{.Values.a}}".into(),
+            group: String::new(),
+            description: String::new(),
+        };
+        assert_eq!(s.expand(&BTreeMap::new()).unwrap(), "systemctl status nginx {{.Values.a}}");
+    }
+
+    #[test]
+    fn resolve_snippet_command_exact_match_expands() {
+        let snippets = vec![Snippet {
+            id: "1".into(),
+            name: "deploy".into(),
+            command: "deploy {{host}}".into(),
+            group: String::new(),
+            description: String::new(),
+        }];
+        let params = BTreeMap::from([("host".to_string(), "web-01".to_string())]);
+        assert_eq!(
+            resolve_snippet_command(&snippets, "deploy", &params).unwrap(),
+            "deploy web-01"
+        );
+    }
+
+    #[test]
+    fn resolve_snippet_command_case_insensitive_fallback() {
+        let snippets = vec![Snippet {
+            id: "1".into(),
+            name: "Deploy".into(),
+            command: "deploy".into(),
+            group: String::new(),
+            description: String::new(),
+        }];
+        assert_eq!(
+            resolve_snippet_command(&snippets, "deploy", &BTreeMap::new()).unwrap(),
+            "deploy"
+        );
+    }
+
+    #[test]
+    fn resolve_snippet_command_ambiguous_lists_candidates() {
+        let snippets = vec![
+            Snippet {
+                id: "1".into(),
+                name: "Deploy".into(),
+                command: "deploy a".into(),
+                group: String::new(),
+                description: String::new(),
+            },
+            Snippet {
+                id: "2".into(),
+                name: "deploy".into(),
+                command: "deploy b".into(),
+                group: String::new(),
+                description: String::new(),
+            },
+        ];
+        let err = resolve_snippet_command(&snippets, "DEPLOY", &BTreeMap::new()).unwrap_err();
+        assert!(err.contains("ambiguous"), "{err}");
+        assert!(err.contains("Deploy") && err.contains("deploy"), "{err}");
+    }
+
+    #[test]
+    fn resolve_snippet_command_unknown_lists_available() {
+        let snippets = vec![Snippet {
+            id: "1".into(),
+            name: "deploy".into(),
+            command: "deploy".into(),
+            group: String::new(),
+            description: String::new(),
+        }];
+        let err = resolve_snippet_command(&snippets, "nope", &BTreeMap::new()).unwrap_err();
+        assert!(err.contains("unknown skill"), "{err}");
+        assert!(err.contains("deploy"), "{err}");
     }
 
     #[test]
@@ -613,5 +791,13 @@ mod tests {
         // convenience off, not a silent downgrade.
         let parsed: PortalSettings = serde_json::from_str("{}").unwrap();
         assert!(parsed.ai_memory_enabled);
+    }
+
+    #[test]
+    fn ai_skills_enabled_defaults_on() {
+        // Same fold as the memory switch: missing key → ON; every run still
+        // parks on the command-approval dialog regardless.
+        let parsed: PortalSettings = serde_json::from_str("{}").unwrap();
+        assert!(parsed.ai_skills_enabled);
     }
 }

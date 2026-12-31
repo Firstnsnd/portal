@@ -2,8 +2,9 @@
 //!
 //! The file set (`list_dir`, `read_file`, `write_file`, `edit_file`) plus the
 //! session-control set (`list_sessions`, `switch_tab`, `close_tab`,
-//! `run_command`, `new_tab`, `connect_host`, `split_pane`) and the knowledge
-//! set (`save_memory`, `forget_memory`). This module owns
+//! `run_command`, `new_tab`, `connect_host`, `split_pane`), the knowledge
+//! set (`save_memory`, `forget_memory`) and the skills set (`run_skill`).
+//! This module owns
 //! the tool JSON Schemas, strict argument parsing, and the pure
 //! planning/verification logic for write-class calls. Execution and approval
 //! orchestration live in [`super::runner`].
@@ -35,6 +36,7 @@ pub const TOOL_SPLIT_PANE: &str = "split_pane";
 pub const TOOL_RECONNECT_PANE: &str = "reconnect_pane";
 pub const TOOL_SAVE_MEMORY: &str = "save_memory";
 pub const TOOL_FORGET_MEMORY: &str = "forget_memory";
+pub const TOOL_RUN_SKILL: &str = "run_skill";
 
 /// True for the four filesystem tools. The transcript groups a run of
 /// consecutive file operations into one bubble regardless of direction —
@@ -52,6 +54,13 @@ pub fn is_file_tool(name: &str) -> bool {
 /// filesystem scope/store resolution (they touch neither filesystem).
 pub fn is_memory_tool(name: &str) -> bool {
     matches!(name, TOOL_SAVE_MEMORY | TOOL_FORGET_MEMORY)
+}
+
+/// True for the skills tool. Capabilities filtering uses this to strip
+/// `run_skill` from prompts when the snippet library is disabled for the
+/// turn (`AgentContext.skills` empty).
+pub fn is_skill_tool(name: &str) -> bool {
+    name == TOOL_RUN_SKILL
 }
 
 /// What kind of user approval a tool call needs before it executes.
@@ -340,6 +349,30 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 "required": [],
             }),
         },
+        ToolSpec {
+            name: TOOL_RUN_SKILL.into(),
+            description: "Run one of the user's saved skills (snippets) by name from the \
+                          Skills block in your system prompt. `name` must match a listed \
+                          skill; `params` fills the skill's {{placeholders}}. The user \
+                          ALWAYS gets a confirmation dialog showing the fully expanded \
+                          command before it runs — never assume it executed; act on the \
+                          result you receive. Targets the focused session only, even if \
+                          the user has broadcast typing on."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string",
+                        "description": "Exact name of a skill from the Skills block."},
+                    "params": {"type": "object",
+                        "additionalProperties": {"type": "string"},
+                        "description": "Optional. Values for the skill's {{placeholders}}, \
+                                        keyed by the parameter names listed in the Skills \
+                                        block."},
+                },
+                "required": ["name"],
+            }),
+        },
     ]
 }
 
@@ -405,6 +438,13 @@ pub enum ToolRequest {
         id: Option<u64>,
         text: Option<String>,
     },
+    RunSkill {
+        name: String,
+        /// Values for the skill's `{{placeholders}}`. Skill existence and
+        /// parameter coverage are checked by the runner at resolution time
+        /// (parsing cannot see the snippet list).
+        params: std::collections::BTreeMap<String, String>,
+    },
 }
 
 impl ToolRequest {
@@ -424,6 +464,7 @@ impl ToolRequest {
             ToolRequest::ReconnectPane { .. } => TOOL_RECONNECT_PANE,
             ToolRequest::SaveMemory { .. } => TOOL_SAVE_MEMORY,
             ToolRequest::ForgetMemory { .. } => TOOL_FORGET_MEMORY,
+            ToolRequest::RunSkill { .. } => TOOL_RUN_SKILL,
         }
     }
 
@@ -478,6 +519,7 @@ impl ToolRequest {
             ToolRequest::SaveMemory { .. } | ToolRequest::ForgetMemory { .. } => {
                 "memory".to_string()
             }
+            ToolRequest::RunSkill { name, .. } => format!("skill \"{name}\""),
         }
     }
 
@@ -506,7 +548,8 @@ impl ToolRequest {
             | ToolRequest::SplitPane { .. }
             | ToolRequest::ReconnectPane { .. }
             | ToolRequest::SaveMemory { .. }
-            | ToolRequest::ForgetMemory { .. } => ApprovalNeed::Always,
+            | ToolRequest::ForgetMemory { .. }
+            | ToolRequest::RunSkill { .. } => ApprovalNeed::Always,
         }
     }
 }
@@ -545,6 +588,39 @@ pub fn parse_tool_call(call: &ToolCall) -> Result<ToolRequest, String> {
                 session_id: opt_u64_arg(obj, "session_id")?,
                 command,
             });
+        }
+        TOOL_RUN_SKILL => {
+            let name = string_arg(obj, "name")?;
+            if name.trim().is_empty() {
+                return Err(
+                    "name must not be empty; it must match a skill from the Skills block"
+                        .to_string(),
+                );
+            }
+            let mut params = std::collections::BTreeMap::<String, String>::new();
+            match obj.get("params") {
+                None | Some(serde_json::Value::Null) => {}
+                Some(serde_json::Value::Object(entries)) => {
+                    for (key, value) in entries {
+                        match value {
+                            // An explicit null is treated as "no value".
+                            serde_json::Value::Null => {}
+                            serde_json::Value::String(s) => {
+                                params.insert(key.clone(), s.clone());
+                            }
+                            other => {
+                                return Err(format!("params.{key:?} must be a string, got {other}"))
+                            }
+                        }
+                    }
+                }
+                Some(other) => {
+                    return Err(format!(
+                        "argument \"params\" must be an object, got {other}"
+                    ))
+                }
+            }
+            return Ok(ToolRequest::RunSkill { name, params });
         }
         TOOL_NEW_TAB => {
             return Ok(ToolRequest::NewTab {
@@ -836,7 +912,7 @@ mod tests {
     #[test]
     fn schemas_are_well_formed() {
         let specs = tool_specs();
-        assert_eq!(specs.len(), 14);
+        assert_eq!(specs.len(), 15);
         for s in &specs {
             assert_eq!(s.parameters["type"], "object");
             assert!(s.parameters["required"].is_array());
@@ -860,6 +936,7 @@ mod tests {
                 "reconnect_pane",
                 "save_memory",
                 "forget_memory",
+                "run_skill",
             ]
         );
         // The session tools must tell the model that run_command always
@@ -871,6 +948,11 @@ mod tests {
         // self-censors (describing a secret's role instead of its value).
         let save = specs.iter().find(|s| s.name == TOOL_SAVE_MEMORY).unwrap();
         assert!(save.description.contains("refuses"));
+        // run_skill must teach the model the confirmation dialog exists and
+        // that params come from the Skills block.
+        let skill = specs.iter().find(|s| s.name == TOOL_RUN_SKILL).unwrap();
+        assert!(skill.description.contains("confirmation"));
+        assert!(skill.description.contains("Skills block"));
     }
 
     #[test]
@@ -1233,6 +1315,83 @@ mod tests {
     }
 
     #[test]
+    fn parses_run_skill_with_string_params() {
+        let r = parse_tool_call(&call(
+            TOOL_RUN_SKILL,
+            serde_json::json!({"name": "deploy", "params": {"host": "web-01", "tag": "v2"}}),
+        ))
+        .unwrap();
+        assert_eq!(r.name(), "run_skill");
+        assert_eq!(r.approval(), ApprovalNeed::Always);
+        assert_eq!(r.scope(), None);
+        match r {
+            ToolRequest::RunSkill { name, params } => {
+                assert_eq!(name, "deploy");
+                assert_eq!(params.get("host").map(String::as_str), Some("web-01"));
+                assert_eq!(params.get("tag").map(String::as_str), Some("v2"));
+            }
+            other => panic!("expected RunSkill, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_run_skill_without_params_yields_empty_map() {
+        let r =
+            parse_tool_call(&call(TOOL_RUN_SKILL, serde_json::json!({"name": "status"}))).unwrap();
+        match r {
+            ToolRequest::RunSkill { name, params } => {
+                assert_eq!(name, "status");
+                assert!(params.is_empty());
+            }
+            other => panic!("expected RunSkill, got {other:?}"),
+        }
+        // An explicit null params behaves the same as absent.
+        let r = parse_tool_call(&call(
+            TOOL_RUN_SKILL,
+            serde_json::json!({"name": "status", "params": null}),
+        ))
+        .unwrap();
+        match r {
+            ToolRequest::RunSkill { params, .. } => assert!(params.is_empty()),
+            other => panic!("expected RunSkill, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_skill_rejects_empty_name() {
+        let e =
+            parse_tool_call(&call(TOOL_RUN_SKILL, serde_json::json!({"name": "  "}))).unwrap_err();
+        assert!(e.contains("name must not be empty"), "got: {e}");
+    }
+
+    #[test]
+    fn run_skill_rejects_non_string_param_value() {
+        let e = parse_tool_call(&call(
+            TOOL_RUN_SKILL,
+            serde_json::json!({"name": "deploy", "params": {"count": 3}}),
+        ))
+        .unwrap_err();
+        assert!(e.contains("must be a string"), "got: {e}");
+    }
+
+    #[test]
+    fn run_skill_rejects_non_object_params() {
+        let e = parse_tool_call(&call(
+            TOOL_RUN_SKILL,
+            serde_json::json!({"name": "deploy", "params": ["host"]}),
+        ))
+        .unwrap_err();
+        assert!(e.contains("must be an object"), "got: {e}");
+    }
+
+    #[test]
+    fn is_skill_tool_matches_only_run_skill() {
+        assert!(is_skill_tool(TOOL_RUN_SKILL));
+        assert!(!is_skill_tool(TOOL_RUN_COMMAND));
+        assert!(!is_skill_tool(TOOL_SAVE_MEMORY));
+    }
+
+    #[test]
     fn approval_matrix_routes_correctly() {
         // Immediate: reads and the pure view change.
         assert_eq!(ToolRequest::ListSessions.approval(), ApprovalNeed::None);
@@ -1283,6 +1442,10 @@ mod tests {
                 id: Some(1),
                 text: None,
             },
+            ToolRequest::RunSkill {
+                name: "deploy".into(),
+                params: std::collections::BTreeMap::new(),
+            },
         ] {
             assert_eq!(r.approval(), ApprovalNeed::Always, "{}", r.name());
         }
@@ -1291,6 +1454,11 @@ mod tests {
         assert!(!ToolRequest::RunCommand {
             session_id: None,
             command: "ls".into()
+        }
+        .is_write());
+        assert!(!ToolRequest::RunSkill {
+            name: "deploy".into(),
+            params: std::collections::BTreeMap::new(),
         }
         .is_write());
     }
@@ -1324,6 +1492,10 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(r.target_label(), "/tmp/a");
+        // run_skill names the skill.
+        let r =
+            parse_tool_call(&call(TOOL_RUN_SKILL, serde_json::json!({"name": "deploy"}))).unwrap();
+        assert_eq!(r.target_label(), "skill \"deploy\"");
     }
 
     #[test]

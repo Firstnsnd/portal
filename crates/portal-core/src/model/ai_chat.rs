@@ -193,6 +193,11 @@ pub struct AgentContext {
     /// carries the scope-matched entries and the runner offers the
     /// `save_memory`/`forget_memory` tools.
     pub memory: Option<crate::agent::memory::MemoryHandle>,
+    /// Snapshot of the snippet library for this turn, folded with the
+    /// settings switch: an empty vec ⇔ skills are off (the prompt then
+    /// carries no Skills block and the `run_skill` tool is stripped). A
+    /// non-empty vec lists every skill the model may run this turn.
+    pub skills: Vec<crate::config::Snippet>,
 }
 
 impl std::fmt::Debug for AgentContext {
@@ -212,6 +217,7 @@ impl std::fmt::Debug for AgentContext {
                 &self.terminal_digest.as_ref().map(|d| d.char_count()),
             )
             .field("memory", &self.memory.is_some())
+            .field("skills", &self.skills.len())
             .finish()
     }
 }
@@ -220,8 +226,13 @@ impl std::fmt::Debug for AgentContext {
 /// same Markdown contract the chat assistant uses (so replies render in the
 /// drawer's zero-dependency markdown view). `memories` are the scope-matched
 /// knowledge entries for this turn ([`crate::agent::memory::inject_for_prompt`]
-/// output); an empty slice renders no memory block at all.
-pub fn build_agent_system_prompt(ctx: &AgentContext, memories: &[KnowledgeEntry]) -> String {
+/// output); an empty slice renders no memory block at all. `skills` is the
+/// snippet snapshot for the turn; an empty slice renders no Skills block.
+pub fn build_agent_system_prompt(
+    ctx: &AgentContext,
+    memories: &[KnowledgeEntry],
+    skills: &[crate::config::Snippet],
+) -> String {
     let shell = if ctx.env.shell.is_empty() {
         "sh"
     } else {
@@ -294,8 +305,9 @@ pub fn build_agent_system_prompt(ctx: &AgentContext, memories: &[KnowledgeEntry]
     }
     s.push_str(&crate::agent::session::roster_prompt_block(&ctx.roster));
     // Stable knowledge lands before the volatile screen snapshot: the
-    // roster grounds addressing, memory states durable facts, the digest
-    // is the most ephemeral layer.
+    // roster grounds addressing, skills and memory state durable facts,
+    // the digest is the most ephemeral layer.
+    s.push_str(&crate::agent::skills::prompt_block(skills));
     s.push_str(&crate::agent::memory::prompt_block(memories));
     if let Some(d) = &ctx.terminal_digest {
         s.push_str(&crate::terminal::digest::prompt_block(d));
@@ -330,6 +342,7 @@ pub fn build_system_prompt(
     roster: &[crate::agent::session::SessionInfo],
     terminal: Option<&crate::terminal::digest::TerminalDigest>,
     memories: &[KnowledgeEntry],
+    skills: &[crate::config::Snippet],
 ) -> String {
     let location = match &env.host {
         Some(host) => format!("connected to remote host {host}"),
@@ -367,6 +380,7 @@ pub fn build_system_prompt(
     s.push_str(&crate::agent::session::roster_prompt_block(roster));
     // Stable knowledge before the volatile screen snapshot (same order as
     // the agent prompt).
+    s.push_str(&crate::agent::skills::prompt_block(skills));
     s.push_str(&crate::agent::memory::prompt_block(memories));
     if let Some(d) = terminal {
         s.push_str(&crate::terminal::digest::prompt_block(d));
@@ -378,8 +392,10 @@ pub fn build_system_prompt(
 /// mapping): chat advertises no tools and uses the command-assistant prompt;
 /// agent advertises the file-tool set and uses the agent prompt. Memory-off
 /// turns (`ctx.memory == None`) have the memory tools stripped from the
-/// agent set — the model must neither see nor call them. `memories` feeds
-/// the prompt block in both modes (knowledge informs answers even in chat).
+/// agent set, skills-off turns (`ctx.skills` empty) the `run_skill` tool —
+/// the model must neither see nor call what is disabled. `memories` and
+/// `skills` feed the prompt blocks in both modes (knowledge informs answers
+/// even in chat).
 fn mode_capabilities(
     agent_mode: bool,
     ctx: &AgentContext,
@@ -388,7 +404,7 @@ fn mode_capabilities(
     let (mut tools, prompt) = if agent_mode {
         (
             crate::agent::tools::tool_specs(),
-            build_agent_system_prompt(ctx, memories),
+            build_agent_system_prompt(ctx, memories, &ctx.skills),
         )
     } else {
         (
@@ -398,11 +414,15 @@ fn mode_capabilities(
                 &ctx.roster,
                 ctx.terminal_digest.as_ref(),
                 memories,
+                &ctx.skills,
             ),
         )
     };
     if ctx.memory.is_none() {
         tools.retain(|t| !crate::agent::tools::is_memory_tool(&t.name));
+    }
+    if ctx.skills.is_empty() {
+        tools.retain(|t| !crate::agent::tools::is_skill_tool(&t.name));
     }
     (tools, prompt)
 }
@@ -462,6 +482,8 @@ pub fn begin_ai_turn(
         host: ctx.remote_host.clone(),
         cwd: Some(ctx.env.cwd.clone()).filter(|c| !c.is_empty()),
         memory: ctx.memory.clone(),
+        // Snippet snapshot frozen at send time; empty ⇔ skills disabled.
+        skills: ctx.skills.clone(),
     };
     // The stream layer polls this flag between chunks, so Stop cancels an
     // in-flight model request instead of waiting for it to finish.
@@ -494,6 +516,7 @@ mod tests {
             default_scope: crate::agent::types::Scope::Local,
             terminal_digest: None,
             memory: None,
+            skills: Vec::new(),
         }
     }
 
@@ -528,7 +551,7 @@ mod tests {
     #[test]
     fn system_prompt_embeds_local_environment() {
         let env = ExecutionEnvironment::local();
-        let prompt = build_system_prompt(&env, &[], None, &[]);
+        let prompt = build_system_prompt(&env, &[], None, &[], &[]);
         // OS, arch, shell, and working directory should all be described.
         assert!(prompt.contains(&env.os));
         assert!(prompt.contains(&env.arch));
@@ -553,7 +576,7 @@ mod tests {
             cwd: "/home/alice".to_string(),
             host: Some("alice@prod-01".to_string()),
         };
-        let prompt = build_system_prompt(&env, &[], None, &[]);
+        let prompt = build_system_prompt(&env, &[], None, &[], &[]);
         assert!(prompt.contains("Linux"));
         assert!(prompt.contains("x86_64"));
         assert!(prompt.contains("bash"));
@@ -590,7 +613,13 @@ mod tests {
         // The chat prompt is the command-assistant one (env + code blocks).
         assert_eq!(
             prompt,
-            build_system_prompt(&ctx.env, &ctx.roster, ctx.terminal_digest.as_ref(), &[])
+            build_system_prompt(
+                &ctx.env,
+                &ctx.roster,
+                ctx.terminal_digest.as_ref(),
+                &[],
+                &[]
+            )
         );
         assert!(prompt.contains("```sh"));
         // Empty roster → no roster block.
@@ -601,7 +630,13 @@ mod tests {
     fn system_prompt_grounds_session_ids_from_roster() {
         let mut ctx = agent_ctx();
         ctx.roster = vec![roster_row(7, 3, true)];
-        let prompt = build_system_prompt(&ctx.env, &ctx.roster, ctx.terminal_digest.as_ref(), &[]);
+        let prompt = build_system_prompt(
+            &ctx.env,
+            &ctx.roster,
+            ctx.terminal_digest.as_ref(),
+            &[],
+            &[],
+        );
         assert!(prompt.contains("tab 7 \"Terminal 7\" [active]"));
         assert!(prompt.contains("session 3"));
         assert!(prompt.contains("never guess or invent ids"));
@@ -611,7 +646,7 @@ mod tests {
     fn agent_prompt_embeds_roster_and_contract() {
         let mut ctx = agent_ctx();
         ctx.roster = vec![roster_row(7, 3, true), roster_row(9, 4, false)];
-        let p = build_agent_system_prompt(&ctx, &[]);
+        let p = build_agent_system_prompt(&ctx, &[], &[]);
         assert!(p.contains("tab 7 \"Terminal 7\" [active]"));
         assert!(p.contains("tab 9 \"Terminal 9\""));
         assert!(p.contains("session 3"));
@@ -622,8 +657,15 @@ mod tests {
     #[test]
     fn mode_capabilities_agent_advertises_file_tools() {
         let mut ctx = agent_ctx();
-        // Memory on → the full tool set, memory tools included.
+        // Memory + skills on → the full tool set, capability tools included.
         ctx.memory = Some(temp_store());
+        ctx.skills = vec![crate::config::Snippet {
+            id: "1".into(),
+            name: "deploy".into(),
+            command: "deploy".into(),
+            group: String::new(),
+            description: String::new(),
+        }];
         let (tools, prompt) = mode_capabilities(true, &ctx, &[]);
         let specs = crate::agent::tools::tool_specs();
         assert_eq!(tools.len(), specs.len());
@@ -631,7 +673,7 @@ mod tests {
             tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
             specs.iter().map(|t| t.name.as_str()).collect::<Vec<_>>()
         );
-        assert_eq!(prompt, build_agent_system_prompt(&ctx, &[]));
+        assert_eq!(prompt, build_agent_system_prompt(&ctx, &[], &ctx.skills));
         assert!(prompt.contains("edit_file"));
     }
 
@@ -647,8 +689,9 @@ mod tests {
 
     #[test]
     fn mode_capabilities_filters_memory_tools_when_disabled() {
-        // agent_ctx() ships memory: None → the memory tools are stripped
-        // from the agent set; the file/session tools stay.
+        // agent_ctx() ships memory: None + empty skills → both capability
+        // groups are stripped from the agent set; the file/session tools
+        // stay.
         let ctx = agent_ctx();
         let (tools, _) = mode_capabilities(true, &ctx, &[]);
         assert_eq!(tools.len(), 12);
@@ -659,7 +702,7 @@ mod tests {
             "a disabled turn must not offer the memory tools"
         );
 
-        // Memory on → both memory tools are advertised.
+        // Memory on, skills off → the two memory tools come back.
         let mut on = agent_ctx();
         on.memory = Some(temp_store());
         let (tools, _) = mode_capabilities(true, &on, &[]);
@@ -671,9 +714,105 @@ mod tests {
             .iter()
             .any(|t| t.name == crate::agent::tools::TOOL_FORGET_MEMORY));
 
+        // Skills on, memory off → only run_skill comes back.
+        let mut sk = agent_ctx();
+        sk.skills = vec![crate::config::Snippet {
+            id: "1".into(),
+            name: "deploy".into(),
+            command: "deploy".into(),
+            group: String::new(),
+            description: String::new(),
+        }];
+        let (tools, _) = mode_capabilities(true, &sk, &[]);
+        assert_eq!(tools.len(), 13);
+        assert!(tools
+            .iter()
+            .any(|t| t.name == crate::agent::tools::TOOL_RUN_SKILL));
+        assert!(tools
+            .iter()
+            .all(|t| !crate::agent::tools::is_memory_tool(&t.name)));
+
+        // Both on → the full set.
+        let mut both = sk;
+        both.memory = Some(temp_store());
+        let (tools, _) = mode_capabilities(true, &both, &[]);
+        assert_eq!(tools.len(), 15);
+
         // Chat mode advertises no tools in either case.
-        let (chat_tools, _) = mode_capabilities(false, &on, &[]);
+        let (chat_tools, _) = mode_capabilities(false, &both, &[]);
         assert!(chat_tools.is_empty());
+    }
+
+    #[test]
+    fn mode_capabilities_strip_skill_tool_when_disabled() {
+        // Empty skills ⇔ disabled: run_skill must vanish from the set while
+        // every other tool stays.
+        let ctx = agent_ctx();
+        let (tools, _) = mode_capabilities(true, &ctx, &[]);
+        assert!(
+            tools
+                .iter()
+                .all(|t| !crate::agent::tools::is_skill_tool(&t.name)),
+            "a skills-off turn must not offer run_skill"
+        );
+    }
+
+    #[test]
+    fn both_prompts_render_skills_block_between_roster_and_memory() {
+        let skills = vec![crate::config::Snippet {
+            id: "1".into(),
+            name: "deploy".into(),
+            command: "deploy {{host}}".into(),
+            group: "Ops".into(),
+            description: "Ships the app".into(),
+        }];
+        let mut ctx = agent_ctx();
+        ctx.roster = vec![roster_row(7, 3, true)];
+        ctx.terminal_digest = Some(crate::terminal::digest::TerminalDigest {
+            viewport: "vaniot@mac ~ % cargo test".to_string(),
+            tail: String::new(),
+            jobs: Vec::new(),
+        });
+
+        // Agent prompt: roster < skills < memory < digest.
+        let entries = vec![KnowledgeEntry {
+            id: 7,
+            text: "use pnpm in this repo".to_string(),
+            scope: crate::agent::memory::MemoryScope::Global,
+            created_at: 1,
+            last_used_at: 1,
+        }];
+        let agent_p = build_agent_system_prompt(&ctx, &entries, &skills);
+        let roster_at = agent_p.find("Addressing contract").expect("roster");
+        let skills_at = agent_p.find("Skills the user saved").expect("skills block");
+        let memory_at = agent_p.find("Long-term knowledge").expect("memory block");
+        let digest_at = agent_p.find("Focused terminal snapshot").expect("digest");
+        assert!(roster_at < skills_at && skills_at < memory_at && memory_at < digest_at);
+        // Content: name, description, template, params.
+        assert!(agent_p.contains("name: deploy"));
+        assert!(agent_p.contains("description: Ships the app"));
+        assert!(agent_p.contains("command: deploy {{host}}"));
+
+        // Chat prompt carries the block in the same slot.
+        let chat_p = build_system_prompt(
+            &ctx.env,
+            &ctx.roster,
+            ctx.terminal_digest.as_ref(),
+            &entries,
+            &skills,
+        );
+        let chat_skills_at = chat_p.find("Skills the user saved").expect("skills");
+        let chat_memory_at = chat_p.find("Long-term knowledge").expect("memory");
+        assert!(chat_skills_at < chat_memory_at);
+    }
+
+    #[test]
+    fn no_skills_renders_no_block() {
+        let ctx = agent_ctx();
+        let agent_p = build_agent_system_prompt(&ctx, &[], &[]);
+        assert!(!agent_p.contains("Skills the user saved"));
+        let chat_p = build_system_prompt(&ctx.env, &ctx.roster, None, &[], &[]);
+        assert!(!chat_p.contains("Skills the user saved"));
     }
 
     #[test]
@@ -697,7 +836,7 @@ mod tests {
         // Agent prompt: the block renders and lands AFTER the roster (its
         // ids ground the forget_memory tool) but BEFORE the volatile
         // terminal digest.
-        let agent_p = build_agent_system_prompt(&ctx, &entries);
+        let agent_p = build_agent_system_prompt(&ctx, &entries, &[]);
         assert!(agent_p.contains("Long-term knowledge"));
         assert!(agent_p.contains("- [id 7] use pnpm in this repo (scope: global)"));
         let roster_at = agent_p.find("Addressing contract").expect("roster present");
@@ -715,7 +854,7 @@ mod tests {
         );
 
         // The chat prompt carries the same block in the same position.
-        let chat_p = build_system_prompt(&ctx.env, &ctx.roster, Some(&digest), &entries);
+        let chat_p = build_system_prompt(&ctx.env, &ctx.roster, Some(&digest), &entries, &[]);
         assert!(chat_p.contains("Long-term knowledge"));
         let chat_roster_at = chat_p.find("Addressing contract").expect("roster");
         let chat_memory_at = chat_p.find("Long-term knowledge").expect("memory");
@@ -730,15 +869,15 @@ mod tests {
     fn no_memory_renders_no_block() {
         // Empty selection (or memory off) → no block in either prompt.
         let ctx = agent_ctx();
-        let agent_p = build_agent_system_prompt(&ctx, &[]);
+        let agent_p = build_agent_system_prompt(&ctx, &[], &[]);
         assert!(!agent_p.contains("Long-term knowledge"));
-        let chat_p = build_system_prompt(&ctx.env, &ctx.roster, None, &[]);
+        let chat_p = build_system_prompt(&ctx.env, &ctx.roster, None, &[], &[]);
         assert!(!chat_p.contains("Long-term knowledge"));
     }
 
     #[test]
     fn agent_prompt_embeds_roots_and_tool_rules() {
-        let p = build_agent_system_prompt(&agent_ctx(), &[]);
+        let p = build_agent_system_prompt(&agent_ctx(), &[], &[]);
         // Local context + starting directory.
         assert!(p.contains("macOS"));
         assert!(p.contains("aarch64"));
@@ -769,7 +908,7 @@ mod tests {
             crate::agent::store::RemoteEndpointPoll::Ready(tx.clone())
         }));
         ctx.remote_state = Some("connected".to_string());
-        let p = build_agent_system_prompt(&ctx, &[]);
+        let p = build_agent_system_prompt(&ctx, &[], &[]);
         assert!(p.contains("prod-01"));
         assert!(p.contains("/srv/app"));
         // The remote host is the DEFAULT target, not an opt-in scope.
@@ -788,7 +927,7 @@ mod tests {
         ctx.default_scope = crate::agent::types::Scope::Remote;
         ctx.remote_host = Some("prod-01".to_string());
         ctx.remote_root = None;
-        let p = build_agent_system_prompt(&ctx, &[]);
+        let p = build_agent_system_prompt(&ctx, &[], &[]);
         assert!(p.contains("prod-01"));
         assert!(p.contains("no SFTP endpoint"));
         assert!(p.contains("report that instead of writing to the local machine"));
@@ -811,7 +950,7 @@ mod tests {
         // (agent_ctx() ships an empty roster → no roster section).
         ctx.roster = vec![roster_row(7, 3, true)];
         ctx.terminal_digest = Some(digest.clone());
-        let agent_p = build_agent_system_prompt(&ctx, &[]);
+        let agent_p = build_agent_system_prompt(&ctx, &[], &[]);
         assert!(agent_p.contains("Focused terminal snapshot"));
         assert!(agent_p.contains("vaniot@mac ~ % cargo test"));
         assert!(agent_p.contains("- exit code 0, ran 2m 05s, finished 4m 00s ago"));
@@ -822,7 +961,7 @@ mod tests {
             .expect("digest present");
         assert!(digest_at > roster_at);
         // Chat prompt: the block is the third parameter.
-        let chat_p = build_system_prompt(&ctx.env, &ctx.roster, Some(&digest), &[]);
+        let chat_p = build_system_prompt(&ctx.env, &ctx.roster, Some(&digest), &[], &[]);
         assert!(chat_p.contains("Focused terminal snapshot"));
         assert!(chat_p.contains("Scrollback just above the screen"));
     }
@@ -831,9 +970,9 @@ mod tests {
     fn no_digest_renders_no_block() {
         let ctx = agent_ctx();
         assert!(ctx.terminal_digest.is_none());
-        let agent_p = build_agent_system_prompt(&ctx, &[]);
+        let agent_p = build_agent_system_prompt(&ctx, &[], &[]);
         assert!(!agent_p.contains("Focused terminal snapshot"));
-        let chat_p = build_system_prompt(&ctx.env, &ctx.roster, None, &[]);
+        let chat_p = build_system_prompt(&ctx.env, &ctx.roster, None, &[], &[]);
         assert!(!chat_p.contains("Focused terminal snapshot"));
     }
 

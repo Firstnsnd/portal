@@ -528,6 +528,9 @@ pub fn render_snippet_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &m
                                     name: window.snippet_view_state.new_name.trim().to_string(),
                                     command: window.snippet_view_state.new_command.clone(),
                                     group,
+                                    // The description field lands with the
+                                    // next commit.
+                                    description: String::new(),
                                 };
                                 cx.snippets.push(snippet);
                             }

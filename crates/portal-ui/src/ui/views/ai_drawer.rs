@@ -254,6 +254,8 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             default_scope: panel_ctx.default_scope,
             terminal_digest,
             memory,
+            // Skills wiring lands with the settings toggle (next commit).
+            skills: Vec::new(),
         };
         begin_ai_turn(
             llm_config,
