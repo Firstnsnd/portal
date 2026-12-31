@@ -15,6 +15,7 @@
 //! | `panel_ctx`   | `agent_panel_context` (focused-pane context) + exec-env row     |
 //! | `shared`      | cross-cluster constants and bubble chrome helpers               |
 //! | `header`      | drawer header (title, mode switch)                              |
+//! | `skills`      | Chat/Skills view switch + the Skills library view               |
 //! | `composer`    | the prompt input box                                            |
 //! | `transcript`  | the chat bubble list (streaming, thinking, errors, history)     |
 //! | `tool_cards`  | tool-invocation cards and grouped file-change bubbles           |
@@ -38,6 +39,7 @@ mod modals;
 mod orb;
 mod panel_ctx;
 mod shared;
+mod skills;
 #[cfg(test)]
 mod test_support;
 mod tool_cards;
@@ -53,8 +55,7 @@ use modals::{render_agent_approval, render_run_confirm};
 pub use orb::{render_orb, ORB_MARGIN, ORB_RADIUS};
 pub(crate) use panel_ctx::agent_panel_context;
 use panel_ctx::render_exec_env_row;
-// Generic middle-truncation helper, reused by the tools drawer's footer.
-pub(crate) use shared::shorten_path;
+use skills::{draw_view_tabs, render_skills_view};
 use transcript::draw_transcript;
 
 /// Terminal panes never shrink below this width while the AI drawer is open
@@ -94,6 +95,8 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
     // windows never share click/animation state. Computed before `tab`
     // borrows the window mutably (same reason as composer_id).
     let mode_switch_id = egui::Id::new("ai_mode_switch").with(window.viewport_id);
+    // Same salting for the Chat/Skills view switch and the skills list.
+    let view_tab_id = egui::Id::new("ai_view_tabs").with(window.viewport_id);
     // Agent filesystem context must also be gathered before the mutable tab
     // borrow (it reads the window's SFTP panels) — and only for an OPEN
     // drawer: the gather walks local/remote panel state every frame, so a
@@ -108,6 +111,7 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
     if !open {
         return;
     }
+    let skills_view = handle.lock().map(|s| s.skills_view).unwrap_or(false);
     let panel_ctx = agent_panel_context(window);
     let Some(tab) = window.tabs.get_mut(active) else {
         return;
@@ -153,6 +157,31 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             draw_header(ui, theme, lang, &llm_config, &handle, mode_switch_id);
             ui.separator();
 
+            // Chat/Skills view switch: ONE conversation, two content
+            // surfaces (the transcript+composer vs. the skills library).
+            // Only clicked values are folded into the state.
+            if let Some(want) = draw_view_tabs(ui, theme, lang, skills_view, view_tab_id) {
+                if want != skills_view {
+                    if let Ok(mut st) = handle.lock() {
+                        st.skills_view = want;
+                    }
+                }
+            }
+
+            // Selection snapshotting spans the whole drawer content and
+            // pairs with `end_frame` after the panel — regardless of which
+            // view rendered below.
+            crate::ui::views::ai_markdown::SelectionCapture::begin_frame(ui.ctx());
+
+            if skills_view {
+                // The Skills library replaces the transcript AND the composer
+                // dock. The click's effects (pre-fill, view flip) were applied
+                // to the run state directly; next frame draws the Chat view
+                // with the seeded composer.
+                render_skills_view(ui, tab, theme, &lang, cx, view_tab_id);
+                return;
+            }
+
             let mut composer_text = handle.lock().unwrap().input.clone();
 
             // Composer docked at the bottom FIRST: the dock claims its natural
@@ -183,7 +212,6 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             // Drag-to-scroll is off: the message list is a text-selection
             // surface first (a drag on a bubble selects text), and trackpad
             // scrolling still works via wheel events.
-            crate::ui::views::ai_markdown::SelectionCapture::begin_frame(ui.ctx());
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .stick_to_bottom(true)

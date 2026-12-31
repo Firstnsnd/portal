@@ -46,6 +46,26 @@ fn memory_is_stale(last_used_at: u64) -> bool {
     portal::agent::skill_stats::is_stale(last_used_at, portal::agent::memory::unix_now())
 }
 
+/// Reverse attribution: the skills whose LAST approved load this entry was
+/// part of (its id was in the injected set that turn). `None` = no skill
+/// records it — the row gets no hover. Pure so tests pin the matching.
+fn memory_influenced_by(
+    stats: &[portal::agent::skill_stats::SkillStat],
+    id: u64,
+    lang: &Language,
+) -> Option<String> {
+    let names: Vec<&str> = stats
+        .iter()
+        .filter(|s| s.last_memory_ids.contains(&id))
+        .map(|s| s.name.as_str())
+        .collect();
+    if names.is_empty() {
+        None
+    } else {
+        Some(lang.tf("mem_used_by", &names.join(", ")))
+    }
+}
+
 impl PortalApp {
     pub fn apply_visuals(&self, ctx: &egui::Context) {
         // Use light or dark base visuals depending on theme
@@ -788,6 +808,10 @@ impl PortalApp {
         let mem = std::sync::Arc::clone(&self.ai_memory);
         let entries: Vec<portal::agent::memory::KnowledgeEntry> =
             portal::agent::memory::with_store(&mem, |s| s.entries().to_vec());
+        // Skill-stats snapshot for the reverse-attribution hover (which
+        // skills' last load this entry influenced); same short-lock rule.
+        let skill_stats: Vec<portal::agent::skill_stats::SkillStat> =
+            portal::agent::skill_stats::with_stats(&self.ai_skill_stats, |s| s.stats().to_vec());
 
         ui.add_space(SPACE_XS);
         ui.label(
@@ -815,7 +839,7 @@ impl PortalApp {
                     return;
                 }
                 for e in &entries {
-                    ui.horizontal(|ui| {
+                    let row = ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(format!("#{}", e.id))
                                 .color(theme.accent)
@@ -864,6 +888,11 @@ impl PortalApp {
                             );
                         });
                     });
+                    // Reverse attribution hover: which skills' last load
+                    // this entry was part of. Silent when none.
+                    if let Some(hint) = memory_influenced_by(&skill_stats, e.id, &lang) {
+                        row.response.on_hover_text(hint);
+                    }
                 }
             });
 
@@ -1622,6 +1651,38 @@ mod usage_hint_tests {
         assert!(
             !memory_is_stale(now - (portal::agent::skill_stats::SKILL_STALE_DAYS * 86_400 - 1)),
             "one second under 30 d must still be fresh"
+        );
+    }
+
+    fn stat(name: &str, ids: &[u64]) -> portal::agent::skill_stats::SkillStat {
+        portal::agent::skill_stats::SkillStat {
+            name: name.to_string(),
+            uses: 1,
+            last_used_at: 0,
+            last_path: String::new(),
+            last_trigger: String::new(),
+            last_memory_ids: ids.to_vec(),
+        }
+    }
+
+    /// The reverse-attribution hover lists every skill whose last load
+    /// carried the entry's id; an entry no skill records gets no hover.
+    #[test]
+    fn memory_influenced_by_lists_matching_skills_and_hides_when_absent() {
+        let lang = crate::ui::Language::English;
+        let stats = vec![stat("deploy", &[1, 2]), stat("rotate", &[2])];
+        assert_eq!(
+            memory_influenced_by(&stats, 1, &lang),
+            Some("Last influenced skills: deploy".to_string())
+        );
+        assert_eq!(
+            memory_influenced_by(&stats, 2, &lang),
+            Some("Last influenced skills: deploy, rotate".to_string())
+        );
+        assert_eq!(
+            memory_influenced_by(&stats, 9, &lang),
+            None,
+            "no skill records id 9 → no hover"
         );
     }
 }

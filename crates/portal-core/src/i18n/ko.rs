@@ -415,6 +415,7 @@ pub fn t(key: &str) -> &'static str {
         "ai_secret_long_hex" => "민감 정보로 보이는 긴 16진수 문자열",
         "ai_secret_env_var" => "환경 변수 자격 증명",
         "skills_open_folder" => "클릭하여 폴더 열기",
+        "memory_deleted" => "(삭제됨)",
         _ => "???",
     }
 }
@@ -482,6 +483,9 @@ pub fn tf(key: &str, arg: &str) -> String {
         "unused_days" => format!("{}일 미사용", arg),
         "skills_dir_hint" => format!("전역 스킬 폴더: {arg}"),
         "skills_project_hint" => format!("프로젝트 스킬: 세션 작업 디렉터리의 {arg}"),
+        "skill_trigger" => format!("트리거: {arg}"),
+        "skill_memories" => format!("주입된 메모리: {arg}"),
+        "mem_used_by" => format!("마지막으로 영향을 준 스킬: {arg}"),
         _ => format!("{}: {}", key, arg),
     }
 }

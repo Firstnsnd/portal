@@ -432,6 +432,7 @@ pub fn t(key: &str) -> &'static str {
         "ai_secret_long_hex" => "疑似机密的长十六进制串",
         "ai_secret_env_var" => "环境变量凭据",
         "skills_open_folder" => "点击打开目录",
+        "memory_deleted" => "（已删除）",
         _ => "???",
     }
 }
@@ -493,6 +494,9 @@ pub fn tf(key: &str, arg: &str) -> String {
         "unused_days" => format!("未使用 {} 天", arg),
         "skills_dir_hint" => format!("全局技能目录：{arg}"),
         "skills_project_hint" => format!("项目技能：会话工作目录下的 {arg}"),
+        "skill_trigger" => format!("触发语：{arg}"),
+        "skill_memories" => format!("注入的记忆：{arg}"),
+        "mem_used_by" => format!("最近影响的技能：{arg}"),
         _ => format!("{}: {}", key, arg),
     }
 }

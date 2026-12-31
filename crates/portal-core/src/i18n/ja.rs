@@ -415,6 +415,7 @@ pub fn t(key: &str) -> &'static str {
         "ai_secret_long_hex" => "機密情報の可能性がある長い 16 進文字列",
         "ai_secret_env_var" => "環境変数の認証情報",
         "skills_open_folder" => "クリックでフォルダを開く",
+        "memory_deleted" => "（削除済み）",
         _ => "???",
     }
 }
@@ -473,6 +474,9 @@ pub fn tf(key: &str, arg: &str) -> String {
         "unused_days" => format!("{} 日未使用", arg),
         "skills_dir_hint" => format!("グローバルスキルフォルダ: {arg}"),
         "skills_project_hint" => format!("プロジェクトスキル: セッションの作業ディレクトリにある {arg}"),
+        "skill_trigger" => format!("トリガー: {arg}"),
+        "skill_memories" => format!("注入されたメモリ: {arg}"),
+        "mem_used_by" => format!("最後に影響したスキル: {arg}"),
         _ => format!("{}: {}", key, arg),
     }
 }

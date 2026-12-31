@@ -135,12 +135,16 @@ structurally, per tool class:
   suggest still goes through its own `run_command` approval. Unknown or
   ambiguous names fail before parking (self-correctable error, no modal).
   Skills live in two layers — the global library
-  (`<config_dir>/skills/`, created at startup; the Skills tab footer
-  shows the path and opens the folder in the OS file manager) and a
+  (`<config_dir>/skills/`, created at startup; the AI drawer's Skills
+  view footer shows the path and opens the folder in the OS file
+  manager) and a
   project layer (`.portal/skills/` next to
   the focused session's cwd; on an SSH pane the remote layer, scanned over
   SFTP on the runner thread) — with project shadowing global on name
-  collisions. The project layer is never created implicitly. A skill's
+  collisions. The project layer is never created implicitly. The drawer's
+  Chat/Skills view switch surfaces the library next to the conversation;
+  clicking a skill pre-fills the composer's ask prompt and switches back
+  to the transcript. A skill's
   body leaves the wire history when the 160-item
   trim reaches it; reloading re-prompts for approval, by design.
 - **Tool results are scanned for secrets — warn-only.** `read_file` and
@@ -160,9 +164,16 @@ structurally, per tool class:
   manager alongside a 30-day-unused hint), and every approved `load_skill`
   is recorded to a local versioned stats file (`ai_skill_stats.json`,
   0600 — name, count, last use, last path; keyed by normalized skill name
-  so the project layer keeps its history). The Skills tab shows each
-  skill's `N uses · unused Xd` line, warning-colored after 30 idle days.
-  Nothing here leaves the machine.
+  so the project layer keeps its history). Each record also carries
+  **attribution**: the trigger (the first line of the user query the run
+  started from, clipped to 120 characters) and the ids of the memory
+  entries injected into that turn's prompt. The Skills view's hover names
+  both — trigger and resolved memory texts (a since-deleted entry reads as
+  "(deleted)") — and the settings memory manager's rows hover the other
+  way, listing which skills' last load an entry influenced. Privacy note:
+  the stored trigger is a single prompt line in a 0600 local file. The
+  Skills view shows each skill's `N uses · unused Xd` line, warning-colored
+  after 30 idle days. Nothing here leaves the machine.
 - **Reads and `switch_tab` need no approval** — they touch nothing beyond
   the model context or the window's active-tab pointer.
 - **`connect_host` accepts configured names only.** The model cannot make
@@ -289,7 +300,8 @@ With a real model configured (Settings → AI) and a throwaway directory:
   skills), `skill_files.rs` (markdown file skills: frontmatter parsing,
   two-layer scan, roster, resolver), `skill_stats.rs` (file-skill usage
   stats: versioned local JSON keyed by normalized skill name, recorded
-  when the user approves a load), `memory.rs` (knowledge memory: gated
+  when the user approves a load, with trigger + injected-memory-id
+  attribution), `memory.rs` (knowledge memory: gated
   writes, scope-matched prompt injection, per-entry `use_count`,
   warn-only secret scan shared with tool results), `store.rs`
   (`FileStore`; `LocalStore`, `RemoteStore`), `diff.rs` (Myers line diff).
@@ -300,6 +312,7 @@ With a real model configured (Settings → AI) and a throwaway directory:
 - `crates/portal-ui/src/ui/types/session.rs` — `TerminalSession::run_ai_command`, the single
   arming point shared by the Run-confirm path and the `run_command` tool.
 - `crates/portal-ui/src/ui/views/ai_drawer.rs` — mode switch (locked while running),
-  transcript, tool cards, the three-arm approval modal, auto-apply/Stop.
+  the Chat/Skills view switch, the Skills library view, transcript, tool
+  cards, the three-arm approval modal, auto-apply/Stop.
 - `crates/portal-core/src/sftp/` — `ListDirSync`/`ReadFileSync`/`WriteFileSync` commands acked
   through a oneshot, bypassing the GUI-polled response queue.

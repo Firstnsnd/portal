@@ -105,6 +105,11 @@ pub struct AiChatState {
     /// [`Self::last_seen_phase`] — written every frame, settings gate
     /// delivery only, and it travels with the tab.
     pub last_seen_pending_call_id: Option<String>,
+    /// Drawer view: `false` = transcript + composer (Chat), `true` = the
+    /// Skills library view. Per-tab, next to [`Self::agent_mode`]; free to
+    /// switch mid-run — the approval modal is a separate window, so no
+    /// pending decision becomes unreachable.
+    pub skills_view: bool,
 }
 
 /// Cap on [`AiChatState::input_history`] — oldest entries drop first.
@@ -146,6 +151,7 @@ impl Default for AiChatState {
             history_draft: None,
             last_seen_phase: crate::agent::types::AgentPhase::Idle,
             last_seen_pending_call_id: None,
+            skills_view: false,
         }
     }
 }

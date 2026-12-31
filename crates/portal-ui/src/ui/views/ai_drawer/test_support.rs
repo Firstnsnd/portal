@@ -14,6 +14,7 @@ use std::time::Instant;
 use eframe::egui;
 
 use super::header::mode_switch;
+use super::skills::draw_view_tabs;
 use super::tool_cards::draw_file_change_group;
 use super::transcript::draw_bubble;
 
@@ -261,6 +262,71 @@ pub(crate) fn click_mode_segment(agent_mode: bool, enabled: bool) -> (bool, bool
         modifiers: Default::default(),
     });
     let mut clicked = (false, false);
+    let _ = ctx.run(released_input, |ctx| {
+        egui::SidePanel::right("drawer")
+            .exact_width(460.0)
+            .show(ctx, |ui| {
+                clicked = draw(ui);
+            });
+    });
+    clicked
+}
+
+/// Click the headlessly rendered Chat/Skills view switch and report the
+/// returned intent: `Some(true)` = switch to Skills, `Some(false)` =
+/// switch to Chat, `None` = no click landed. `click_skills` picks the
+/// segment to click (true = the Skills half, false = the Chat half).
+pub(crate) fn click_view_tab(click_skills: bool) -> Option<bool> {
+    let lang = crate::ui::Language::English;
+    let theme = theme();
+    let salt = egui::Id::new("test_view_tabs");
+    let seg_id = salt.with(if click_skills {
+        "view_true"
+    } else {
+        "view_false"
+    });
+    let draw = |ui: &mut egui::Ui| draw_view_tabs(ui, &theme, lang, !click_skills, salt);
+
+    // Frame 1: locate the segment's screen rect via its registered
+    // interact id.
+    let ctx = egui::Context::default();
+    let mut center = egui::pos2(0.0, 0.0);
+    let _ = ctx.run(raw_input(), |ctx| {
+        egui::SidePanel::right("drawer")
+            .exact_width(460.0)
+            .show(ctx, |ui| {
+                let _ = draw(ui);
+                center = ctx
+                    .read_response(seg_id)
+                    .expect("view segment registered")
+                    .rect
+                    .center();
+            });
+    });
+
+    // Frame 2: press, frame 3: release — a clean click.
+    let mut pressed_input = raw_input();
+    pressed_input.events.push(egui::Event::PointerButton {
+        pos: center,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    });
+    let _ = ctx.run(pressed_input, |ctx| {
+        egui::SidePanel::right("drawer")
+            .exact_width(460.0)
+            .show(ctx, |ui| {
+                let _ = draw(ui);
+            });
+    });
+    let mut released_input = raw_input();
+    released_input.events.push(egui::Event::PointerButton {
+        pos: center,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    let mut clicked = None;
     let _ = ctx.run(released_input, |ctx| {
         egui::SidePanel::right("drawer")
             .exact_width(460.0)

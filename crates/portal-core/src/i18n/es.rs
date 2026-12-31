@@ -415,6 +415,7 @@ pub fn t(key: &str) -> &'static str {
         "ai_secret_long_hex" => "una cadena hexadecimal larga con aspecto de secreto",
         "ai_secret_env_var" => "una credencial en una variable de entorno",
         "skills_open_folder" => "Clic para abrir la carpeta",
+        "memory_deleted" => "(eliminado)",
         _ => "???",
     }
 }
@@ -475,6 +476,9 @@ pub fn tf(key: &str, arg: &str) -> String {
         "skills_project_hint" => format!(
             "Habilidades del proyecto: {arg} junto al directorio de trabajo de la sesión"
         ),
+        "skill_trigger" => format!("Disparador: {arg}"),
+        "skill_memories" => format!("Memorias inyectadas: {arg}"),
+        "mem_used_by" => format!("Habilidades influidas por última vez: {arg}"),
         _ => format!("{}: {}", key, arg),
     }
 }
