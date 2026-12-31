@@ -232,19 +232,34 @@ pub fn render_tools_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut
                             }
                         }
                         1 => {
-                            let mut selected: Option<String> = None;
+                            let mut selected: Option<portal::config::Snippet> = None;
                             crate::ui::views::snippets_view::render_snippet_list(
                                 ui,
                                 cx.snippets,
                                 theme,
                                 &language,
-                                |cmd| {
-                                    selected = Some(cmd.to_string());
+                                |snippet| {
+                                    selected = Some(snippet.clone());
                                 },
                             );
-                            if let Some(cmd) = selected {
-                                if let Some(t) = window.tabs.get_mut(active) {
-                                    t.pending_snippet = Some(cmd);
+                            if let Some(snippet) = selected {
+                                if snippet.requires_params() {
+                                    // Parameterized: open the fill-params
+                                    // modal instead of firing immediately.
+                                    window.snippet_view_state.pending_run =
+                                        Some(portal::model::dialogs::SnippetRunState {
+                                            snippet_id: snippet.id.clone(),
+                                            name: snippet.name.clone(),
+                                            command_template: snippet.command.clone(),
+                                            param_values: snippet
+                                                .param_names()
+                                                .into_iter()
+                                                .map(|p| (p, String::new()))
+                                                .collect(),
+                                            error: String::new(),
+                                        });
+                                } else if let Some(t) = window.tabs.get_mut(active) {
+                                    t.pending_snippet = Some(snippet.command);
                                 }
                             }
                         }

@@ -459,8 +459,29 @@ pub struct SnippetViewState {
     pub new_name: String,
     pub new_command: String,
     pub new_group: String,
+    pub new_description: String,
     pub error: String,
     pub confirm_delete: Option<String>, // id of snippet pending delete confirmation
+    /// Fill-params modal for running a parameterized snippet (`{{name}}`
+    /// placeholders). `Some` while the modal is open; deliberately NOT tied
+    /// to any view/drawer visibility so closing the tools drawer mid-fill
+    /// keeps the modal up.
+    pub pending_run: Option<SnippetRunState>,
+}
+
+/// In-flight manual run of a parameterized snippet: the form state between
+/// opening the modal and typing the expanded command into the terminal.
+#[derive(Debug, Clone)]
+pub struct SnippetRunState {
+    pub snippet_id: String,
+    /// Display + resolution name (the snippet's name at trigger time).
+    pub name: String,
+    /// Raw command template (resolution re-runs against the live list).
+    pub command_template: String,
+    /// One (param, value) pair per declared placeholder, in template order
+    /// (a map would alphabetize the form).
+    pub param_values: Vec<(String, String)>,
+    pub error: String,
 }
 
 impl SnippetViewState {
@@ -471,16 +492,25 @@ impl SnippetViewState {
         self.new_name.clear();
         self.new_command.clear();
         self.new_group = default_group.to_string();
+        self.new_description.clear();
         self.error.clear();
     }
 
     /// Open the drawer for editing an existing snippet
-    pub fn open_edit(&mut self, id: String, name: &str, command: &str, group: &str) {
+    pub fn open_edit(
+        &mut self,
+        id: String,
+        name: &str,
+        command: &str,
+        group: &str,
+        description: &str,
+    ) {
         self.open = true;
         self.editing = Some(id.clone());
         self.new_name = name.to_string();
         self.new_command = command.to_string();
         self.new_group = group.to_string();
+        self.new_description = description.to_string();
         self.error.clear();
     }
 }
@@ -608,5 +638,36 @@ mod duplicate_host_tests {
         d.open_edit(3, &host);
         assert_eq!(d.edit_index, Some(3));
         assert_eq!(d.name, "web-1");
+    }
+}
+
+#[cfg(test)]
+mod snippet_state_tests {
+    use super::*;
+
+    #[test]
+    fn snippet_open_edit_carries_description_and_open_new_clears_it() {
+        let mut d = SnippetViewState::default();
+        d.open_edit(
+            "id-1".into(),
+            "deploy",
+            "deploy {{host}}",
+            "Ops",
+            "Ships the app",
+        );
+        assert_eq!(d.new_description, "Ships the app");
+        assert_eq!(d.new_command, "deploy {{host}}");
+
+        d.open_new("Misc");
+        assert_eq!(d.new_description, "", "open_new must clear the description");
+        assert_eq!(d.new_group, "Misc");
+        assert!(d.pending_run.is_none());
+    }
+
+    #[test]
+    fn snippet_run_state_defaults_are_inert() {
+        let d = SnippetViewState::default();
+        assert!(d.pending_run.is_none());
+        assert!(d.new_description.is_empty());
     }
 }

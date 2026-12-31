@@ -98,6 +98,11 @@ pub struct WindowContext<'a> {
     /// send time.
     pub ai_memory_enabled: bool,
     pub ai_memory: portal::agent::memory::MemoryHandle,
+
+    /// Whether the AI may see (and run) the user's saved snippets this
+    /// turn. Read fresh each frame and folded into `AgentContext.skills`
+    /// (empty ⇔ disabled) at send time.
+    pub ai_skills_enabled: bool,
 }
 
 impl<'a> WindowContext<'a> {
@@ -118,6 +123,7 @@ impl<'a> WindowContext<'a> {
         ai_terminal_context: bool,
         ai_memory_enabled: bool,
         ai_memory: portal::agent::memory::MemoryHandle,
+        ai_skills_enabled: bool,
         host_sftp_support: &'a std::collections::HashMap<
             String,
             portal::ssh::capability::HostCapability,
@@ -139,6 +145,7 @@ impl<'a> WindowContext<'a> {
             ai_terminal_context,
             ai_memory_enabled,
             ai_memory,
+            ai_skills_enabled,
         }
     }
 }
@@ -186,6 +193,12 @@ impl AppWindow {
         // Snippet drawer (snippets page)
         if self.current_view == AppView::Snippets && self.snippet_view_state.open {
             snippets_view::render_snippet_drawer(self, ctx, cx);
+        }
+
+        // Snippet fill-params run modal — guarded by pending_run alone so
+        // it survives the tools drawer closing mid-fill.
+        if self.snippet_view_state.pending_run.is_some() {
+            snippets_view::render_snippet_run_modal(self, ctx, cx);
         }
 
         // Terminal tools drawer (broadcast + snippets + metrics in one panel)

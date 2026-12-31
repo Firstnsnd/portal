@@ -270,6 +270,7 @@ pub fn render_snippets_view(
                                             &snippet.name,
                                             &snippet.command,
                                             &snippet.group,
+                                            &snippet.description,
                                         );
                                     }
                                 }
@@ -455,6 +456,19 @@ pub fn render_snippet_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &m
                                 80.0,
                                 cx.theme,
                             );
+                            ui.add_space(widgets::SPACING_FIELD);
+
+                            // Description (optional) — also shown to the AI
+                            // in the Skills prompt block.
+                            widgets::form_field_textarea(
+                                ui,
+                                cx.language.t("snippet_description"),
+                                false,
+                                &mut window.snippet_view_state.new_description,
+                                cx.language.t("snippet_description_hint"),
+                                56.0,
+                                cx.theme,
+                            );
 
                             // Error message (missing required fields)
                             if !window.snippet_view_state.error.is_empty() {
@@ -521,6 +535,11 @@ pub fn render_snippet_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &m
                                         window.snippet_view_state.new_name.trim().to_string();
                                     snippet.command = window.snippet_view_state.new_command.clone();
                                     snippet.group = group;
+                                    snippet.description = window
+                                        .snippet_view_state
+                                        .new_description
+                                        .trim()
+                                        .to_string();
                                 }
                             } else {
                                 let snippet = Snippet {
@@ -528,9 +547,11 @@ pub fn render_snippet_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &m
                                     name: window.snippet_view_state.new_name.trim().to_string(),
                                     command: window.snippet_view_state.new_command.clone(),
                                     group,
-                                    // The description field lands with the
-                                    // next commit.
-                                    description: String::new(),
+                                    description: window
+                                        .snippet_view_state
+                                        .new_description
+                                        .trim()
+                                        .to_string(),
                                 };
                                 cx.snippets.push(snippet);
                             }
@@ -562,13 +583,15 @@ pub fn render_snippet_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &m
 }
 
 /// Render the terminal snippet drawer — a quick-access snippet list bound to the active tab.
-/// Clicking a snippet executes its command in the active pane.
+/// Clicking a snippet hands the whole snippet to the caller: the tools
+/// drawer types non-parameterized commands directly and opens the
+/// fill-params modal for `{{placeholder}}` ones.
 pub fn render_snippet_list(
     ui: &mut egui::Ui,
     snippets: &[Snippet],
     theme: &ThemeColors,
     language: &Language,
-    mut on_select: impl FnMut(&str),
+    mut on_select: impl FnMut(&Snippet),
 ) {
     egui::ScrollArea::vertical()
         .id_salt("tools_snippet_list")
@@ -631,7 +654,7 @@ pub fn render_snippet_list(
                             theme.fg_dim,
                         );
                         if resp.clicked() {
-                            on_select(&snippet.command);
+                            on_select(snippet);
                         }
                     }
                     ui.add_space(8.0);
@@ -639,4 +662,175 @@ pub fn render_snippet_list(
             }
             ui.add_space(40.0);
         });
+}
+
+/// Pair the edited form values up for expansion: trimmed names, values as
+/// typed (empty allowed — `expand` reports missing values itself).
+fn collect_params(pairs: &[(String, String)]) -> std::collections::BTreeMap<String, String> {
+    pairs.iter().cloned().collect()
+}
+
+/// Render the fill-params modal for a snippet with `{{placeholder}}`s.
+/// Guarded ONLY by `pending_run` — deliberately not tied to the tools
+/// drawer or any view, so closing the drawer mid-fill keeps the modal up.
+/// On Run the command is resolved against the live snippet list and the
+/// expanded result is typed into the active tab through `pending_snippet`
+/// (the pre-existing consumption path).
+pub fn render_snippet_run_modal(
+    window: &mut AppWindow,
+    ctx: &egui::Context,
+    cx: &mut WindowContext,
+) {
+    let Some(run) = window.snippet_view_state.pending_run.clone() else {
+        return;
+    };
+    let count = run.param_values.len();
+
+    widgets::modal_overlay(
+        ctx,
+        egui::Id::new("modal_overlay").with("run_snippet"),
+        cx.theme,
+    );
+    let mut cancelled = false;
+    let mut open = true;
+    egui::Window::new(cx.language.t("run_snippet"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .fixed_size([360.0, 0.0])
+        .title_bar(false)
+        .frame(widgets::dialog_frame(cx.theme))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let _ = icons::show(ui, Icon::Zap, IconStyle::DIALOG, cx.theme.accent);
+                ui.add_space(SPACE_XS);
+                ui.label(
+                    egui::RichText::new(cx.language.t("run_snippet"))
+                        .size(15.0)
+                        .color(cx.theme.fg_primary)
+                        .strong(),
+                );
+            });
+            ui.add_space(10.0);
+            ui.label(
+                egui::RichText::new(&run.name)
+                    .color(cx.theme.fg_primary)
+                    .size(FONT_BASE),
+            );
+            ui.label(
+                egui::RichText::new(cx.language.tf("snippet_params_needed", &count.to_string()))
+                    .color(cx.theme.fg_dim)
+                    .size(FONT_SM),
+            );
+            ui.add_space(SPACE_SM);
+
+            for i in 0..count {
+                if let Some(state) = window.snippet_view_state.pending_run.as_mut() {
+                    if let Some((name, value)) = state.param_values.get_mut(i) {
+                        ui.label(
+                            egui::RichText::new(name.as_str())
+                                .color(cx.theme.fg_primary)
+                                .size(FONT_SM)
+                                .strong(),
+                        );
+                        egui::TextEdit::singleline(value)
+                            .id_salt(format!("snippet_run_param_{}_{}", state.snippet_id, i))
+                            .desired_width(ui.available_width())
+                            .font(egui::TextStyle::Monospace)
+                            .show(ui);
+                    }
+                }
+                ui.add_space(SPACE_SM);
+            }
+
+            // Inline error (failed resolution — stale/unknown skill name).
+            let error = window
+                .snippet_view_state
+                .pending_run
+                .as_ref()
+                .map(|r| r.error.clone())
+                .unwrap_or_default();
+            if !error.is_empty() {
+                ui.horizontal(|ui| {
+                    let _ = icons::show(ui, Icon::TriangleAlert, IconStyle::INLINE, cx.theme.red);
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(error).color(cx.theme.red).size(12.0));
+                });
+                ui.add_space(SPACE_SM);
+            }
+
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(widgets::primary_button(cx.language.t("run"), cx.theme))
+                        .clicked()
+                    {
+                        let pairs = window
+                            .snippet_view_state
+                            .pending_run
+                            .as_ref()
+                            .map(|r| r.param_values.clone())
+                            .unwrap_or_default();
+                        let params = collect_params(&pairs);
+                        match portal::config::resolve_snippet_command(
+                            cx.snippets,
+                            &run.name,
+                            &params,
+                        ) {
+                            Ok(expanded) => {
+                                let active = window.active_tab;
+                                if let Some(tab) = window.tabs.get_mut(active) {
+                                    tab.pending_snippet = Some(expanded);
+                                }
+                                window.snippet_view_state.pending_run = None;
+                            }
+                            Err(e) => {
+                                if let Some(state) = window.snippet_view_state.pending_run.as_mut()
+                                {
+                                    state.error = e;
+                                }
+                            }
+                        }
+                    }
+                    if ui
+                        .add(widgets::secondary_button(cx.language.t("cancel"), cx.theme))
+                        .clicked()
+                    {
+                        cancelled = true;
+                    }
+                });
+            });
+        });
+
+    if !open || cancelled {
+        window.snippet_view_state.pending_run = None;
+    }
+}
+
+#[cfg(test)]
+mod run_modal_tests {
+    use super::*;
+
+    #[test]
+    fn collect_params_pairs_into_map() {
+        let pairs = vec![
+            ("host".to_string(), "web-01".to_string()),
+            ("tag".to_string(), "v2".to_string()),
+        ];
+        let params = collect_params(&pairs);
+        assert_eq!(params.get("host").map(String::as_str), Some("web-01"));
+        assert_eq!(params.get("tag").map(String::as_str), Some("v2"));
+        assert_eq!(params.len(), 2);
+    }
+
+    #[test]
+    fn collect_params_last_value_wins() {
+        let pairs = vec![
+            ("host".to_string(), "a".to_string()),
+            ("host".to_string(), "b".to_string()),
+        ];
+        let params = collect_params(&pairs);
+        assert_eq!(params.get("host").map(String::as_str), Some("b"));
+    }
 }

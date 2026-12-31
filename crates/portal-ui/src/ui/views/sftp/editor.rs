@@ -682,6 +682,7 @@ mod tests {
             false, // test construction — no AI terminal snapshot
             false,
             test_memory_store(),
+            false,
             &host_sftp_support,
         );
 
@@ -809,6 +810,7 @@ mod tests {
             false, // test construction — no AI terminal snapshot
             false,
             test_memory_store(),
+            false,
             &host_sftp_support,
         );
 

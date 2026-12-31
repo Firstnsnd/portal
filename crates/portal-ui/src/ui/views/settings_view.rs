@@ -731,6 +731,20 @@ impl PortalApp {
                 .size(FONT_SM),
         );
 
+        // Skills gate: whether the AI sees the user's saved snippets and
+        // gets the run_skill tool (which still parks on the command
+        // approval modal every time). Read fresh each frame — no restart.
+        ui.add_space(SPACE_SM);
+        let skills = ui.checkbox(&mut self.settings.ai_skills_enabled, lang.t("ai_skills"));
+        if skills.changed() {
+            *changed = true;
+        }
+        ui.label(
+            egui::RichText::new(lang.t("ai_skills_desc"))
+                .color(theme.fg_dim)
+                .size(FONT_SM),
+        );
+
         self.render_memory_manager(ctx, ui, theme, lang, changed);
     }
 

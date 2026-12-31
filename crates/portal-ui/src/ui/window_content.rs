@@ -446,6 +446,7 @@ impl PortalApp {
                 self.settings.ai_terminal_context,
                 self.settings.ai_memory_enabled,
                 std::sync::Arc::clone(&self.ai_memory),
+                self.settings.ai_skills_enabled,
                 &self.host_sftp_support,
             );
             self.windows[window_idx].render_drawers(ctx, &mut cx);
@@ -510,6 +511,7 @@ impl PortalApp {
                                 self.settings.ai_terminal_context,
                                 self.settings.ai_memory_enabled,
                                 std::sync::Arc::clone(&self.ai_memory),
+                                self.settings.ai_skills_enabled,
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -534,6 +536,7 @@ impl PortalApp {
                                 self.settings.ai_terminal_context,
                                 self.settings.ai_memory_enabled,
                                 std::sync::Arc::clone(&self.ai_memory),
+                                self.settings.ai_skills_enabled,
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -557,6 +560,7 @@ impl PortalApp {
                                 self.settings.ai_terminal_context,
                                 self.settings.ai_memory_enabled,
                                 std::sync::Arc::clone(&self.ai_memory),
+                                self.settings.ai_skills_enabled,
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -583,6 +587,7 @@ impl PortalApp {
                                 self.settings.ai_terminal_context,
                                 self.settings.ai_memory_enabled,
                                 std::sync::Arc::clone(&self.ai_memory),
+                                self.settings.ai_skills_enabled,
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -606,6 +611,7 @@ impl PortalApp {
                                 self.settings.ai_terminal_context,
                                 self.settings.ai_memory_enabled,
                                 std::sync::Arc::clone(&self.ai_memory),
+                                self.settings.ai_skills_enabled,
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -1914,6 +1920,13 @@ impl PortalApp {
                 // and capability filter both route on.
                 let memory_enabled = self.settings.ai_memory_enabled;
                 let ai_memory = std::sync::Arc::clone(&self.ai_memory);
+                // Skills snapshot: the saved snippets (when the toggle is
+                // on) as of the send. Empty ⇔ disabled for the turn.
+                let skills = if self.settings.ai_skills_enabled {
+                    self.snippets.clone()
+                } else {
+                    Vec::new()
+                };
 
                 let ai = std::sync::Arc::clone(&tab.ai_chat);
                 let llm_config = self.settings.llm.clone();
@@ -2015,9 +2028,7 @@ impl PortalApp {
                             default_scope: panel_ctx.default_scope,
                             terminal_digest,
                             memory: memory_enabled.then(|| std::sync::Arc::clone(&ai_memory)),
-                            // Skills wiring lands with the settings toggle
-                            // (next commit).
-                            skills: Vec::new(),
+                            skills,
                         };
                         begin_ai_turn(
                             llm_config,

@@ -237,11 +237,14 @@ pub fn t(key: &str) -> &'static str {
         "snippet_name" => "이름",
         "snippet_name_hint" => "내 스니펫",
         "snippet_command" => "명령어",
+        "snippet_description" => "설명",
+        "snippet_description_hint" => "이 스니펫의 용도 (선택 사항; AI에도 표시됨)",
         "command" => "명령어",
         "command_hint" => "명령어 입력...",
         "name" => "이름",
         "snippet_group" => "그룹",
         "run_snippet" => "실행",
+        "run" => "실행",
         "snippet_default_group" => "일반",
         "tunnels" => "터널",
         "no_tunnels" => "활성 터널 없음",
@@ -381,6 +384,8 @@ pub fn t(key: &str) -> &'static str {
         "open_notification_settings" => "시스템 알림 설정 열기",
         "ai_terminal_context" => "AI가 터미널 보기 허용",
         "ai_terminal_context_desc" => "메시지를 보낼 때 포커스된 터미널의 스냅샷(화면 텍스트, 최근 출력, 완료된 명령)을 AI 프롬프트에 포함합니다. 전송 시에만 읽히며 저장되지 않습니다. AI가 화면을 보지 못하게 하려면 끄세요.",
+        "ai_skills" => "AI가 스니펫 실행 허용",
+        "ai_skills_desc" => "AI가 run_skill 도구로 저장된 스니펫을 실행할 수 있습니다. 실행할 때마다 전체 명령을 보여주고 확인을 요청합니다.",
         "ai_memory" => "AI 지식 메모리",
         "ai_memory_desc" => "AI가 작은 사실(선호도, 프로젝트 메모)을 로컬 전용 파일에 저장하고 이후 대화에서 참조할 수 있게 합니다. 저장할 때마다 시크릿 검사와 확인 대화상자를 거치며, 설정한 LLM 외에는 아무 곳에도 전송되지 않습니다. 항목은 아래에서 관리하세요 — AI는 사용자의 승인 없이는 절대 삭제하거나 수정하지 않습니다.",
         "ai_memory_new_entry" => "항목 추가",
@@ -408,6 +413,7 @@ pub fn tf(key: &str, arg: &str) -> String {
             arg
         ),
         "delete_confirm" => format!("\"{}\"을(를) 삭제하시겠습니까?", arg),
+        "snippet_params_needed" => format!("이 스니펫에는 값 {}개가 필요합니다. 실행 전에 입력하세요:", arg),
         "delete_credential_bound_warning" => format!(
             "다음 호스트에서 아직 사용 중: {}. 삭제하면 이 호스트들의 저장된 로그인이 무효화됩니다",
             arg

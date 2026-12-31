@@ -240,6 +240,8 @@ pub fn t(key: &str) -> &'static str {
         "snippet_name" => "Name",
         "snippet_name_hint" => "My snippet",
         "snippet_command" => "Command",
+        "snippet_description" => "Description",
+        "snippet_description_hint" => "What this snippet does (optional; shown to the AI)",
         "command" => "Command",
         "command_hint" => "Enter command...",
         "name" => "Name",
@@ -399,6 +401,8 @@ pub fn t(key: &str) -> &'static str {
         "open_notification_settings" => "Open system notification settings",
         "ai_terminal_context" => "Let the AI see the terminal",
         "ai_terminal_context_desc" => "Include a snapshot of the focused terminal (screen text, recent output, finished commands) in the AI prompt when you send a message. Read only when sending — nothing is stored. Turn off if you prefer the AI never sees your screen.",
+        "ai_skills" => "Let the AI run snippets",
+        "ai_skills_desc" => "The AI can run your saved snippets with the run_skill tool; every run shows the full command and asks for your confirmation.",
         "ai_memory" => "AI knowledge memory",
         "ai_memory_desc" => "Let the AI save small facts (your preferences, project notes) to a private local file and recall them in later conversations. Every save passes a secret scan and a confirmation dialog; nothing is sent anywhere except to your configured LLM. Manage the entries below — the AI never deletes or edits anything without your approval.",
         "ai_memory_new_entry" => "Add an entry",
@@ -426,6 +430,10 @@ pub fn tf(key: &str, arg: &str) -> String {
             arg
         ),
         "delete_confirm" => format!("Delete \"{}\"?", arg),
+        "snippet_params_needed" => format!(
+            "This snippet needs {} value(s). Fill them in before running:",
+            arg
+        ),
         "delete_credential_bound_warning" => format!(
             "Still used by: {}. Deleting it unbinds these hosts' saved logins.",
             arg

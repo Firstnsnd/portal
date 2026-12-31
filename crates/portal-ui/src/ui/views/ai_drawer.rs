@@ -241,6 +241,12 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
         let memory = cx
             .ai_memory_enabled
             .then(|| std::sync::Arc::clone(&cx.ai_memory));
+        // The skills fold: the saved snippets (empty ⇔ disabled this turn).
+        let skills = if cx.ai_skills_enabled {
+            cx.snippets.clone()
+        } else {
+            Vec::new()
+        };
 
         let ctx = AgentContext {
             env,
@@ -254,8 +260,7 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             default_scope: panel_ctx.default_scope,
             terminal_digest,
             memory,
-            // Skills wiring lands with the settings toggle (next commit).
-            skills: Vec::new(),
+            skills,
         };
         begin_ai_turn(
             llm_config,

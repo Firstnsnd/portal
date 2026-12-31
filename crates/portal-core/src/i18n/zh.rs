@@ -239,6 +239,8 @@ pub fn t(key: &str) -> &'static str {
         "snippet_name" => "名称",
         "snippet_name_hint" => "我的命令片段",
         "snippet_command" => "命令",
+        "snippet_description" => "描述",
+        "snippet_description_hint" => "这个片段做什么(可选;会展示给 AI)",
         "command" => "命令",
         "command_hint" => "输入命令...",
         "name" => "名称",
@@ -399,6 +401,8 @@ pub fn t(key: &str) -> &'static str {
         "open_notification_settings" => "打开系统通知设置",
         "ai_terminal_context" => "让 AI 看到终端内容",
         "ai_terminal_context_desc" => "发送消息时,将当前终端的快照(屏幕文本、最近输出、已完成的命令)附入 AI 提示词。仅在发送时读取,不做任何存储。若不希望 AI 看到你的屏幕,可关闭此功能。",
+        "ai_skills" => "允许 AI 运行片段",
+        "ai_skills_desc" => "AI 可以通过 run_skill 工具运行你保存的片段;每次运行都会显示完整命令并请求你的确认。",
         "ai_memory" => "AI 知识记忆",
         "ai_memory_desc" => "允许 AI 将少量事实(你的偏好、项目要点)保存到本地私有文件,并在之后的对话中引用。每次保存都会经过秘密扫描和确认弹窗;除你配置的 LLM 外不会发送到任何地方。可在下方管理条目——AI 未经你确认不能删除或修改任何内容。",
         "ai_memory_new_entry" => "添加条目",
@@ -426,6 +430,7 @@ pub fn tf(key: &str, arg: &str) -> String {
             arg
         ),
         "delete_confirm" => format!("删除 \"{}\"？", arg),
+        "snippet_params_needed" => format!("该片段需要 {} 个参数值,请填写后再执行:", arg),
         "delete_credential_bound_warning" => format!(
             "该凭据仍被以下主机使用：{}。删除后这些主机的已保存登录将失效",
             arg
