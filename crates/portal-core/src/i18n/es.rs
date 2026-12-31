@@ -316,6 +316,7 @@ pub fn t(key: &str) -> &'static str {
         "llm_api_key_clear" => "Eliminar clave",
         "ai_title" => "Asistente de IA",
         "ai_input_placeholder" => "Pregunta al asistente… (Enter envía, Shift+Enter salto de línea)",
+        "slash_hint" => "↑↓ elegir · ↵ insertar · esc cerrar",
         "ai_send" => "Enviar",
         "ai_confirm_run" => "¿Ejecutar este comando en la terminal?",
         "ai_run" => "Ejecutar",
@@ -472,6 +473,7 @@ pub fn tf(key: &str, arg: &str) -> String {
             "Coloca archivos .md de habilidades en {arg} — cada archivo es una habilidad que la IA puede cargar (con tu confirmación)."
         ),
         "skills_ask_prefill" => format!("Sigue las instrucciones de la habilidad '{arg}'."),
+        "slash_more" => format!("… {} más — sigue escribiendo", arg),
         "ai_memory_gate_error" => format!(
             "Rechazado: esto parece {arg}. Portal nunca guarda credenciales en la memoria; describe para qué sirve el secreto en lugar de pegar su valor."
         ),

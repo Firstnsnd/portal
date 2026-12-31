@@ -42,6 +42,7 @@ mod panel_ctx;
 mod shared;
 mod skill_viewer;
 mod skills;
+mod slash;
 #[cfg(test)]
 mod test_support;
 mod tool_cards;
@@ -189,6 +190,14 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
                     // Context chip row directly above the input: what the
                     // NEXT message will act on (host + remote readiness).
                     render_exec_env_row(ui, theme, lang, &panel_ctx, tab);
+                    // The `/` picker's library: scanned only while a slash
+                    // draft is live (the TTL cache makes this at most one
+                    // scan per 2 s of typing).
+                    let slash_library = if composer_text.starts_with('/') {
+                        ensure_library(tab)
+                    } else {
+                        Vec::new()
+                    };
                     let input_rect = draw_composer(
                         ui,
                         theme,
@@ -198,6 +207,7 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
                             composer_text: &mut composer_text,
                             do_send: &mut do_send,
                             composer_id,
+                            skills: &slash_library,
                         },
                     );
                     // The skill browser's entry rides just outside the input

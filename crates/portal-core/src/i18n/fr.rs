@@ -316,6 +316,7 @@ pub fn t(key: &str) -> &'static str {
         "llm_api_key_clear" => "Effacer la clé",
         "ai_title" => "Assistant IA",
         "ai_input_placeholder" => "Demandez à l'assistant… (Entrée pour envoyer, Maj+Entrée nouvelle ligne)",
+        "slash_hint" => "↑↓ choisir · ↵ insérer · esc fermer",
         "ai_send" => "Envoyer",
         "ai_confirm_run" => "Exécuter cette commande dans le terminal ?",
         "ai_run" => "Exécuter",
@@ -472,6 +473,7 @@ pub fn tf(key: &str, arg: &str) -> String {
             "Placez des fichiers .md de compétences dans {arg} — chaque fichier est une compétence que l'IA peut charger (avec votre confirmation)."
         ),
         "skills_ask_prefill" => format!("Suivez les instructions de la compétence « {arg} »."),
+        "slash_more" => format!("… {} de plus — continuez à taper", arg),
         "ai_memory_gate_error" => format!(
             "Refusé — cela ressemble à {arg}. Portal n'enregistre jamais d'identifiants en mémoire ; décrivez à quoi sert le secret au lieu d'en coller la valeur."
         ),

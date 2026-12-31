@@ -333,6 +333,7 @@ pub fn t(key: &str) -> &'static str {
         "llm_api_key_clear" => "清除密钥",
         "ai_title" => "AI 助手",
         "ai_input_placeholder" => "询问助手…（回车发送，Shift+回车换行）",
+        "slash_hint" => "↑↓ 选择 · ↵ 插入 · esc 关闭",
         "ai_send" => "发送",
         "ai_confirm_run" => "在终端中运行这条命令？",
         "ai_run" => "运行",
@@ -492,6 +493,7 @@ pub fn tf(key: &str, arg: &str) -> String {
             "把 .md 技能文件放到 {arg} — 每个文件是一个技能，AI 可按需加载（需你确认）。"
         ),
         "skills_ask_prefill" => format!("请按照“{arg}”技能中的说明执行。"),
+        "slash_more" => format!("… 还有 {} 条 — 继续输入", arg),
         "ai_memory_gate_error" => format!(
             "已拒绝——这看起来像{arg}。Portal 不会在记忆中存储凭据;请描述该秘密的用途,而不是粘贴其值。"
         ),

@@ -43,6 +43,18 @@ fn stop_agent(agent: &AgentRunHandle) {
     }
     portal::repaint::notify_repaint();
 }
+/// Park the caret at the end of the composer text. History recall and the
+/// `/` picker both rewrite the draft wholesale; egui's TextEdit would
+/// otherwise keep its stale cursor range across the rewrite.
+fn park_caret(ui: &egui::Ui, composer_id: egui::Id, text: &str) {
+    if let Some(mut edit) = egui::widgets::text_edit::TextEditState::load(ui.ctx(), composer_id) {
+        let end = egui::text::CCursor::new(text.chars().count());
+        edit.cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(end)));
+        edit.store(ui.ctx(), composer_id);
+    }
+}
+
 /// Everything [`draw_composer`] needs beyond `ui`/`theme`/`lang`, bundled to
 /// keep the argument list short.
 pub(super) struct ComposerArgs<'a> {
@@ -51,6 +63,8 @@ pub(super) struct ComposerArgs<'a> {
     /// Outbox: set to `Some(text)` when the user submits the draft.
     pub(super) do_send: &'a mut Option<String>,
     pub(super) composer_id: egui::Id,
+    /// The `/` skill picker's library (empty unless a slash draft is live).
+    pub(super) skills: &'a [portal::agent::skill_files::SkillFile],
 }
 
 /// Returns the input box's screen rect (the skills entry pins to its
@@ -66,6 +80,7 @@ pub(super) fn draw_composer(
         composer_text,
         do_send,
         composer_id,
+        skills,
     } = args;
     // One busy source for both modes: the shared run state. While a turn is
     // in flight Send is disabled (the runner's idle guard would reject a
@@ -130,6 +145,12 @@ pub(super) fn draw_composer(
                         d.insert_temp(composer_caret_row_id(composer_id), caret_row_now);
                         prev
                     });
+                    // The `/` skill picker derives from the draft as egui has
+                    // already edited it this frame — its Enter may have become
+                    // a `\n` in the text by now, which is fine: the picker only
+                    // reads the leading token, and its completion rewrites the
+                    // draft wholesale.
+                    let slash = super::slash::derive(ui.ctx(), composer_id, composer_text, skills);
                     // Enter sends; Shift+Enter inserts a newline.
                     let enter_pressed = resp.has_focus()
                         && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
@@ -160,7 +181,11 @@ pub(super) fn draw_composer(
                             None
                         }
                     });
-                    if resp.has_focus() {
+                    // While the `/` picker is open, Up/Down move its
+                    // highlight — the history engine must stand down or a
+                    // browse through the skill list would recall sent
+                    // messages into the draft.
+                    if resp.has_focus() && slash.is_none() {
                         if let Some(up) = arrow {
                             if let Ok(mut st) = handle.lock() {
                                 // A manual edit while navigating leaves
@@ -212,15 +237,96 @@ pub(super) fn draw_composer(
                                 }
                             }
                             // Park the caret at the end of the recalled text.
-                            if let Some(mut edit) =
-                                egui::widgets::text_edit::TextEditState::load(ui.ctx(), composer_id)
-                            {
-                                let end = egui::text::CCursor::new(composer_text.chars().count());
-                                edit.cursor
-                                    .set_char_range(Some(egui::text::CCursorRange::one(end)));
-                                edit.store(ui.ctx(), composer_id);
-                            }
+                            park_caret(ui, composer_id, composer_text);
                         }
+                    }
+
+                    // ── `/` skill picker ────────────────────────────────
+                    // Reconcile the Memory popup slot with the derived
+                    // state: the slot never heals itself, so a drawer closed
+                    // mid-popup must be closed here too (selection capture
+                    // freezes while any popup is open). Both directions are
+                    // guarded by OUR id — a bare `close_popup` would also
+                    // kill the SFTP breadcrumb popup.
+                    let mut slash_completed = false;
+                    let slash_popup = super::slash::popup_id(composer_id);
+                    if let Some(state) = &slash {
+                        if !ui.memory(|m| m.is_popup_open(slash_popup)) {
+                            ui.memory_mut(|m| m.open_popup(slash_popup));
+                        }
+                        // ↑/↓ move the highlight (the history engine above
+                        // stood down); re-park the caret so the TextEdit's
+                        // consumed arrow stays invisible.
+                        if let Some(up) = arrow {
+                            let sel = if up {
+                                state.selected.saturating_sub(1)
+                            } else {
+                                (state.selected + 1).min(state.rows.len() - 1)
+                            };
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(
+                                    super::slash::sel_id(composer_id),
+                                    (state.filter.clone(), sel),
+                                );
+                            });
+                            park_caret(ui, composer_id, composer_text);
+                        }
+                        // Enter picks the highlighted row instead of sending.
+                        let mut picked = if enter_pressed {
+                            state
+                                .rows
+                                .get(state.selected)
+                                .map(|s| super::slash::complete(&s.name, &state.rest))
+                        } else {
+                            None
+                        };
+                        // The popup anchors on the input box's outer rect
+                        // (the TextEdit rect plus the frame margin).
+                        let anchor = ui.interact(
+                            resp.rect.expand2(egui::vec2(10.0, 8.0)),
+                            composer_id.with("slash_anchor"),
+                            egui::Sense::hover(),
+                        );
+                        if let Some(click_pick) = super::slash::draw_popup(
+                            ui,
+                            theme,
+                            lang,
+                            state,
+                            slash_popup,
+                            &anchor,
+                            composer_id,
+                        ) {
+                            picked = Some(click_pick);
+                        }
+                        if let Some(new_text) = picked {
+                            *composer_text = new_text;
+                            slash_completed = true;
+                            if ui.memory(|m| m.is_popup_open(slash_popup)) {
+                                ui.memory_mut(|m| m.close_popup());
+                            }
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(
+                                    super::slash::sel_id(composer_id),
+                                    (state.filter.clone(), 0usize),
+                                );
+                            });
+                            // A row click blurred the composer (Sense::click
+                            // is focusable); hand focus back so typing
+                            // continues and the terminal panes never grab
+                            // the keystrokes.
+                            ui.ctx().memory_mut(|m| m.request_focus(composer_id));
+                        } else if !ui.memory(|m| m.is_popup_open(slash_popup)) {
+                            // egui closed the popup for us — Escape, or a
+                            // click outside both the composer and the picker.
+                            // Latch the draft so the reconcile above does not
+                            // instantly reopen it; any edit clears the latch.
+                            let draft = composer_text.clone();
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(super::slash::latch_id(composer_id), draft);
+                            });
+                        }
+                    } else if ui.memory(|m| m.is_popup_open(slash_popup)) {
+                        ui.memory_mut(|m| m.close_popup());
                     }
 
                     let mut send_clicked = false;
@@ -277,7 +383,11 @@ pub(super) fn draw_composer(
                         st.input = composer_text.clone();
                     }
 
-                    if can_send && (enter_pressed || send_clicked) {
+                    // Enter completes the `/` pick instead of sending; the
+                    // Send button still sends the raw draft (an explicit
+                    // click is an explicit intent — the runner expands
+                    // resolvable `/name` tokens client-side anyway).
+                    if can_send && ((enter_pressed && !slash_completed) || send_clicked) {
                         *do_send = Some(composer_text.trim().to_string());
                     }
                 });
@@ -321,6 +431,7 @@ mod tests {
                                 composer_text: &mut text,
                                 do_send: &mut do_send,
                                 composer_id,
+                                skills: &[],
                             },
                         );
                     });
@@ -380,6 +491,7 @@ mod tests {
                                 composer_text: &mut text,
                                 do_send: &mut do_send,
                                 composer_id,
+                                skills: &[],
                             },
                         );
                     });
@@ -513,5 +625,457 @@ mod tests {
                 "blank sends must not enter the history"
             );
         }
+    }
+
+    // ── `/` skill picker wiring ─────────────────────────────────────────
+    //
+    // These pin the composer-side contract with the picker: Enter completes
+    // instead of sending, Up/Down never recall history while the popup is
+    // open, Esc dismisses without sending, the Send button still sends the
+    // raw draft, and the popup-slot reconcile is id-guarded.
+
+    /// A two-skill library: "deploy" and "debug" (both match "/de", in
+    /// scan order).
+    fn skill_library() -> Vec<portal::agent::skill_files::SkillFile> {
+        vec![
+            portal::agent::skill_files::SkillFile {
+                name: "deploy".into(),
+                description: "Ship the app".into(),
+                source: portal::agent::skill_files::SkillSource::Global,
+                path: "/tmp/skills/deploy.md".into(),
+                scope: portal::agent::types::Scope::Local,
+            },
+            portal::agent::skill_files::SkillFile {
+                name: "debug".into(),
+                description: "Hunt a failure".into(),
+                source: portal::agent::skill_files::SkillSource::Global,
+                path: "/tmp/skills/debug.md".into(),
+                scope: portal::agent::types::Scope::Local,
+            },
+        ]
+    }
+
+    /// One composer frame; returns the outbox, the input box rect, and the
+    /// frame's shapes (for locating the Send button by its accent fill).
+    fn frame(
+        ctx: &egui::Context,
+        chat: &AiChatHandle,
+        skills: &[portal::agent::skill_files::SkillFile],
+        composer: &mut String,
+        composer_id: egui::Id,
+        input: egui::RawInput,
+    ) -> (Option<String>, egui::Rect, Vec<egui::epaint::ClippedShape>) {
+        let theme = theme();
+        let mut do_send = None;
+        let mut input_rect = egui::Rect::NOTHING;
+        let mut text = std::mem::take(composer);
+        let out = ctx.clone().run(input, |ctx| {
+            egui::SidePanel::right("drawer")
+                .exact_width(460.0)
+                .show(ctx, |ui| {
+                    // Room above the composer: the real drawer always has
+                    // the transcript there, and the picker anchors above the
+                    // input box — without it egui clamps the popup to the
+                    // screen top.
+                    ui.add_space(220.0);
+                    input_rect = draw_composer(
+                        ui,
+                        &theme,
+                        crate::ui::Language::English,
+                        ComposerArgs {
+                            chat,
+                            composer_text: &mut text,
+                            do_send: &mut do_send,
+                            composer_id,
+                            skills,
+                        },
+                    );
+                });
+        });
+        *composer = text;
+        (do_send, input_rect, out.shapes)
+    }
+
+    fn key_input(key: egui::Key) -> egui::RawInput {
+        let mut input = raw_input();
+        input.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+        input
+    }
+
+    fn click_input(pos: egui::Pos2, pressed: bool) -> egui::RawInput {
+        let mut input = raw_input();
+        input.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        input
+    }
+
+    /// Focus the composer TextEdit (request_focus in a bare frame keeps via
+    /// the recently-gained grace, then the rendered TextEdit re-anchors it).
+    fn focus_composer(ctx: &egui::Context, composer_id: egui::Id) {
+        let _ = ctx.run(raw_input(), |ctx| {
+            ctx.memory_mut(|m| m.request_focus(composer_id));
+        });
+        let chat: AiChatHandle = Arc::new(Mutex::new(AiChatState::default()));
+        let mut composer = String::new();
+        let _ = frame(ctx, &chat, &[], &mut composer, composer_id, raw_input());
+    }
+
+    /// Seed a draft and park the caret at its end — what typing produces. A
+    /// wholesale draft edit leaves the TextEdit cursor wherever it was
+    /// (position 0), so Enter would prepend the newline instead of
+    /// appending it.
+    fn seed_draft(
+        ctx: &egui::Context,
+        chat: &AiChatHandle,
+        skills: &[portal::agent::skill_files::SkillFile],
+        composer: &mut String,
+        composer_id: egui::Id,
+        text: &str,
+    ) {
+        *composer = text.to_string();
+        let _ = frame(ctx, chat, skills, composer, composer_id, raw_input());
+        if let Some(mut edit) = egui::widgets::text_edit::TextEditState::load(ctx, composer_id) {
+            let end = egui::text::CCursor::new(composer.chars().count());
+            edit.cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(end)));
+            edit.store(ctx, composer_id);
+        }
+    }
+
+    /// The popup opens above the input box, nothing is sent, and the
+    /// composer keeps focus.
+    #[test]
+    fn slash_popup_opens_above_the_composer_without_sending() {
+        let ctx = egui::Context::default();
+        let composer_id = egui::Id::new("slash_composer");
+        let chat: AiChatHandle = Arc::new(Mutex::new(AiChatState::default()));
+        let skills = skill_library();
+        focus_composer(&ctx, composer_id);
+
+        let mut composer = String::new();
+        seed_draft(&ctx, &chat, &skills, &mut composer, composer_id, "/de");
+        // One more frame so the popup Area is past its sizing pass.
+        let (do_send, input_rect, _) = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            raw_input(),
+        );
+        assert!(do_send.is_none(), "a live picker must not send");
+        let popup_rect = ctx
+            .read_response(super::super::slash::popup_id(composer_id))
+            .map(|r| r.rect)
+            .expect("the picker popup should be readable by id");
+        assert!(
+            popup_rect.bottom() <= input_rect.top() + 1.0,
+            "the picker must sit above the input box (popup bottom {:?} vs input top {:?})",
+            popup_rect.bottom(),
+            input_rect.top()
+        );
+        assert!(
+            ctx.memory(|m| m.has_focus(composer_id)),
+            "the composer must keep focus while the picker is open"
+        );
+    }
+
+    /// Enter with the popup open completes the highlighted skill, cancels
+    /// the send, and the persisted draft is the completed text (pins the
+    /// persist ordering: the rewrite happens before `st.input` is stored).
+    #[test]
+    fn slash_enter_completes_cancels_send_and_persists_the_draft() {
+        let ctx = egui::Context::default();
+        let composer_id = egui::Id::new("slash_composer");
+        let chat: AiChatHandle = Arc::new(Mutex::new(AiChatState::default()));
+        let skills = skill_library();
+        focus_composer(&ctx, composer_id);
+
+        let mut composer = String::new();
+        seed_draft(&ctx, &chat, &skills, &mut composer, composer_id, "/de");
+        let (do_send, _, _) = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            key_input(egui::Key::Enter),
+        );
+        assert!(do_send.is_none(), "Enter must complete, not send");
+        assert_eq!(
+            composer, "/deploy ",
+            "the token must complete with a trailing space"
+        );
+        assert_eq!(
+            chat.lock().unwrap().input,
+            "/deploy ",
+            "the persisted draft must be the completed text"
+        );
+        // Second Enter: the completed token is a single ci-exact skill, so
+        // the picker is closed and Enter sends the raw draft.
+        let (do_send, _, _) = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            key_input(egui::Key::Enter),
+        );
+        assert_eq!(
+            do_send.as_deref(),
+            Some("/deploy"),
+            "after completion the next Enter sends the draft"
+        );
+    }
+
+    /// A single ci-exact token never opens the picker: Enter sends directly.
+    #[test]
+    fn slash_exact_name_enter_sends_directly() {
+        let ctx = egui::Context::default();
+        let composer_id = egui::Id::new("slash_composer");
+        let chat: AiChatHandle = Arc::new(Mutex::new(AiChatState::default()));
+        let skills = skill_library();
+        focus_composer(&ctx, composer_id);
+
+        let mut composer = "/deploy".to_string();
+        let _ = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            raw_input(),
+        );
+        assert!(
+            ctx.read_response(super::super::slash::popup_id(composer_id))
+                .is_none(),
+            "an exact token must not open the picker"
+        );
+        let (do_send, _, _) = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            key_input(egui::Key::Enter),
+        );
+        assert_eq!(do_send.as_deref(), Some("/deploy"));
+    }
+
+    /// ArrowDown with two matches moves the highlight to the second row;
+    /// Enter then completes that skill.
+    #[test]
+    fn slash_arrows_select_the_second_match() {
+        let ctx = egui::Context::default();
+        let composer_id = egui::Id::new("slash_composer");
+        let chat: AiChatHandle = Arc::new(Mutex::new(AiChatState::default()));
+        let skills = skill_library();
+        focus_composer(&ctx, composer_id);
+
+        let mut composer = String::new();
+        seed_draft(&ctx, &chat, &skills, &mut composer, composer_id, "/de");
+        let _ = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            key_input(egui::Key::ArrowDown),
+        );
+        let (do_send, _, _) = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            key_input(egui::Key::Enter),
+        );
+        assert!(do_send.is_none(), "Enter must complete, not send");
+        assert_eq!(composer, "/debug ", "the second row (debug) must complete");
+    }
+
+    /// While the popup is open, Up/Down move the highlight and must never
+    /// recall the composer's sent history.
+    #[test]
+    fn slash_popup_blocks_history_recall() {
+        let ctx = egui::Context::default();
+        let composer_id = egui::Id::new("slash_composer");
+        let chat: AiChatHandle = Arc::new(Mutex::new(AiChatState {
+            input_history: vec!["old message".into()],
+            ..Default::default()
+        }));
+        let skills = skill_library();
+        focus_composer(&ctx, composer_id);
+
+        let mut composer = String::new();
+        seed_draft(&ctx, &chat, &skills, &mut composer, composer_id, "/de");
+        let _ = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            key_input(egui::Key::ArrowUp),
+        );
+        assert_eq!(
+            composer, "/de",
+            "Up with the picker open must not recall history"
+        );
+        assert_eq!(
+            chat.lock().unwrap().history_pos,
+            None,
+            "history navigation must stay disengaged"
+        );
+        let _ = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            key_input(egui::Key::ArrowDown),
+        );
+        assert_eq!(composer, "/de", "Down with the picker open must not recall");
+    }
+
+    /// Esc dismisses the picker without sending; with the latch active the
+    /// next Enter sends the raw draft (the user dismissed the assist).
+    #[test]
+    fn slash_esc_dismisses_and_the_next_enter_sends_raw() {
+        let ctx = egui::Context::default();
+        let composer_id = egui::Id::new("slash_composer");
+        let chat: AiChatHandle = Arc::new(Mutex::new(AiChatState::default()));
+        let skills = skill_library();
+        focus_composer(&ctx, composer_id);
+
+        let mut composer = String::new();
+        seed_draft(&ctx, &chat, &skills, &mut composer, composer_id, "/de");
+        let (do_send, _, _) = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            key_input(egui::Key::Escape),
+        );
+        assert!(do_send.is_none(), "Esc must not send");
+        assert!(
+            !ctx.memory(|m| m.is_popup_open(super::super::slash::popup_id(composer_id))),
+            "Esc must close the popup slot"
+        );
+        assert_eq!(composer, "/de", "Esc must not touch the draft");
+        // egui's TextEdit surrenders focus on Escape; back in the composer,
+        // the unchanged draft is still latched — the next Enter sends the
+        // raw draft (the user dismissed the assist).
+        focus_composer(&ctx, composer_id);
+        let (do_send, _, _) = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            key_input(egui::Key::Enter),
+        );
+        assert_eq!(
+            do_send.as_deref(),
+            Some("/de"),
+            "after dismissal Enter sends the raw draft"
+        );
+    }
+
+    /// The Send button sends the raw draft even while the picker is open
+    /// (an explicit click is an explicit intent).
+    #[test]
+    fn slash_send_button_sends_the_raw_draft() {
+        let ctx = egui::Context::default();
+        let theme = theme();
+        let composer_id = egui::Id::new("slash_composer");
+        let chat: AiChatHandle = Arc::new(Mutex::new(AiChatState::default()));
+        let skills = skill_library();
+        focus_composer(&ctx, composer_id);
+
+        let mut composer = "/de".to_string();
+        let (_, _, shapes) = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            raw_input(),
+        );
+        // The Send button is the accent-filled rect in the composer.
+        let btn_center = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r) if r.fill == theme.accent => Some(r.rect.center()),
+                _ => None,
+            })
+            .expect("the Send button must be the accent-filled rect");
+        let (do_send, _, _) = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            click_input(btn_center, true),
+        );
+        assert!(do_send.is_none());
+        let (do_send, _, _) = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            click_input(btn_center, false),
+        );
+        assert_eq!(
+            do_send.as_deref(),
+            Some("/de"),
+            "the Send button must send the raw draft verbatim"
+        );
+    }
+
+    /// The picker's popup-slot reconcile is id-guarded: with the picker
+    /// closed it must not close a foreign popup occupying the slot (a bare
+    /// `close_popup` would also kill the SFTP breadcrumb popup).
+    #[test]
+    fn slash_reconcile_leaves_foreign_popups_open() {
+        let ctx = egui::Context::default();
+        let composer_id = egui::Id::new("slash_composer");
+        let other = egui::Id::new("other_popup");
+        ctx.memory_mut(|m| m.open_popup(other));
+        let chat: AiChatHandle = Arc::new(Mutex::new(AiChatState::default()));
+        let skills = skill_library();
+
+        let mut composer = "plain draft".to_string();
+        let _ = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            raw_input(),
+        );
+        let _ = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            raw_input(),
+        );
+        assert!(
+            ctx.memory(|m| m.is_popup_open(other)),
+            "the reconcile must not close popups it does not own"
+        );
     }
 }

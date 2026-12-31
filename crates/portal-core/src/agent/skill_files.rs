@@ -452,6 +452,141 @@ fn list_names(names: &[&str]) -> String {
     out
 }
 
+// ── slash dispatch (`/name args` in the composer) ───────────────────
+//
+// The composer's popup and the runner's client-side expansion share these
+// parsers so both sides split a draft identically. The invocation is
+// user-typed and explicit, so the expansion needs no approval dialog — the
+// commands the skill suggests still go through `run_command` and its own
+// approval, exactly like a model-initiated `load_skill` would.
+
+/// The leading slash token of a draft, if any: `Some(token)` when `text`
+/// starts with `/` followed by at least one non-whitespace char. The token
+/// includes the `/` and stops at the first whitespace
+/// (`"/deploy prod"` → `Some("/deploy")`, `"/"` → `Some("/")`,
+/// `"hello /dep"` → `None`).
+pub fn slash_token(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix('/')?;
+    let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
+    // `"/"` alone (or `"/ "` — nothing typed yet) is not a token.
+    if end == 0 {
+        return None;
+    }
+    Some(&text[..1 + end])
+}
+
+/// The candidate rows for the composer's popup: name ci-substring matches
+/// in scan order plus the single ci-exact match, if there is exactly one.
+/// `total` is the pre-cap row count (the popup's "… N more" footer).
+pub struct SlashMatches<'a> {
+    pub rows: Vec<&'a SkillFile>,
+    pub total: usize,
+    pub exact: Option<&'a SkillFile>,
+}
+
+/// Filter a `/filter` token against a scanned library. An empty filter
+/// lists everything (capped).
+pub fn slash_matches<'a>(files: &'a [SkillFile], filter: &str, cap: usize) -> SlashMatches<'a> {
+    let wanted = filter.to_lowercase();
+    let matched: Vec<&SkillFile> = files
+        .iter()
+        .filter(|f| f.name.to_lowercase().contains(&wanted))
+        .collect();
+    let exact = if matched
+        .iter()
+        .filter(|f| f.name.eq_ignore_ascii_case(filter))
+        .count()
+        == 1
+    {
+        matched
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(filter))
+            .copied()
+    } else {
+        None
+    };
+    let total = matched.len();
+    let rows = matched.into_iter().take(cap).collect();
+    SlashMatches { rows, total, exact }
+}
+
+/// Split a draft into the skill it invokes and the argument text that
+/// follows the invocation, if the draft is a `/name…` dispatch. The name
+/// match is the longest skill name that is an ASCII-case-insensitive
+/// prefix of the text after `/` and ends at whitespace or end-of-text —
+/// so a name that itself contains spaces (`deploy prod`) still resolves
+/// when the user completed it from the popup. Ambiguous longest matches
+/// (two names differing only by case) resolve to nothing, mirroring
+/// [`resolve_skill_file`].
+pub fn slash_dispatch_split<'a, 't>(
+    files: &'a [SkillFile],
+    text: &'t str,
+) -> Option<(&'a SkillFile, &'t str)> {
+    let rest = text.strip_prefix('/')?;
+    // Longest name (in bytes — names are compared ASCII-ci, and a
+    // multi-byte char never equals an ASCII byte) wins.
+    let mut best: Option<(&SkillFile, usize)> = None;
+    for file in files {
+        let len = file.name.len();
+        if len == 0 || !rest.is_char_boundary(len) {
+            continue;
+        }
+        let (head, tail) = rest.split_at(len);
+        let boundary = tail.is_empty() || tail.starts_with(|c: char| c.is_whitespace());
+        if boundary && head.eq_ignore_ascii_case(&file.name) {
+            let better = match best {
+                Some((_, best_len)) => len > best_len,
+                None => true,
+            };
+            if better {
+                best = Some((file, len));
+            } else if len == best.map(|(_, l)| l).unwrap_or(0) {
+                // Same-length ci collision (e.g. "Lint" vs "lint"):
+                // ambiguous, resolve to nothing.
+                return None;
+            }
+        }
+    }
+    let (file, len) = best?;
+    Some((file, &rest[len..]))
+}
+
+/// The prompt that replaces a leading `/name args` dispatch on the wire:
+/// the typed line verbatim first (it is what the user said and what the
+/// skill-stats trigger records), then a bracketed note telling the model
+/// the skill was explicitly user-invoked so its instructions arrive
+/// expanded instead of through `load_skill`, then the body. `memory_on`
+/// appends the same save_memory nudge an approved `load_skill` result
+/// carries (only meaningful when memory tools are advertised this run).
+pub fn expand_slash_prompt(file: &SkillFile, typed: &str, body: &str, memory_on: bool) -> String {
+    let guidance = if memory_on {
+        format!(
+            " When the workflow finishes, use save_memory (it asks for approval \
+             like every other write) to record what is worth reusing — root \
+             causes, fixes, gotchas, any steps \"{}\" got wrong — and mention \
+             the skill name so future runs surface it; matching memories appear \
+             automatically in later prompts.",
+            file.name
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{typed}\n\
+         [Portal: the user explicitly invoked the file skill \"{}\" ({} layer, {}) \
+         with the slash command above, so its instructions are expanded here instead of \
+         arriving through load_skill — a skill the user picked themselves needs no \
+         approval dialog. The text below is guidance only — nothing has been executed; \
+         every command it suggests still goes through run_command and needs the user's \
+         approval.{}]\n\n{}",
+        file.name,
+        file.source.as_str(),
+        file.path,
+        guidance,
+        body
+    )
+}
+
 /// The body preview shown in the approval dialog: first
 /// [`APPROVAL_PREVIEW_CHARS`] chars plus a truncation note.
 pub fn approval_preview(body: &str) -> String {
@@ -845,5 +980,141 @@ mod tests {
         // Char-boundary safe on multi-byte input.
         let unicode = "部署".repeat(APPROVAL_PREVIEW_CHARS / 2 + 10);
         assert!(approval_preview(&unicode).contains("preview truncated"));
+    }
+
+    // ── slash dispatch ──────────────────────────────────────────────
+
+    #[test]
+    fn slash_token_takes_leading_slash_run_and_stops_at_whitespace() {
+        assert_eq!(slash_token("/deploy prod"), Some("/deploy"));
+        assert_eq!(slash_token("/deploy"), Some("/deploy"));
+        assert_eq!(slash_token("/"), None);
+        assert_eq!(slash_token("/ deploy"), None);
+        assert_eq!(slash_token("hello /dep"), None);
+        assert_eq!(slash_token(""), None);
+        // CJK token: stops at whitespace, bytes stay intact.
+        assert_eq!(slash_token("/部署 上线"), Some("/部署"));
+    }
+
+    #[test]
+    fn slash_matches_filters_ci_substring_in_scan_order() {
+        let files = vec![
+            skill("Deploy", "", SkillSource::Global, "/p1"),
+            skill("lint", "", SkillSource::Global, "/p2"),
+            skill("deploy prod", "", SkillSource::Global, "/p3"),
+        ];
+        let m = slash_matches(&files, "DEP", 8);
+        assert_eq!(m.total, 2);
+        assert_eq!(
+            m.rows.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+            ["/p1", "/p3"],
+            "scan order, ci-substring on the name"
+        );
+        assert!(m.exact.is_none(), "DEP is not an exact name");
+    }
+
+    #[test]
+    fn slash_matches_empty_filter_lists_all_and_cap_applies() {
+        let files: Vec<SkillFile> = (0..5)
+            .map(|i| skill(&format!("s{i}"), "", SkillSource::Global, "/p"))
+            .collect();
+        let m = slash_matches(&files, "", 8);
+        assert_eq!(m.total, 5);
+        assert_eq!(m.rows.len(), 5);
+        let capped = slash_matches(&files, "", 3);
+        assert_eq!(capped.total, 5);
+        assert_eq!(capped.rows.len(), 3);
+    }
+
+    #[test]
+    fn slash_matches_reports_single_ci_exact_only() {
+        let files = vec![
+            skill("deploy", "", SkillSource::Global, "/p1"),
+            skill("deploy prod", "", SkillSource::Global, "/p2"),
+        ];
+        // "/deploy" as a draft token: filter "deploy" exactly matches one.
+        let m = slash_matches(&files, "deploy", 8);
+        assert_eq!(m.exact.map(|f| f.path.as_str()), Some("/p1"));
+        // Two filters matching the same name ci-wise (here only one
+        // exists) or a prefix of several → no exact.
+        let m = slash_matches(&files, "DEPLOY", 8);
+        assert_eq!(m.exact.map(|f| f.path.as_str()), Some("/p1"));
+        let m = slash_matches(&files, "dep", 8);
+        assert!(m.exact.is_none());
+    }
+
+    #[test]
+    fn slash_dispatch_split_prefers_the_longest_name_and_keeps_the_rest() {
+        let files = vec![
+            skill("deploy", "", SkillSource::Global, "/p1"),
+            skill("deploy prod", "", SkillSource::Global, "/p2"),
+        ];
+        // Spaceless name with args (the spaced name cannot match here:
+        // "/deploy x" is shorter than "deploy prod").
+        let (f, rest) = slash_dispatch_split(&files, "/deploy x").unwrap();
+        assert_eq!(f.path, "/p1");
+        assert_eq!(rest, " x");
+        // Spaced name completed from the popup wins over its prefix.
+        let (f, rest) = slash_dispatch_split(&files, "/deploy prod run").unwrap();
+        assert_eq!(f.path, "/p2");
+        assert_eq!(rest, " run");
+        let (f, rest) = slash_dispatch_split(&files, "/deploy prod").unwrap();
+        assert_eq!(f.path, "/p2");
+        assert_eq!(rest, "");
+        // Non-dispatch drafts.
+        assert!(slash_dispatch_split(&files, "deploy prod").is_none());
+        assert!(slash_dispatch_split(&files, "/nope").is_none());
+        // Same-length ci collision (deploy vs Deploy) resolves to nothing.
+        let dup = vec![
+            skill("Deploy", "", SkillSource::Global, "/p1"),
+            skill("deploy", "", SkillSource::Global, "/p2"),
+        ];
+        assert!(slash_dispatch_split(&dup, "/deploy x").is_none());
+    }
+
+    #[test]
+    fn expand_slash_prompt_leads_with_the_typed_line_and_embeds_the_body() {
+        let f = skill(
+            "deploy",
+            "",
+            SkillSource::Project,
+            "/p/.portal/skills/deploy.md",
+        );
+        let prompt = expand_slash_prompt(&f, "/deploy prod", "## Steps\nrun it", false);
+        assert!(
+            prompt.starts_with("/deploy prod\n"),
+            "typed line verbatim first"
+        );
+        assert!(
+            prompt.contains("## Steps\nrun it"),
+            "body embedded verbatim"
+        );
+        // The expansion note rides between typed line and body.
+        let body_pos = prompt.find("## Steps").unwrap();
+        let note_pos = prompt.find("[Portal:").unwrap();
+        assert!(note_pos >= "/deploy prod\n".len() && note_pos < body_pos);
+    }
+
+    #[test]
+    fn expand_slash_prompt_names_layer_path_and_approval_rule() {
+        let f = skill("deploy", "", SkillSource::Global, "/g/skills/deploy.md");
+        let prompt = expand_slash_prompt(&f, "/deploy", "body", false);
+        assert!(prompt.contains("file skill \"deploy\""));
+        assert!(prompt.contains("global layer"));
+        assert!(prompt.contains("/g/skills/deploy.md"));
+        assert!(prompt.contains("instead of arriving through load_skill"));
+        assert!(prompt.contains("guidance only — nothing has been executed"));
+        assert!(prompt.contains("run_command"));
+        assert!(!prompt.contains("save_memory"), "memory off → no nudge");
+    }
+
+    #[test]
+    fn expand_slash_prompt_appends_the_memory_nudge_only_when_enabled() {
+        let f = skill("deploy", "", SkillSource::Global, "/p");
+        let with = expand_slash_prompt(&f, "/deploy", "body", true);
+        assert!(with.contains("save_memory"));
+        assert!(with.contains("\"deploy\" got wrong"));
+        let without = expand_slash_prompt(&f, "/deploy", "body", false);
+        assert!(!without.contains("save_memory"));
     }
 }

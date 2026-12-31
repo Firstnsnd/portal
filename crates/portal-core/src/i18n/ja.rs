@@ -316,6 +316,7 @@ pub fn t(key: &str) -> &'static str {
         "llm_api_key_clear" => "キーを消去",
         "ai_title" => "AI アシスタント",
         "ai_input_placeholder" => "アシスタントに質問…（Enter で送信、Shift+Enter で改行）",
+        "slash_hint" => "↑↓ 選択 · ↵ 挿入 · esc 閉じる",
         "ai_send" => "送信",
         "ai_confirm_run" => "このコマンドを端末で実行しますか？",
         "ai_run" => "実行",
@@ -472,6 +473,7 @@ pub fn tf(key: &str, arg: &str) -> String {
             "{arg} に .md スキルファイルを置いてください — 各ファイルが 1 つのスキルで、AI が確認のうえ読み込めます。"
         ),
         "skills_ask_prefill" => format!("「{arg}」スキルの指示に従ってください。"),
+        "slash_more" => format!("… 他 {} 件 — 入力を続けて", arg),
         "ai_memory_gate_error" => format!(
             "拒否されました——これは{arg}のようです。Portal は認証情報をメモリに保存しません。値を貼る代わりに、その秘密の用途を記述してください。"
         ),

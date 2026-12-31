@@ -223,27 +223,60 @@ pub fn spawn_agent_turn<P: TurnProvider + Send + 'static>(
 /// turn 1): scan global + project dirs, splice the roster into the prompt
 /// ahead of its volatile tail, and strip `load_skill` when nothing was
 /// found — the model must see neither a roster nor the tool when there is
-/// nothing to load. Chat turns advertise no tools and get no roster.
+/// nothing to load. Chat turns advertise no tools and get no roster, but
+/// the scan still runs and freezes into `skill_files`: a `/name` slash
+/// dispatch in the composer expands client-side in chat turns too.
 fn hydrate_skill_files(env: &mut AgentEnv) {
     let tail = std::mem::take(&mut env.system_prompt_tail);
-    if !env.tools.is_empty() {
-        if let Some(dirs) = env.file_skills.clone() {
-            let files = crate::agent::skill_files::scan_dirs(
-                &dirs,
-                env.local.as_ref(),
-                env.remote.as_deref(),
-            );
+    if let Some(dirs) = env.file_skills.clone() {
+        let files =
+            crate::agent::skill_files::scan_dirs(&dirs, env.local.as_ref(), env.remote.as_deref());
+        if !env.tools.is_empty() {
             if files.is_empty() {
                 env.tools
                     .retain(|t| t.name != crate::agent::tools::TOOL_LOAD_SKILL);
             } else {
                 let block = crate::agent::skill_files::roster_block(&files);
-                env.skill_files = files;
                 env.system_prompt.push_str(&block);
             }
         }
+        env.skill_files = files;
     }
     env.system_prompt.push_str(&tail);
+}
+
+/// A `/name args` dispatch resolved against the frozen scan: everything
+/// needed to expand the skill body into the wire prompt.
+struct SlashDispatch {
+    name: String,
+    path: String,
+    prompt: String,
+}
+
+/// Expand a leading `/name` dispatch (Claude-style slash invocation) into
+/// the wire prompt. `None` → the typed text goes out verbatim: not a
+/// dispatch, an unknown/ambiguous name, an unreadable body, or no scan.
+/// The user explicitly picked the skill, so no approval dialog gates the
+/// expansion — the commands the skill suggests still go through
+/// `run_command` and its own approval. The body read is fs/SFTP I/O: it
+/// runs here, BEFORE the run-state lock, never under it.
+fn expand_slash_dispatch(env: &AgentEnv, typed: &str) -> Option<SlashDispatch> {
+    let (skill, _rest) = crate::agent::skill_files::slash_dispatch_split(&env.skill_files, typed)?;
+    let store: &dyn FileStore = match skill.scope {
+        Scope::Local => env.local.as_ref(),
+        Scope::Remote => env.remote.as_deref()?,
+    };
+    let body = store.read(&skill.path).ok()?;
+    Some(SlashDispatch {
+        name: skill.name.clone(),
+        path: skill.path.clone(),
+        prompt: crate::agent::skill_files::expand_slash_prompt(
+            skill,
+            typed,
+            &cap_tool_result(body),
+            env.memory.is_some(),
+        ),
+    })
 }
 
 /// Run the agent loop synchronously until the model stops calling tools, the
@@ -266,13 +299,19 @@ pub fn run_agent_loop(
         }
     }
     let (decision_tx, decision_rx) = mpsc::channel::<ApprovalDecision>();
+    // Client-side expansion of a leading `/name` dispatch: the wire prompt
+    // carries the skill body, while the transcript keeps showing what the
+    // user typed. Computed before the lock (the body read is I/O).
+    let expansion = expand_slash_dispatch(env, &user_message);
     {
         let mut s = lock(handle);
         s.entries.push(TranscriptEntry::User {
             text: user_message.clone(),
         });
-        s.history
-            .push(ChatItem::Text(ChatMessage::user(user_message)));
+        let wire = expansion
+            .as_ref()
+            .map_or_else(|| user_message.clone(), |d| d.prompt.clone());
+        s.history.push(ChatItem::Text(ChatMessage::user(wire)));
         s.status = RunStatus::Streaming;
         s.error = None;
         s.decisions = Some(decision_tx);
@@ -280,6 +319,20 @@ pub fn run_agent_loop(
         // user stop (same reason `begin_ai_turn` resets the abort flag).
         s.started_at = Some(std::time::Instant::now());
         s.stopped_by_user = false;
+    }
+    // Observability: a slash dispatch is an explicit user invocation, but
+    // it must count like an approved load — name, path, and the typed line
+    // as the trigger (the expanded prompt deliberately leads with it, so
+    // the wire history records the same trigger for later model-initiated
+    // loads in this run).
+    if let (Some(d), Some(stats)) = (&expansion, &env.skill_stats) {
+        crate::agent::skill_stats::record_load(
+            stats,
+            &d.name,
+            &d.path,
+            &user_message,
+            &env.matched_memory_ids,
+        );
     }
     repaint();
 
@@ -3530,9 +3583,11 @@ mod tests {
     }
 
     #[test]
-    fn hydrate_is_a_noop_for_chat_turns() {
-        // Chat turns advertise no tools: no roster, no scan side effects,
-        // and the prompt is still head + tail verbatim.
+    fn hydrate_fills_skill_files_for_chat_turns_without_roster_or_tool() {
+        // Chat turns advertise no tools: no roster, no load_skill, and the
+        // prompt is still head + tail verbatim — but the scan still freezes
+        // into `skill_files`, because a `/name` slash dispatch expands
+        // client-side in chat mode too.
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let global = temp_dir(&format!(
             "hydrate_chat_{}",
@@ -3551,8 +3606,189 @@ mod tests {
         ));
         hydrate_skill_files(&mut env);
 
-        assert!(env.skill_files.is_empty());
+        assert_eq!(env.skill_files.len(), 1);
+        assert_eq!(env.skill_files[0].name, "deploy");
         assert_eq!(env.system_prompt, "HEADTAIL");
+        assert!(env.tools.is_empty());
+    }
+
+    // ── slash dispatch (client-side expansion of `/name args`) ──────────
+
+    #[test]
+    fn slash_dispatch_expands_body_into_wire_history_but_not_the_transcript() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let (env, _path) = file_skill_env(|req| panic!("a slash dispatch must not park: {req:?}"));
+        let mut provider = Scripted {
+            turns: vec![outcome("Following the skill.", vec![])],
+        };
+        run_agent_loop(&mut provider, &env, &handle, "/deploy prod".to_string());
+
+        let s = handle.lock().unwrap();
+        // Transcript: exactly what the user typed.
+        match &s.entries[0] {
+            TranscriptEntry::User { text } => assert_eq!(text, "/deploy prod"),
+            other => panic!("expected user entry, got {other:?}"),
+        }
+        // Wire: the expanded prompt — typed line first, then the note, then
+        // the body read from the skill file.
+        match &s.history[0] {
+            ChatItem::Text(m) => {
+                assert!(m.content.starts_with("/deploy prod\n"), "{}", m.content);
+                assert!(m.content.contains("Step 1: build."));
+                assert!(m.content.contains("instead of arriving through load_skill"));
+            }
+            other => panic!("expected a text item, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn slash_dispatch_leaves_unknown_names_verbatim() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let (env, _path) = file_skill_env(|req| panic!("no request may fire: {req:?}"));
+        let mut provider = Scripted {
+            turns: vec![outcome("Ok.", vec![])],
+        };
+        run_agent_loop(&mut provider, &env, &handle, "/nope x".to_string());
+        let s = handle.lock().unwrap();
+        match &s.history[0] {
+            ChatItem::Text(m) => assert_eq!(m.content, "/nope x"),
+            other => panic!("expected a text item, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn slash_dispatch_leaves_non_leading_tokens_verbatim() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let (env, _path) = file_skill_env(|req| panic!("no request may fire: {req:?}"));
+        let mut provider = Scripted {
+            turns: vec![outcome("Ok.", vec![])],
+        };
+        run_agent_loop(&mut provider, &env, &handle, "please /deploy".to_string());
+        let s = handle.lock().unwrap();
+        match &s.history[0] {
+            ChatItem::Text(m) => assert_eq!(m.content, "please /deploy"),
+            other => panic!("expected a text item, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn slash_dispatch_records_stats_with_the_typed_trigger() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let (env, path) = file_skill_env(|req| panic!("a slash dispatch must not park: {req:?}"));
+        let stats_path = std::env::temp_dir().join(format!(
+            "portal_agent_slash_stats_{}_{:?}.json",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&stats_path);
+        let stats = Arc::new(Mutex::new(crate::agent::skill_stats::SkillStats::empty(
+            &stats_path,
+        )));
+        let mut env = env;
+        env.skill_stats = Some(Arc::clone(&stats));
+        env.matched_memory_ids = vec![7];
+
+        let mut provider = Scripted {
+            turns: vec![outcome("Following the skill.", vec![])],
+        };
+        run_agent_loop(&mut provider, &env, &handle, "/deploy prod".to_string());
+
+        let store = stats.lock().unwrap();
+        let stat = store.lookup("deploy").expect("slash dispatch recorded");
+        assert_eq!(stat.uses, 1);
+        assert_eq!(stat.last_path, path);
+        // The trigger is the typed line, not the expanded blob (the prompt
+        // deliberately leads with it so both paths record the same thing).
+        assert_eq!(stat.last_trigger, "/deploy prod");
+        assert!(stat.last_memory_ids.contains(&7));
+    }
+
+    #[test]
+    fn slash_dispatch_records_no_stats_when_the_body_read_fails() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let stats_path = std::env::temp_dir().join(format!(
+            "portal_agent_slash_stats_err_{}_{:?}.json",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&stats_path);
+        let stats = Arc::new(Mutex::new(crate::agent::skill_stats::SkillStats::empty(
+            &stats_path,
+        )));
+        let mut env = env();
+        env.skill_stats = Some(Arc::clone(&stats));
+        env.skill_files = vec![crate::agent::skill_files::SkillFile {
+            name: "deploy".to_string(),
+            description: String::new(),
+            source: crate::agent::skill_files::SkillSource::Global,
+            path: "/nonexistent/deploy.md".to_string(),
+            scope: Scope::Local,
+        }];
+        let mut provider = Scripted {
+            turns: vec![outcome("Ok.", vec![])],
+        };
+        run_agent_loop(&mut provider, &env, &handle, "/deploy".to_string());
+
+        // Read failed → verbatim wire text, no stat.
+        let s = handle.lock().unwrap();
+        match &s.history[0] {
+            ChatItem::Text(m) => assert_eq!(m.content, "/deploy"),
+            other => panic!("expected a text item, got {other:?}"),
+        }
+        assert!(stats.lock().unwrap().lookup("deploy").is_none());
+    }
+
+    #[test]
+    fn slash_dispatch_expands_in_chat_mode_too() {
+        // Chat turns advertise no tools, but the slash expansion is a
+        // client-side affordance — it must work identically there.
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let (mut env, _path) =
+            file_skill_env(|req| panic!("a slash dispatch must not park: {req:?}"));
+        env.tools = Vec::new();
+        let mut provider = Scripted {
+            turns: vec![outcome("Following the skill.", vec![])],
+        };
+        run_agent_loop(&mut provider, &env, &handle, "/deploy".to_string());
+        let s = handle.lock().unwrap();
+        match &s.history[0] {
+            ChatItem::Text(m) => assert!(m.content.contains("Step 1: build.")),
+            other => panic!("expected a text item, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn slash_expansion_caps_the_body_like_load_skill() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let global = temp_dir(&format!(
+            "slash_cap_{}",
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        write_skill(
+            &global,
+            "deploy.md",
+            &format!(
+                "---\nname: deploy\n---\n{}",
+                "x".repeat(crate::agent::tools::MAX_TOOL_RESULT_CHARS + 500)
+            ),
+        );
+        let mut env = env();
+        env.file_skills = Some(crate::agent::skill_files::SkillDirs::for_test(
+            &global,
+            None,
+            Scope::Local,
+        ));
+        hydrate_skill_files(&mut env);
+        let mut provider = Scripted {
+            turns: vec![outcome("Ok.", vec![])],
+        };
+        run_agent_loop(&mut provider, &env, &handle, "/deploy".to_string());
+        let s = handle.lock().unwrap();
+        match &s.history[0] {
+            ChatItem::Text(m) => assert!(m.content.contains("truncated: content exceeded")),
+            other => panic!("expected a text item, got {other:?}"),
+        }
     }
 
     #[test]

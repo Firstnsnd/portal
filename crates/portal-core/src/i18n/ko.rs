@@ -316,6 +316,7 @@ pub fn t(key: &str) -> &'static str {
         "llm_api_key_clear" => "키 삭제",
         "ai_title" => "AI 어시스턴트",
         "ai_input_placeholder" => "어시스턴트에게 질문… (Enter 전송, Shift+Enter 줄바꿈)",
+        "slash_hint" => "↑↓ 선택 · ↵ 삽입 · esc 닫기",
         "ai_send" => "보내기",
         "ai_confirm_run" => "터미널에서 이 명령을 실행할까요?",
         "ai_run" => "실행",
@@ -481,6 +482,7 @@ pub fn tf(key: &str, arg: &str) -> String {
             "{arg}에 .md 스킬 파일을 넣으세요 — 각 파일이 하나의 스킬이며 AI가 확인 후 불러올 수 있습니다."
         ),
         "skills_ask_prefill" => format!("'{arg}' 스킬의 지시를 따르세요."),
+        "slash_more" => format!("… {}개 더 — 계속 입력하세요", arg),
         "ai_memory_gate_error" => format!(
             "거부됨 — {arg}으로 보입니다. Portal은 자격 증명을 메모리에 저장하지 않습니다. 값을 붙여넣는 대신 그 시크릿의 용도를 설명하세요."
         ),

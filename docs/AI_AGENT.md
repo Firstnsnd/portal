@@ -134,7 +134,18 @@ structurally, per tool class:
   executed by the load itself, and every command the skill's instructions
   suggest still goes through its own `run_command` approval. Unknown or
   ambiguous names fail before parking (self-correctable error, no modal).
-  Skills live in two layers — the global library
+  The deterministic way in is the composer's slash command, Claude
+  Code-style: typing `/name args` opens a completion popup above the
+  input box (filtered from the local library; ↑/↓ move the highlight,
+  Enter or a click inserts `/name `, Esc dismisses until the draft
+  changes). Sending an unambiguous `/name` is expanded client-side — the
+  runner swaps the wire message for the typed line plus the skill body,
+  so no load-skill modal appears (the user picked the skill themselves),
+  the transcript still shows exactly what was typed, every command the
+  body suggests still goes through its `run_command` approval, and the
+  skill-stats entry records the typed line as the trigger. Chat mode
+  expands the same way; unknown or ambiguous tokens are sent verbatim
+  (the Send button always sends the raw draft). Skills live in two layers — the global library
   (`<config_dir>/skills/`, created at startup; the skill browser's footer
   shows the path and opens the folder in the OS file manager) and a
   project layer (`.portal/skills/` next to
@@ -321,6 +332,16 @@ With a real model configured (Settings → AI) and a throwaway directory:
     your gateway) → send → the error line shows and **Send unlocks
     immediately** (no endless spinner); fix the endpoint and send again →
     the run proceeds and the error is gone.
+16. **Slash skills**: type `/` in the composer → a completion popup opens
+    above the input box listing the local library; `/de` filters it;
+    ↑↓ move the highlight (the terminal panes never grab the
+    keystrokes); ↵ completes `/name ` without sending; Esc dismisses
+    until the draft changes; an exact name + ↵ sends directly; the sent
+    turn shows the typed line in the transcript while the skill body
+    drives the run, and a suggested command still opens the Run
+    confirmation; Settings → Skills shows a new entry whose trigger is
+    the typed line; chat mode expands the same way; an SSH-focused tab
+    expands a remote-project skill typed by full name.
 
 ## Implementation map
 
@@ -330,9 +351,11 @@ With a real model configured (Settings → AI) and a throwaway directory:
 - `crates/portal-core/src/agent/` — UI-agnostic core: `tools.rs` (16 schemas + strict parsing
   + approval routing), `session.rs` (request channel, roster rendering,
   `ArmedCommand`), `runner.rs` (loop, approvals, command-output polling,
-  the pre-turn file-skill scan/roster hydration), `skills.rs` (snippet
+  the pre-turn file-skill scan/roster hydration, the slash dispatch that
+  swaps the wire message for the expanded skill body), `skills.rs` (snippet
   skills), `skill_files.rs` (markdown file skills: frontmatter parsing,
-  two-layer scan, roster, resolver), `skill_stats.rs` (file-skill usage
+  two-layer scan, roster, resolver, slash parse/expand), `skill_stats.rs`
+  (file-skill usage
   stats: versioned local JSON keyed by normalized skill name, recorded
   when the user approves a load, with trigger + injected-memory-id
   attribution), `memory.rs` (knowledge memory: gated
@@ -348,7 +371,8 @@ With a real model configured (Settings → AI) and a throwaway directory:
 - `crates/portal-ui/src/ui/views/ai_drawer.rs` — mode switch (locked while running),
   the composer corner entry that opens the skill browser (`skills.rs`:
   entry + TTL-cached library scan; `skill_viewer.rs`: the full-window
-  browser takeover),
+  browser takeover; `slash.rs`: the composer's `/` completion popup and
+  dismissal latch),
   transcript, tool cards, the three-arm approval modal, auto-apply/Stop.
 - `crates/portal-core/src/sftp/` — `ListDirSync`/`ReadFileSync`/`WriteFileSync` commands acked
   through a oneshot, bypassing the GUI-polled response queue.
