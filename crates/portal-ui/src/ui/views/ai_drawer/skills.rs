@@ -31,67 +31,164 @@ use super::shared::shorten_path;
 /// The Skills strip drawn between the drawer header and the content. In the
 /// conversation view it is just a small entry button at the right edge
 /// ("library, if you want it"); with the library open it becomes the
-/// surface's title plus a back button. Returns `Some(want_skills)` when a
-/// control was clicked this frame, `None` when not — the caller folds the
-/// value into `AiChatState.skills_view`. Free to click mid-run: the
-/// approval modal is a separate window, so nothing becomes unreachable.
+/// library's header — title, skill count, and a back button in the drawer
+/// header's own close style. Both faces share one frame with the header's
+/// insets (left [`super::shared::PAD`], right `SPACE_MD`), so the strip
+/// never breaks the drawer's left/right rhythm. Returns `Some(want_skills)`
+/// when a control was clicked this frame, `None` when not — the caller
+/// folds the value into `AiChatState.skills_view`. Free to click mid-run:
+/// the approval modal is a separate window, so nothing becomes unreachable.
+///
+/// `skills_count` is the cached library size and can lag one frame behind
+/// on first open — the facade reads it from the TTL cache rather than
+/// rescanning per frame, which is exactly what the cache exists to prevent.
 pub(super) fn draw_skills_strip(
     ui: &mut egui::Ui,
     theme: &ThemeColors,
     lang: crate::ui::Language,
     skills_view: bool,
+    skills_count: usize,
+    id_salt: egui::Id,
 ) -> Option<bool> {
     let mut clicked = None;
-    if skills_view {
-        // Title row: what this surface is, and how to leave it. The back
-        // button reuses the drawer-close icon at the drawer-close size.
-        ui.horizontal(|ui| {
-            let _ = icons::show(ui, Icon::FileText, IconStyle::INLINE, theme.fg_primary);
-            ui.label(
-                egui::RichText::new(lang.t("skills"))
-                    .color(theme.fg_primary)
-                    .size(tokens::FONT_SM)
-                    .strong(),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::icon_button(
-                    ui,
-                    theme,
-                    Icon::X,
-                    IconStyle::DIALOG,
-                    theme.fg_dim,
-                    Some(theme.fg_primary),
-                )
-                .clicked()
-                {
-                    clicked = Some(false);
-                }
-            });
+    // One shared frame pins both faces to the header's insets — alignment
+    // is structural, not per-branch hand-tuning.
+    egui::Frame::none()
+        .inner_margin(egui::Margin {
+            left: super::shared::PAD,
+            right: tokens::SPACE_MD,
+            top: tokens::SPACE_SM,
+            bottom: tokens::SPACE_XS,
+        })
+        .show(ui, |ui| {
+            if skills_view {
+                // Library header: what this surface is, how much is in it,
+                // and how to leave it. The back button reuses the drawer
+                // header's X (same icon style, same 16px target) so the two
+                // stacked closes read as one system.
+                ui.horizontal(|ui| {
+                    let _ = icons::show(ui, Icon::FileText, IconStyle::INLINE, theme.accent);
+                    ui.label(
+                        egui::RichText::new(lang.t("skills"))
+                            .color(theme.fg_primary)
+                            .size(tokens::FONT_BASE)
+                            .strong(),
+                    );
+                    ui.add_space(tokens::SPACE_XS);
+                    ui.label(
+                        egui::RichText::new(skills_count.to_string())
+                            .color(theme.fg_dim)
+                            .size(tokens::FONT_SM),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if strip_icon_button(ui, theme, Icon::X, id_salt.with("back")).clicked() {
+                            clicked = Some(false);
+                        }
+                    });
+                });
+            } else {
+                // Entry point: a quiet right-aligned accessory to the
+                // conversation, with a real hover affordance. The horizontal
+                // wrapper pins the row to the ui's top (a bare right-to-left
+                // layout on the full-height panel ui would center the row
+                // vertically — the scatter trap).
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if paint_entry_button(ui, theme, lang, id_salt.with("entry")) {
+                            clicked = Some(true);
+                        }
+                    });
+                });
+            }
         });
-    } else {
-        // Entry point: a quiet right-aligned accessory to the conversation.
-        // The horizontal wrapper pins the row to the ui's top; the inner
-        // right-to-left layout hugs the button to the right edge (a bare
-        // RTL layout on the full-height panel ui would center the row
-        // vertically — the scatter trap).
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::icon_text_button(
-                    ui,
-                    Icon::FileText,
-                    IconStyle::INLINE,
-                    lang.t("skills"),
-                    theme.fg_dim,
-                )
-                .clicked()
-                {
-                    clicked = Some(true);
-                }
-            });
-        });
-    }
     ui.add_space(tokens::SPACE_XS);
     clicked
+}
+
+/// The strip's icon control: a 16px click square holding the TAB 14 glyph —
+/// the drawer header's exact X face — with the standard hover wash +
+/// recolor. Uses an explicit interact id (the `mode_switch` idiom) so
+/// headless tests can read the rect via `Context::read_response`; ids
+/// around `widgets::icon_button` would not work (its own id hashes its
+/// position).
+fn strip_icon_button(
+    ui: &mut egui::Ui,
+    theme: &ThemeColors,
+    icon: Icon,
+    id: egui::Id,
+) -> egui::Response {
+    let side = IconStyle::TAB.size.max(16.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+    let resp = ui.interact(rect, id, egui::Sense::click());
+    let color = if resp.hovered() {
+        theme.fg_primary
+    } else {
+        theme.fg_dim
+    };
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, tokens::RADIUS_CONTROL, theme.hover_bg);
+    }
+    icons::paint_in_rect(ui.painter(), rect, icon, IconStyle::TAB, color);
+    resp
+}
+
+/// The conversation view's library entry: a small icon+label button with a
+/// hover wash and recolor — the `icon_text_button` face this replaces had
+/// neither. Painted by hand so the hover treatment stays local to this one
+/// button and the other callers keep their behavior.
+fn paint_entry_button(
+    ui: &mut egui::Ui,
+    theme: &ThemeColors,
+    lang: crate::ui::Language,
+    id: egui::Id,
+) -> bool {
+    let font = egui::FontId::proportional(tokens::FONT_MD);
+    // Measure with the idle color first; a hover recolor means a second
+    // layout (one short word — negligible).
+    let base =
+        ui.painter()
+            .layout_no_wrap(lang.t("skills").to_string(), font.clone(), theme.fg_dim);
+    let icon_side = IconStyle::INLINE.size;
+    let gap = tokens::SPACE_XS;
+    let w = icon_side + gap + base.size().x;
+    let h = icon_side.max(base.size().y);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+    let resp = ui
+        .interact(rect, id, egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = resp.hovered();
+    if hovered {
+        ui.painter()
+            .rect_filled(rect, tokens::RADIUS_CONTROL, theme.hover_bg);
+    }
+    let color = if hovered {
+        theme.fg_primary
+    } else {
+        theme.fg_dim
+    };
+    let galley = if hovered {
+        ui.painter()
+            .layout_no_wrap(lang.t("skills").to_string(), font, color)
+    } else {
+        base
+    };
+    icons::paint_centered(
+        ui.painter(),
+        egui::pos2(rect.min.x + icon_side * 0.5, rect.center().y),
+        Icon::FileText,
+        IconStyle::INLINE,
+        color,
+    );
+    ui.painter().galley(
+        egui::pos2(
+            rect.min.x + icon_side + gap,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        color,
+    );
+    resp.clicked()
 }
 
 /// Whether the Skills listing needs a rescan: never scanned, or the 2 s TTL
@@ -545,6 +642,78 @@ mod tests {
             super::super::test_support::click_skills_strip(true),
             Some(false),
             "the back button closes the library"
+        );
+    }
+
+    /// The strip shares the drawer header's rhythm: each face's control
+    /// ends at the shared 12 px right inset, the back button is the
+    /// header's 16 px square, and the library title block starts at the
+    /// header's 16 px left inset with the fg_dim count beside it. Only the
+    /// face's own control is registered (one close path per face).
+    #[test]
+    fn skills_strip_layout_aligns_header_insets() {
+        use super::super::test_support::{render_skills_strip, SCREEN_W};
+        let panel_left = SCREEN_W - 460.0;
+        let panel_right = SCREEN_W;
+        let eps = super::super::test_support::EPS;
+
+        // Conversation face: entry button at the right inset, no back.
+        let r = render_skills_strip(false, 3);
+        let entry = r.entry.expect("entry button registered");
+        assert!(r.back.is_none(), "the chat face has no back button");
+        assert!(
+            (entry.max.x - (panel_right - 12.0)).abs() <= eps,
+            "entry right edge must sit at the 12 px inset, got {:?}",
+            entry
+        );
+
+        // Library face: back at the right inset as a 16 px square; title
+        // block at the 16 px left inset; a fg_dim count between them.
+        let theme = super::super::test_support::theme();
+        let r = render_skills_strip(true, 3);
+        let back = r.back.expect("back button registered");
+        assert!(r.entry.is_none(), "the library face has no entry button");
+        assert!(
+            (back.max.x - (panel_right - 12.0)).abs() <= eps,
+            "back right edge must sit at the 12 px inset, got {:?}",
+            back
+        );
+        assert!(
+            (back.width() - 16.0).abs() <= eps,
+            "back must be the header's 16 px square, got {:?}",
+            back
+        );
+
+        // Tessellate and inspect the strip band: the leftmost painted
+        // vertex is the title block (icon + title) at the left inset;
+        // glyph outlines start within a couple px of their layout origin,
+        // hence the 3 px slack. Vertices within 4 px of the panel edge are
+        // skipped — the SidePanel paints a full-height hairline seam there
+        // that is not strip content. fg_dim vertices between title and
+        // back button are the count digits.
+        let mut min_x = f32::INFINITY;
+        let mut count_painted = false;
+        for prim in r.ctx.tessellate(r.shapes, 1.0) {
+            if let egui::epaint::Primitive::Mesh(mesh) = prim.primitive {
+                for v in &mesh.vertices {
+                    if v.pos.y > 40.0 || v.pos.x < panel_left + 4.0 {
+                        continue; // strip band only, seam hairline excluded
+                    }
+                    min_x = min_x.min(v.pos.x);
+                    if v.color == theme.fg_dim && v.pos.x > 580.0 && v.pos.x < 930.0 {
+                        count_painted = true;
+                    }
+                }
+            }
+        }
+        let title_x = panel_left + 16.0;
+        assert!(
+            min_x >= title_x - eps && min_x <= title_x + 3.0,
+            "title block must start at the header's 16 px inset ({title_x}), got {min_x}"
+        );
+        assert!(
+            count_painted,
+            "the skill count must be painted beside the title"
         );
     }
 }

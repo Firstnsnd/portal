@@ -272,56 +272,118 @@ pub(crate) fn click_mode_segment(agent_mode: bool, enabled: bool) -> (bool, bool
     clicked
 }
 
-/// Click the skills strip's single control (flush with the row's right
-/// edge) and report the returned intent: `Some(true)` = open the library,
-/// `Some(false)` = close it, `None` = no click landed. `skills_view_open`
-/// picks which face is rendered — false draws the conversation's entry
-/// button, true draws the library's back button.
-pub(crate) fn click_skills_strip(skills_view_open: bool) -> Option<bool> {
+/// A headlessly rendered skills strip plus the means to inspect it: the
+/// interact rects of whichever control the drawn face shows (`entry` for
+/// the conversation face, `back` for the library face), and the context /
+/// shapes for tessellation-based assertions (title insets, count galley).
+pub(crate) struct StripRender {
+    pub entry: Option<egui::Rect>,
+    pub back: Option<egui::Rect>,
+    pub ctx: egui::Context,
+    pub shapes: Vec<egui::epaint::ClippedShape>,
+}
+
+/// Render the skills strip once in a zero-margin right-docked 460 px panel
+/// — the drawer's test geometry — and read both controls' rects via their
+/// explicit interact ids. `skills_view_open` picks the face (false =
+/// conversation entry button, true = library title + back). Panel x range
+/// is [SCREEN_W − 460, SCREEN_W].
+pub(crate) fn render_skills_strip(skills_view_open: bool, skills_count: usize) -> StripRender {
     let lang = crate::ui::Language::English;
     let theme = theme();
-    let draw = |ui: &mut egui::Ui| draw_skills_strip(ui, &theme, lang, skills_view_open);
+    let salt = egui::Id::new("test_skills_strip");
+    let entry_id = salt.with("entry");
+    let back_id = salt.with("back");
 
-    // Both faces put their control flush against the row's right edge
-    // (the entry icon-text button / the back X), so one fixed point just
-    // inside that edge hits either. The strip is the first row at the top
-    // of a zero-margin right-docked 460 px panel.
-    let target = egui::pos2(SCREEN_W - 6.0, 10.0);
-
-    // Frame 1: lay the strip out (hit-testing reads the previous
-    // frame's widget rects).
     let ctx = egui::Context::default();
-    let panel = |ctx: &egui::Context, out: &mut Option<bool>| {
+    let mut entry = None;
+    let mut back = None;
+    let out = ctx.run(raw_input(), |ctx| {
         egui::SidePanel::right("drawer")
             .exact_width(460.0)
             .frame(egui::Frame::none())
             .show(ctx, |ui| {
-                *out = draw(ui);
+                let _ = draw_skills_strip(ui, &theme, lang, skills_view_open, skills_count, salt);
+                // Rects must be read inside the frame that registered the
+                // responses — egui drops them at frame end.
+                entry = ctx.read_response(entry_id).map(|r| r.rect);
+                back = ctx.read_response(back_id).map(|r| r.rect);
             });
+    });
+    StripRender {
+        entry,
+        back,
+        ctx,
+        shapes: out.shapes,
+    }
+}
+
+/// Click the skills strip's control (located by its explicit interact id,
+/// not by position — the insets moved) and report the returned intent:
+/// `Some(true)` = open the library, `Some(false)` = close it, `None` = no
+/// click landed. `skills_view_open` picks which face is rendered — false
+/// draws the conversation's entry button, true draws the library's back
+/// button.
+pub(crate) fn click_skills_strip(skills_view_open: bool) -> Option<bool> {
+    let lang = crate::ui::Language::English;
+    let theme = theme();
+    let salt = egui::Id::new("test_skills_strip");
+    let target_id = if skills_view_open {
+        salt.with("back")
+    } else {
+        salt.with("entry")
     };
-    let _ = ctx.run(raw_input(), |ctx| panel(ctx, &mut None));
+
+    // Frame 1: locate the control's screen rect via its registered
+    // interact id.
+    let ctx = egui::Context::default();
+    let mut center = egui::pos2(0.0, 0.0);
+    let _ = ctx.run(raw_input(), |ctx| {
+        egui::SidePanel::right("drawer")
+            .exact_width(460.0)
+            .frame(egui::Frame::none())
+            .show(ctx, |ui| {
+                let _ = draw_skills_strip(ui, &theme, lang, skills_view_open, 3, salt);
+                center = ctx
+                    .read_response(target_id)
+                    .expect("strip control registered")
+                    .rect
+                    .center();
+            });
+    });
 
     // Frame 2: press, frame 3: release — a clean click.
     let mut pressed_input = raw_input();
     pressed_input.events.push(egui::Event::PointerButton {
-        pos: target,
+        pos: center,
         button: egui::PointerButton::Primary,
         pressed: true,
         modifiers: Default::default(),
     });
     let _ = ctx.run(pressed_input, |ctx| {
-        let mut none = None;
-        panel(ctx, &mut none);
+        egui::SidePanel::right("drawer")
+            .exact_width(460.0)
+            .frame(egui::Frame::none())
+            .show(ctx, |ui| {
+                let _ = draw_skills_strip(ui, &theme, lang, skills_view_open, 3, salt);
+            });
     });
     let mut released_input = raw_input();
     released_input.events.push(egui::Event::PointerButton {
-        pos: target,
+        pos: center,
         button: egui::PointerButton::Primary,
         pressed: false,
         modifiers: Default::default(),
     });
     let mut clicked = None;
-    let _ = ctx.run(released_input, |ctx| panel(ctx, &mut clicked));
+    let _ = ctx.run(released_input, |ctx| {
+        egui::SidePanel::right("drawer")
+            .exact_width(460.0)
+            .frame(egui::Frame::none())
+            .show(ctx, |ui| {
+                clicked = draw_skills_strip(ui, &theme, lang, skills_view_open, 3, salt);
+            });
+    });
     clicked
 }
 

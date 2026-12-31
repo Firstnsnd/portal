@@ -261,6 +261,25 @@ pub fn pill_rounding(rect: egui::Rect) -> f32 {
     rect.height() * 0.5
 }
 
+/// Lay `text` out on one line, elided with `…` at `max_width` px, and
+/// return the galley for `Painter::galley(pos, galley, color)` (pos is the
+/// galley's top-left). egui lays the glyphs out, so CJK input cannot panic
+/// the way byte slicing would. The color is baked into the galley — a hover
+/// recolor must re-lay-out (one short line per frame is negligible).
+/// Elision is visual: [`egui::Galley::text`] still returns the full input —
+/// the clipped shape lives in [`egui::Galley::rows`] (`elided` is set).
+pub fn truncate_galley(
+    ui: &egui::Ui,
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+    ui.fonts(|f| f.layout_job(job))
+}
+
 /// Dim the whole screen behind a modal dialog. The overlay is an
 /// interactable, non-movable Area in `Order::PanelResizeLine` — egui's slot
 /// between panels and windows: above every panel, below every dialog no
@@ -698,6 +717,50 @@ mod visual_tests {
         assert_eq!(frame.rounding, egui::Rounding::ZERO);
         assert_eq!(frame.stroke, egui::Stroke::NONE);
         assert_eq!(frame.inner_margin, egui::Margin::ZERO);
+    }
+
+    #[test]
+    fn truncate_galley_elides_at_width() {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(320.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let color = egui::Color32::WHITE;
+        let font = egui::FontId::proportional(13.0);
+        let out = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none())
+                .show(ctx, |ui| {
+                    // A 100-char ASCII line and a CJK run both clip to the
+                    // budget (byte slicing would panic on the CJK one).
+                    // Elision is visual: `Galley::text()` still holds the
+                    // full input, so assert on the laid-out row's glyphs.
+                    for text in ["x".repeat(100), "部".repeat(80)] {
+                        let g = truncate_galley(ui, &text, font.clone(), color, 120.0);
+                        assert!(g.elided, "clipped galley reports elided");
+                        assert_eq!(g.rows.len(), 1, "one row");
+                        assert!(
+                            g.size().x <= 120.0,
+                            "galley width {} exceeds the budget",
+                            g.size().x
+                        );
+                        assert_eq!(
+                            g.rows[0].glyphs.last().map(|gl| gl.chr),
+                            Some('…'),
+                            "clipped row ends on the ellipsis"
+                        );
+                    }
+                    // A short line comes back whole, no ellipsis.
+                    let g = truncate_galley(ui, "short", font.clone(), color, 120.0);
+                    assert!(!g.elided);
+                    assert_eq!(g.rows[0].text(), "short");
+                });
+        });
+        assert!(!out.shapes.is_empty());
     }
 
     #[test]

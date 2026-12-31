@@ -95,17 +95,25 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
     // windows never share click/animation state. Computed before `tab`
     // borrows the window mutably (same reason as composer_id).
     let mode_switch_id = egui::Id::new("ai_mode_switch").with(window.viewport_id);
-    // Same salting for the skills list's scroll id.
+    // Same salting for the skills strip's controls and the list's scroll id.
+    let skills_strip_id = egui::Id::new("ai_skills_strip").with(window.viewport_id);
     let skills_list_id = egui::Id::new("ai_skills_list").with(window.viewport_id);
     // Agent filesystem context must also be gathered before the mutable tab
     // borrow (it reads the window's SFTP panels) — and only for an OPEN
     // drawer: the gather walks local/remote panel state every frame, so a
-    // closed drawer must return before it.
-    let handle = {
+    // closed drawer must return before it. The cached skill count feeds the
+    // strip's title row; read here because `get_mut` below re-borrows the
+    // window.
+    let (handle, skills_count) = {
         let Some(tab) = window.tabs.get(active) else {
             return;
         };
-        tab.ai_chat.clone()
+        let count = tab
+            .skills_cache
+            .as_ref()
+            .map(|(_, files)| files.len())
+            .unwrap_or(0);
+        (tab.ai_chat.clone(), count)
     };
     let open = handle.lock().map(|s| s.open).unwrap_or(false);
     if !open {
@@ -159,9 +167,11 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
 
             // Skills strip: the library is subordinate to the conversation.
             // In the chat view the strip is just a small entry button at the
-            // right edge; with the library open it is the surface's title +
-            // back row. Only clicked values are folded into the state.
-            if let Some(want) = draw_skills_strip(ui, theme, lang, skills_view) {
+            // right edge; with the library open it is the library's title +
+            // count + back row. Only clicked values are folded into the state.
+            if let Some(want) =
+                draw_skills_strip(ui, theme, lang, skills_view, skills_count, skills_strip_id)
+            {
                 if want != skills_view {
                     if let Ok(mut st) = handle.lock() {
                         st.skills_view = want;
