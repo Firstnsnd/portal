@@ -247,6 +247,20 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
         } else {
             Vec::new()
         };
+        // The file-skills fold: which directories to scan for markdown
+        // skills (None ⇔ disabled this turn). Zero I/O here — freezing
+        // directories only; the scan itself runs on the runner thread. The
+        // project layer follows the focused session's machine: local cwd for
+        // a local pane, the remote cwd only while its SFTP channel is live.
+        let file_skills = if cx.ai_skills_enabled {
+            Some(portal::agent::skill_files::SkillDirs::for_session(
+                panel_ctx.default_scope,
+                &env.cwd,
+                panel_ctx.remote_ready(),
+            ))
+        } else {
+            None
+        };
 
         let ctx = AgentContext {
             env,
@@ -261,10 +275,7 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             terminal_digest,
             memory,
             skills,
-            // Wired up in the file-skills commit: the dirs fold needs
-            // panel_ctx.remote_ready(), which the UI-side scan plumbing
-            // ships with.
-            file_skills: None,
+            file_skills,
         };
         begin_ai_turn(
             llm_config,

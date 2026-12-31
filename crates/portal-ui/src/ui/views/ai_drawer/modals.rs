@@ -615,6 +615,48 @@ mod tests {
         }
     }
 
+    /// A load_skill approval carries the skill's source path as the target
+    /// and a body preview that can be as long as the approval cap (2000
+    /// chars + truncation note). The Command modal's height-capped
+    /// ScrollArea must absorb it: the modal stays on screen.
+    #[test]
+    fn load_skill_command_modal_renders_long_preview_on_screen() {
+        let mut preview = "Step one: build the image.\n\n".repeat(80);
+        preview.push_str("[… preview truncated — the full text loads on approval …]");
+        assert!(
+            preview.chars().count() > 2000,
+            "preview must exceed the cap"
+        );
+        let agent: AgentRunHandle = Arc::new(Mutex::new(portal::agent::types::AgentRunState {
+            pending: Some(portal::agent::types::PendingApproval::Command {
+                call_id: "c9".into(),
+                name: "load_skill".into(),
+                target_label: "/Users/me/Library/Application Support/portal/skills/deploy.md"
+                    .into(),
+                command: preview,
+            }),
+            ..Default::default()
+        }));
+        let ctx = egui::Context::default();
+        let _ = ctx.run(raw_input(), |ctx| {
+            let mut open_full = None;
+            render_agent_approval(
+                ctx,
+                &theme(),
+                crate::ui::Language::English,
+                &agent,
+                &mut open_full,
+            );
+        });
+        let rect = ctx
+            .memory(|m| m.area_rect(egui::Id::new("ai_agent_approval").with("c9")))
+            .expect("approval modal should be rendered");
+        assert!(
+            rect.height() <= SCREEN_H + EPS && rect.bottom() <= SCREEN_H + EPS,
+            "load_skill approval modal overflows the screen: {rect:?}"
+        );
+    }
+
     /// No pending approval → no modal. (Regression guard: the modal must not
     /// linger after the runner clears the pending.)
     #[test]

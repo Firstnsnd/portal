@@ -157,6 +157,7 @@ pub(crate) fn test_tab(title: &str) -> Tab {
         tools_drawer_open: false,
         tools_tab: 0,
         pending_snippet: None,
+        skills_cache: None,
         ai_chat: std::sync::Arc::new(std::sync::Mutex::new(
             crate::ui::state::ai_chat::AiChatState::default(),
         )),

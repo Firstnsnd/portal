@@ -124,10 +124,11 @@ pub fn render_tools_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut
                     // accent underline that sits on top of the divider;
                     // inactive labels are muted and brighten on hover.
                     let tab = window.tabs.get(active).map(|t| t.tools_tab).unwrap_or(0);
-                    let tabs: [(u8, &str); 3] = [
+                    let tabs: [(u8, &str); 4] = [
                         (0, language.t("metrics")),
                         (1, language.t("snippets")),
                         (2, language.t("tunnels")),
+                        (3, language.t("skills")),
                     ];
 
                     let row_h = 30.0;
@@ -265,6 +266,9 @@ pub fn render_tools_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut
                         }
                         2 => {
                             render_tunnels_tab(ui, window, active, cx);
+                        }
+                        3 => {
+                            render_skills_tab(ui, window, active, theme, &language);
                         }
                         _ => {}
                     }
@@ -774,5 +778,223 @@ fn rate(bps: u64) -> String {
         format!("{:.0}KB/s", bps as f64 / 1e3)
     } else {
         format!("{}B/s", bps)
+    }
+}
+
+// ── Skills tab ─────────────────────────────────────────────────────
+
+/// Whether the Skills tab listing needs a rescan: never scanned, or the
+/// 2 s TTL has run out. Pure (cache in, bool out) so tests pin the TTL.
+fn skills_cache_stale(
+    cache: &Option<(
+        std::time::Instant,
+        Vec<portal::agent::skill_files::SkillFile>,
+    )>,
+    now: std::time::Instant,
+) -> bool {
+    const SKILLS_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+    match cache {
+        None => true,
+        Some((at, _)) => now.duration_since(*at) >= SKILLS_TTL,
+    }
+}
+
+/// One line of a skill description for the list row, clipped on a char
+/// boundary (descriptions can be CJK — byte slicing would panic).
+fn skill_desc_line(description: &str) -> String {
+    const MAX_CHARS: usize = 60;
+    let trimmed = description.trim();
+    let mut out: String = trimmed.chars().take(MAX_CHARS).collect();
+    if out.chars().count() < trimmed.chars().count() {
+        out.push('…');
+    }
+    out
+}
+
+/// The tools drawer's Skills tab: the LOCAL library only (global + local
+/// project layer). An SSH-focused tab never browses the remote filesystem
+/// here — remote project skills stay model-visible only, noted by the hint
+/// row. Clicking a skill closes the drawer and pre-fills the composer's
+/// ask prompt; the model then loads it through the normal load_skill
+/// approval, so this surface adds no new injection path.
+fn render_skills_tab(
+    ui: &mut egui::Ui,
+    window: &mut AppWindow,
+    active: usize,
+    theme: &ThemeColors,
+    language: &crate::ui::Language,
+) {
+    let sess_idx = window
+        .tabs
+        .get(active)
+        .map(|t| t.focused_session)
+        .unwrap_or(0);
+    let (remote_focused, cwd) = window
+        .tabs
+        .get(active)
+        .and_then(|t| t.sessions.get(sess_idx))
+        .map(|s| (s.kind.is_ssh(), s.cwd.clone().unwrap_or_default()))
+        .unwrap_or((false, String::new()));
+    // Local layers only: an SSH-focused tab scans with an empty cwd, so
+    // its (remote) project layer drops out.
+    let dirs = portal::agent::skill_files::SkillDirs::for_session(
+        portal::agent::types::Scope::Local,
+        if remote_focused { "" } else { &cwd },
+        false,
+    );
+
+    let now = std::time::Instant::now();
+    let stale = window
+        .tabs
+        .get(active)
+        .map(|t| skills_cache_stale(&t.skills_cache, now))
+        .unwrap_or(true);
+    if stale {
+        // Local fs only, and small libraries — this is the one place the
+        // drawer touches skill files, throttled by the TTL cache.
+        let files =
+            portal::agent::skill_files::scan_dirs(&dirs, &portal::agent::store::LocalStore, None);
+        if let Some(t) = window.tabs.get_mut(active) {
+            t.skills_cache = Some((now, files));
+        }
+    }
+    let skills = window
+        .tabs
+        .get(active)
+        .and_then(|t| t.skills_cache.as_ref().map(|(_, files)| files.clone()))
+        .unwrap_or_default();
+
+    egui::ScrollArea::vertical()
+        .id_salt("tools_skills_list")
+        .show(ui, |ui| {
+            if remote_focused {
+                ui.label(
+                    egui::RichText::new(language.t("skills_remote_only_hint"))
+                        .color(theme.fg_dim)
+                        .size(tokens::FONT_SM),
+                );
+                ui.add_space(tokens::SPACE_SM);
+            }
+            if skills.is_empty() {
+                ui.add_space(tokens::SPACE_2XL);
+                ui.vertical_centered(|ui| {
+                    let _ = icons::show(ui, Icon::FileText, IconStyle::EMPTY, theme.fg_dim);
+                    ui.add_space(tokens::SPACE_MD);
+                    ui.label(
+                        egui::RichText::new(language.t("no_skills"))
+                            .color(theme.fg_dim)
+                            .size(tokens::FONT_BASE),
+                    );
+                    ui.add_space(tokens::SPACE_MD);
+                    ui.label(
+                        egui::RichText::new(language.tf(
+                            "skills_empty_hint",
+                            &portal::config::skills_dir().to_string_lossy(),
+                        ))
+                        .color(theme.fg_dim)
+                        .size(tokens::FONT_SM),
+                    );
+                });
+                return;
+            }
+            for skill in &skills {
+                let row_h = 50.0;
+                let width = ui.available_width();
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::click());
+                widgets::row_hover(ui, rect, resp.hovered(), theme);
+                ui.painter().text(
+                    egui::pos2(rect.min.x + 12.0, rect.min.y + 16.0),
+                    egui::Align2::LEFT_CENTER,
+                    &skill.name,
+                    egui::FontId::proportional(tokens::FONT_BASE),
+                    theme.fg_primary,
+                );
+                let description = skill_desc_line(&skill.description);
+                if !description.is_empty() {
+                    ui.painter().text(
+                        egui::pos2(rect.min.x + 12.0, rect.min.y + 34.0),
+                        egui::Align2::LEFT_CENTER,
+                        description,
+                        egui::FontId::proportional(tokens::FONT_SM),
+                        theme.fg_dim,
+                    );
+                }
+                // Source layer badge, right-aligned.
+                let badge = match skill.source {
+                    portal::agent::skill_files::SkillSource::Global => {
+                        language.t("skill_source_global")
+                    }
+                    portal::agent::skill_files::SkillSource::Project => {
+                        language.t("skill_source_project")
+                    }
+                };
+                ui.painter().text(
+                    egui::pos2(rect.max.x - 12.0, rect.min.y + 16.0),
+                    egui::Align2::RIGHT_CENTER,
+                    badge,
+                    egui::FontId::proportional(tokens::FONT_SM),
+                    theme.fg_dim,
+                );
+                // Full path as hover detail (technical, untranslated).
+                let resp = resp.on_hover_text(&skill.path);
+                if resp.clicked() {
+                    if let Some(t) = window.tabs.get_mut(active) {
+                        t.tools_drawer_open = false;
+                        if let Ok(mut st) = t.ai_chat.lock() {
+                            st.input = language.tf("skills_ask_prefill", &skill.name);
+                            st.open = true;
+                        }
+                    }
+                }
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn skill_named(name: &str) -> portal::agent::skill_files::SkillFile {
+        portal::agent::skill_files::SkillFile {
+            name: name.to_string(),
+            description: String::new(),
+            source: portal::agent::skill_files::SkillSource::Global,
+            path: format!("/tmp/{name}.md"),
+            scope: portal::agent::types::Scope::Local,
+        }
+    }
+
+    #[test]
+    fn skills_cache_never_scanned_is_stale() {
+        assert!(skills_cache_stale(&None, std::time::Instant::now()));
+    }
+
+    #[test]
+    fn skills_cache_within_ttl_is_fresh_past_ttl_is_stale() {
+        let cache = Some((std::time::Instant::now(), vec![skill_named("deploy")]));
+        // Within the 2 s TTL (checked immediately after the scan).
+        assert!(!skills_cache_stale(&cache, std::time::Instant::now()));
+        // Past it: a timestamp one hour ago.
+        let old = Some((
+            std::time::Instant::now() - std::time::Duration::from_secs(3600),
+            Vec::new(),
+        ));
+        assert!(skills_cache_stale(&old, std::time::Instant::now()));
+    }
+
+    #[test]
+    fn skill_desc_line_clips_on_char_boundary() {
+        assert_eq!(skill_desc_line("  Ship the app  "), "Ship the app");
+        let long = "x".repeat(100);
+        let clipped = skill_desc_line(&long);
+        assert!(clipped.ends_with('…'));
+        assert_eq!(clipped.chars().count(), 61); // 60 + the ellipsis
+                                                 // CJK truncation must not panic (byte slicing would).
+        let cjk = "部".repeat(80);
+        let clipped_cjk = skill_desc_line(&cjk);
+        assert!(clipped_cjk.ends_with('…'));
+        assert_eq!(clipped_cjk.chars().count(), 61);
+        assert_eq!(skill_desc_line(""), "");
     }
 }

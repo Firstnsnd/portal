@@ -1927,6 +1927,19 @@ impl PortalApp {
                 } else {
                     Vec::new()
                 };
+                // File-skill dirs (None ⇔ disabled): freezing directories
+                // only — the scan runs on the runner thread. The project
+                // layer follows the focused session's machine; the remote
+                // layer only while its SFTP channel is live.
+                let file_skills = if self.settings.ai_skills_enabled {
+                    Some(portal::agent::skill_files::SkillDirs::for_session(
+                        panel_ctx.default_scope,
+                        &env.cwd,
+                        panel_ctx.remote_ready(),
+                    ))
+                } else {
+                    None
+                };
 
                 let ai = std::sync::Arc::clone(&tab.ai_chat);
                 let llm_config = self.settings.llm.clone();
@@ -2029,10 +2042,7 @@ impl PortalApp {
                             terminal_digest,
                             memory: memory_enabled.then(|| std::sync::Arc::clone(&ai_memory)),
                             skills,
-                            // Wired up in the file-skills commit: the dirs
-                            // fold needs panel_ctx.remote_ready(), which the
-                            // UI-side scan plumbing ships with.
-                            file_skills: None,
+                            file_skills,
                         };
                         begin_ai_turn(
                             llm_config,

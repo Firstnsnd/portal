@@ -385,7 +385,12 @@ pub fn t(key: &str) -> &'static str {
         "ai_terminal_context" => "Permitir que la IA vea el terminal",
         "ai_terminal_context_desc" => "Incluye una instantánea del terminal enfocado (texto en pantalla, salida reciente, comandos terminados) en el prompt de la IA al enviar un mensaje. Solo se lee al enviar — nada se guarda. Desactívalo si prefieres que la IA nunca vea tu pantalla.",
         "ai_skills" => "Permitir que la IA ejecute snippets",
-        "ai_skills_desc" => "La IA puede ejecutar tus snippets guardados con la herramienta run_skill; cada ejecución muestra el comando completo y pide tu confirmación.",
+        "skills" => "Habilidades",
+        "no_skills" => "No hay habilidades",
+        "skills_remote_only_hint" => "La sesión enfocada es remota — solo se muestra la biblioteca global; las habilidades del proyecto del host siguen disponibles para la IA.",
+        "skill_source_global" => "global",
+        "skill_source_project" => "proyecto",
+        "ai_skills_desc" => "La IA puede ejecutar tus snippets guardados con la herramienta run_skill y cargar archivos de habilidades markdown de tu carpeta de habilidades con load_skill; cada ejecución muestra el comando o archivo completo y pide tu confirmación.",
         "ai_memory" => "Memoria de conocimiento de la IA",
         "ai_memory_desc" => "Permite que la IA guarde pequeños datos (tus preferencias, notas del proyecto) en un archivo local privado y los recuerde en conversaciones posteriores. Cada guardado pasa por un análisis de secretos y un diálogo de confirmación; no se envía nada salvo a tu LLM configurado. Gestiona las entradas abajo: la IA nunca borra ni edita nada sin tu aprobación.",
         "ai_memory_new_entry" => "Añadir una entrada",
@@ -445,6 +450,10 @@ pub fn tf(key: &str, arg: &str) -> String {
         "job.notify.zmodem_upload_failed" => format!("Fallo al subir por ZMODEM — {}", arg),
         "job.notify.zmodem_download_failed" => format!("Fallo al descargar por ZMODEM — {}", arg),
         "ai_memory_entries" => format!("{arg} guardadas"),
+        "skills_empty_hint" => format!(
+            "Coloca archivos .md de habilidades en {arg} — cada archivo es una habilidad que la IA puede cargar (con tu confirmación)."
+        ),
+        "skills_ask_prefill" => format!("Sigue las instrucciones de la habilidad '{arg}'."),
         "ai_memory_gate_error" => format!(
             "Rechazado: esto parece {arg}. Portal nunca guarda credenciales en la memoria; describe para qué sirve el secreto en lugar de pegar su valor."
         ),

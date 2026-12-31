@@ -385,7 +385,12 @@ pub fn t(key: &str) -> &'static str {
         "ai_terminal_context" => "AIにターミナルを見せる",
         "ai_terminal_context_desc" => "メッセージ送信時に、フォーカス中のターミナルのスナップショット（画面テキスト・最近の出力・完了コマンド）をAIプロンプトに含めます。送信時にのみ読み取られ、保存はされません。AIに画面を見せたくない場合はオフにしてください。",
         "ai_skills" => "AI にスニペットの実行を許可",
-        "ai_skills_desc" => "AI が run_skill ツールで保存済みスニペットを実行できます。実行ごとに完全なコマンドを表示し、確認を求めます。",
+        "skills" => "スキル",
+        "no_skills" => "スキルが見つかりません",
+        "skills_remote_only_hint" => "フォーカス中はリモートセッションのため、グローバルライブラリのみ表示。ホスト上のプロジェクトスキルも AI から利用できます。",
+        "skill_source_global" => "グローバル",
+        "skill_source_project" => "プロジェクト",
+        "ai_skills_desc" => "AI が run_skill ツールで保存済みスニペットを実行し、load_skill でスキルフォルダ内の markdown スキルファイルを読み込めます。実行ごとに完全なコマンドまたはファイル内容を表示し、確認を求めます。",
         "ai_memory" => "AI ナレッジメモリ",
         "ai_memory_desc" => "AI が小さな事実(あなたの好みやプロジェクトのメモ)をローカルの非公開ファイルに保存し、以降の会話で参照できるようにします。保存のたびにシークレット検査と確認ダイアログを経由し、設定した LLM 以外には送信されません。エントリは下で管理できます——AI があなたの承認なしに削除・変更することはありません。",
         "ai_memory_new_entry" => "エントリを追加",
@@ -445,6 +450,10 @@ pub fn tf(key: &str, arg: &str) -> String {
         "job.notify.zmodem_upload_failed" => format!("ZMODEM アップロードに失敗しました — {}", arg),
         "job.notify.zmodem_download_failed" => format!("ZMODEM ダウンロードに失敗しました — {}", arg),
         "ai_memory_entries" => format!("{arg} 件保存済み"),
+        "skills_empty_hint" => format!(
+            "{arg} に .md スキルファイルを置いてください — 各ファイルが 1 つのスキルで、AI が確認のうえ読み込めます。"
+        ),
+        "skills_ask_prefill" => format!("「{arg}」スキルの指示に従ってください。"),
         "ai_memory_gate_error" => format!(
             "拒否されました——これは{arg}のようです。Portal は認証情報をメモリに保存しません。値を貼る代わりに、その秘密の用途を記述してください。"
         ),

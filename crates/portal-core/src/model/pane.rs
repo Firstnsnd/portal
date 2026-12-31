@@ -194,8 +194,15 @@ pub struct Tab {
     pub broadcast_enabled: bool,
     /// Whether the unified tools drawer (broadcast + snippets + metrics) is open
     pub tools_drawer_open: bool,
-    /// Which content tab is active: false = Metrics (default), true = Snippets
-    pub tools_tab: u8, // 0=Metrics 1=Snippets 2=Tunnels
+    /// Which tools-drawer content tab is active (see the arms below).
+    pub tools_tab: u8, // 0=Metrics 1=Snippets 2=Tunnels 3=Skills
+    /// Cached LOCAL file-skill listing for the tools drawer's Skills tab
+    /// with its scan time (a 2 s TTL governs rescans). `None` = the tab has
+    /// not opened the Skills tab yet — no disk I/O until then.
+    pub skills_cache: Option<(
+        std::time::Instant,
+        Vec<crate::agent::skill_files::SkillFile>,
+    )>,
     /// Pending snippet command to execute on next frame (after drawer closes and PTY resizes)
     pub pending_snippet: Option<String>,
     /// AI chat state + draggable orb for this tab.

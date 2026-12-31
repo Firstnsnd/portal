@@ -402,7 +402,12 @@ pub fn t(key: &str) -> &'static str {
         "ai_terminal_context" => "Let the AI see the terminal",
         "ai_terminal_context_desc" => "Include a snapshot of the focused terminal (screen text, recent output, finished commands) in the AI prompt when you send a message. Read only when sending — nothing is stored. Turn off if you prefer the AI never sees your screen.",
         "ai_skills" => "Let the AI run snippets",
-        "ai_skills_desc" => "The AI can run your saved snippets with the run_skill tool; every run shows the full command and asks for your confirmation.",
+        "skills" => "Skills",
+        "no_skills" => "No skills found",
+        "skills_remote_only_hint" => "Focused session is remote — listing the global library only; the host's project skills stay available to the AI.",
+        "skill_source_global" => "global",
+        "skill_source_project" => "project",
+        "ai_skills_desc" => "The AI can run your saved snippets with the run_skill tool and load markdown skill files from your skills folder with load_skill; every run shows the full command or file and asks for your confirmation.",
         "ai_memory" => "AI knowledge memory",
         "ai_memory_desc" => "Let the AI save small facts (your preferences, project notes) to a private local file and recall them in later conversations. Every save passes a secret scan and a confirmation dialog; nothing is sent anywhere except to your configured LLM. Manage the entries below — the AI never deletes or edits anything without your approval.",
         "ai_memory_new_entry" => "Add an entry",
@@ -474,6 +479,10 @@ pub fn tf(key: &str, arg: &str) -> String {
         "job.notify.zmodem_upload_failed" => format!("ZMODEM upload failed — {}", arg),
         "job.notify.zmodem_download_failed" => format!("ZMODEM download failed — {}", arg),
         "ai_memory_entries" => format!("{arg} saved"),
+        "skills_empty_hint" => format!(
+            "Put .md skill files in {arg} — each file is one skill the AI can load on request (with your confirmation)."
+        ),
+        "skills_ask_prefill" => format!("Follow the instructions in the '{arg}' skill."),
         "ai_memory_gate_error" => format!(
             "Refused — this looks like {arg}. Portal never stores credentials in memory; describe what the secret is for instead of its value."
         ),

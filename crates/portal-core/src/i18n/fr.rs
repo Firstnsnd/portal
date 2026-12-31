@@ -385,7 +385,12 @@ pub fn t(key: &str) -> &'static str {
         "ai_terminal_context" => "Laisser l'IA voir le terminal",
         "ai_terminal_context_desc" => "Inclut un instantané du terminal au premier plan (texte à l'écran, sortie récente, commandes terminées) dans le prompt de l'IA à l'envoi d'un message. Lu uniquement à l'envoi — rien n'est conservé. Désactivez si vous préférez que l'IA ne voie jamais votre écran.",
         "ai_skills" => "Autoriser l'IA à exécuter les snippets",
-        "ai_skills_desc" => "L'IA peut exécuter vos snippets enregistrés avec l'outil run_skill ; chaque exécution affiche la commande complète et demande votre confirmation.",
+        "skills" => "Compétences",
+        "no_skills" => "Aucune compétence",
+        "skills_remote_only_hint" => "La session active est distante — seule la bibliothèque globale est listée ; les compétences du projet sur l'hôte restent accessibles à l'IA.",
+        "skill_source_global" => "global",
+        "skill_source_project" => "projet",
+        "ai_skills_desc" => "L'IA peut exécuter vos snippets enregistrés avec l'outil run_skill et charger des fichiers de compétences markdown depuis votre dossier de compétences avec load_skill ; chaque exécution affiche la commande ou le fichier complet et demande votre confirmation.",
         "ai_memory" => "Mémoire de connaissances IA",
         "ai_memory_desc" => "Permet à l'IA d'enregistrer de petits faits (vos préférences, notes de projet) dans un fichier local privé et de les retrouver dans les conversations suivantes. Chaque enregistrement passe par une analyse de secrets et une confirmation ; rien n'est envoyé ailleurs qu'à votre LLM configuré. Gérez les entrées ci-dessous — l'IA ne supprime ni ne modifie rien sans votre approbation.",
         "ai_memory_new_entry" => "Ajouter une entrée",
@@ -445,6 +450,10 @@ pub fn tf(key: &str, arg: &str) -> String {
         "job.notify.zmodem_upload_failed" => format!("Échec de l'envoi ZMODEM — {}", arg),
         "job.notify.zmodem_download_failed" => format!("Échec du téléchargement ZMODEM — {}", arg),
         "ai_memory_entries" => format!("{arg} enregistrées"),
+        "skills_empty_hint" => format!(
+            "Placez des fichiers .md de compétences dans {arg} — chaque fichier est une compétence que l'IA peut charger (avec votre confirmation)."
+        ),
+        "skills_ask_prefill" => format!("Suivez les instructions de la compétence « {arg} »."),
         "ai_memory_gate_error" => format!(
             "Refusé — cela ressemble à {arg}. Portal n'enregistre jamais d'identifiants en mémoire ; décrivez à quoi sert le secret au lieu d'en coller la valeur."
         ),

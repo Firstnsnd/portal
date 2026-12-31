@@ -123,6 +123,23 @@ structurally, per tool class:
 - **Structural actions** (`close_tab`, `new_tab`, `connect_host`,
   `split_pane`) each park on an action modal describing exactly what will
   happen; the last tab of a window cannot be closed at all.
+- **Skills are two gated surfaces.** *Snippet skills* (`run_skill`) expand a
+  saved command template and park on the command modal showing the fully
+  expanded line — parameters resolved, nothing hidden. *File skills*
+  (`load_skill`) are markdown instruction files the user keeps on disk:
+  a roster (name + source + description only) is injected into the system
+  prompt, and the model pulls one in by name. Loading parks on a command
+  modal showing the source path and a 2000-char body preview; **Apply**
+  feeds the body into the conversation as guidance-only text — nothing is
+  executed by the load itself, and every command the skill's instructions
+  suggest still goes through its own `run_command` approval. Unknown or
+  ambiguous names fail before parking (self-correctable error, no modal).
+  Skills live in two layers — the global library
+  (`<config_dir>/skills/`) and a project layer (`.portal/skills/` next to
+  the focused session's cwd; on an SSH pane the remote layer, scanned over
+  SFTP on the runner thread) — with project shadowing global on name
+  collisions. A skill's body leaves the wire history when the 160-item
+  trim reaches it; reloading re-prompts for approval, by design.
 - **Reads and `switch_tab` need no approval** — they touch nothing beyond
   the model context or the window's active-tab pointer.
 - **`connect_host` accepts configured names only.** The model cannot make
@@ -242,11 +259,13 @@ With a real model configured (Settings → AI) and a throwaway directory:
 - `crates/portal-core/src/llm/` — tool-aware wire format + SSE tool-call accumulators
   (`stream_chat_with_tools`); `degrade_tool_history` + `trim_history`
   (`MAX_HISTORY_ITEMS`).
-- `crates/portal-core/src/agent/` — UI-agnostic core: `tools.rs` (11 schemas + strict parsing
+- `crates/portal-core/src/agent/` — UI-agnostic core: `tools.rs` (16 schemas + strict parsing
   + approval routing), `session.rs` (request channel, roster rendering,
-  `ArmedCommand`), `runner.rs` (loop, approvals, command-output polling),
-  `store.rs` (`FileStore`; `LocalStore`, `RemoteStore`), `diff.rs`
-  (Myers line diff).
+  `ArmedCommand`), `runner.rs` (loop, approvals, command-output polling,
+  the pre-turn file-skill scan/roster hydration), `skills.rs` (snippet
+  skills), `skill_files.rs` (markdown file skills: frontmatter parsing,
+  two-layer scan, roster, resolver), `store.rs` (`FileStore`;
+  `LocalStore`, `RemoteStore`), `diff.rs` (Myers line diff).
 - `crates/portal-core/src/terminal/ai_capture.rs` — sentinel wrapping, output capture, display
   rewrite, `run_command_result` formatting.
 - `crates/portal-ui/src/app/ai_session_bridge.rs` — the GUI-side executor: roster snapshots,

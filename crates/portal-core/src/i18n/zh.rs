@@ -402,7 +402,12 @@ pub fn t(key: &str) -> &'static str {
         "ai_terminal_context" => "让 AI 看到终端内容",
         "ai_terminal_context_desc" => "发送消息时,将当前终端的快照(屏幕文本、最近输出、已完成的命令)附入 AI 提示词。仅在发送时读取,不做任何存储。若不希望 AI 看到你的屏幕,可关闭此功能。",
         "ai_skills" => "允许 AI 运行片段",
-        "ai_skills_desc" => "AI 可以通过 run_skill 工具运行你保存的片段;每次运行都会显示完整命令并请求你的确认。",
+        "skills" => "技能",
+        "no_skills" => "未找到技能",
+        "skills_remote_only_hint" => "当前焦点是远程会话 — 仅列出全局技能库；主机上的项目层技能仍对 AI 可见。",
+        "skill_source_global" => "全局",
+        "skill_source_project" => "项目",
+        "ai_skills_desc" => "AI 可以通过 run_skill 工具运行你保存的片段，并通过 load_skill 从技能目录加载 markdown 技能文件；每次运行都会显示完整命令或文件内容并请求你的确认。",
         "ai_memory" => "AI 知识记忆",
         "ai_memory_desc" => "允许 AI 将少量事实(你的偏好、项目要点)保存到本地私有文件,并在之后的对话中引用。每次保存都会经过秘密扫描和确认弹窗;除你配置的 LLM 外不会发送到任何地方。可在下方管理条目——AI 未经你确认不能删除或修改任何内容。",
         "ai_memory_new_entry" => "添加条目",
@@ -465,6 +470,10 @@ pub fn tf(key: &str, arg: &str) -> String {
         "job.notify.zmodem_upload_failed" => format!("ZMODEM 上传失败 —— {}", arg),
         "job.notify.zmodem_download_failed" => format!("ZMODEM 下载失败 —— {}", arg),
         "ai_memory_entries" => format!("已保存 {arg} 条"),
+        "skills_empty_hint" => format!(
+            "把 .md 技能文件放到 {arg} — 每个文件是一个技能，AI 可按需加载（需你确认）。"
+        ),
+        "skills_ask_prefill" => format!("请按照“{arg}”技能中的说明执行。"),
         "ai_memory_gate_error" => format!(
             "已拒绝——这看起来像{arg}。Portal 不会在记忆中存储凭据;请描述该秘密的用途,而不是粘贴其值。"
         ),

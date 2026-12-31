@@ -39,6 +39,16 @@ pub(crate) struct AgentPanelContext {
     pub default_scope: portal::agent::types::Scope,
 }
 
+impl AgentPanelContext {
+    /// Whether the focused SSH pane's SFTP channel is live right now. Pure
+    /// (enum compare, no watch poll, no I/O): the file-skills fold uses it to
+    /// decide whether the session's remote project layer may be scanned —
+    /// a not-yet-ready host just means no project layer this turn.
+    pub(crate) fn remote_ready(&self) -> bool {
+        self.exec_status == ExecEnvStatus::Ready
+    }
+}
+
 /// Drawer-facing readiness of the focused pane's execution environment.
 /// Derived live each frame from the session's connection state, the SFTP
 /// support probe, and the endpoint watch, so the environment row tracks the

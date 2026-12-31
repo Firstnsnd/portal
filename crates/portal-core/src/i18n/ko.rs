@@ -385,7 +385,12 @@ pub fn t(key: &str) -> &'static str {
         "ai_terminal_context" => "AI가 터미널 보기 허용",
         "ai_terminal_context_desc" => "메시지를 보낼 때 포커스된 터미널의 스냅샷(화면 텍스트, 최근 출력, 완료된 명령)을 AI 프롬프트에 포함합니다. 전송 시에만 읽히며 저장되지 않습니다. AI가 화면을 보지 못하게 하려면 끄세요.",
         "ai_skills" => "AI가 스니펫 실행 허용",
-        "ai_skills_desc" => "AI가 run_skill 도구로 저장된 스니펫을 실행할 수 있습니다. 실행할 때마다 전체 명령을 보여주고 확인을 요청합니다.",
+        "skills" => "스킬",
+        "no_skills" => "스킬이 없습니다",
+        "skills_remote_only_hint" => "포커스된 세션이 원격이므로 전역 라이브러리만 표시합니다. 호스트의 프로젝트 스킬도 AI가 사용할 수 있습니다.",
+        "skill_source_global" => "전역",
+        "skill_source_project" => "프로젝트",
+        "ai_skills_desc" => "AI가 run_skill 도구로 저장된 스니펫을 실행하고 load_skill로 스킬 폴더의 markdown 스킬 파일을 불러올 수 있습니다. 실행할 때마다 전체 명령이나 파일 내용을 보여주고 확인을 요청합니다.",
         "ai_memory" => "AI 지식 메모리",
         "ai_memory_desc" => "AI가 작은 사실(선호도, 프로젝트 메모)을 로컬 전용 파일에 저장하고 이후 대화에서 참조할 수 있게 합니다. 저장할 때마다 시크릿 검사와 확인 대화상자를 거치며, 설정한 LLM 외에는 아무 곳에도 전송되지 않습니다. 항목은 아래에서 관리하세요 — AI는 사용자의 승인 없이는 절대 삭제하거나 수정하지 않습니다.",
         "ai_memory_new_entry" => "항목 추가",
@@ -454,6 +459,10 @@ pub fn tf(key: &str, arg: &str) -> String {
         "job.notify.zmodem_upload_failed" => format!("ZMODEM 업로드 실패 — {}", arg),
         "job.notify.zmodem_download_failed" => format!("ZMODEM 다운로드 실패 — {}", arg),
         "ai_memory_entries" => format!("{arg}개 저장됨"),
+        "skills_empty_hint" => format!(
+            "{arg}에 .md 스킬 파일을 넣으세요 — 각 파일이 하나의 스킬이며 AI가 확인 후 불러올 수 있습니다."
+        ),
+        "skills_ask_prefill" => format!("'{arg}' 스킬의 지시를 따르세요."),
         "ai_memory_gate_error" => format!(
             "거부됨 — {arg}으로 보입니다. Portal은 자격 증명을 메모리에 저장하지 않습니다. 값을 붙여넣는 대신 그 시크릿의 용도를 설명하세요."
         ),
