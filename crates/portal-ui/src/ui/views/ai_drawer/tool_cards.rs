@@ -343,6 +343,7 @@ mod tests {
             path: path.into(),
             status: portal::agent::types::ToolStatus::Applied,
             diff: Some(diff),
+            warning: None,
         };
         let height_of = |cards: Vec<ToolCard>| {
             let ctx = egui::Context::default();
@@ -395,6 +396,7 @@ mod tests {
             path: path.into(),
             status: portal::agent::types::ToolStatus::Applied,
             diff: Some(portal::agent::diff::diff_lines(&before, &after)),
+            warning: None,
         };
         let out = click_group_at(vec![mk("/tmp/a.conf"), mk("/tmp/b.conf")], |r| {
             egui::pos2(r.right() - 25.0, r.bottom() - 18.0)
@@ -432,6 +434,7 @@ mod tests {
             path: path.into(),
             status: portal::agent::types::ToolStatus::Applied,
             diff: Some(portal::agent::diff::diff_lines(&before, &after)),
+            warning: None,
         };
         let agent: AgentRunHandle = Arc::new(Mutex::new(portal::agent::types::AgentRunState {
             entries: vec![
@@ -494,6 +497,7 @@ mod tests {
             path: path.into(),
             status: portal::agent::types::ToolStatus::Applied,
             diff: Some(portal::agent::diff::diff_lines(before, after)),
+            warning: None,
         };
         let cards = [mk("/tmp/one.rs"), mk("/tmp/two.rs"), mk("/tmp/three.rs")];
 
@@ -597,6 +601,7 @@ mod tests {
                 path: path.into(),
                 status: portal::agent::types::ToolStatus::Applied,
                 diff: Some(diff.clone()),
+                warning: None,
             })
         };
         let read = TranscriptEntry::Tool(ToolCard {
@@ -605,6 +610,7 @@ mod tests {
             path: "/tmp/x.txt".into(),
             status: portal::agent::types::ToolStatus::Ok,
             diff: None,
+            warning: None,
         });
         let listing = TranscriptEntry::Tool(ToolCard {
             name: portal::agent::tools::TOOL_LIST_DIR.into(),
@@ -612,6 +618,7 @@ mod tests {
             path: "/tmp".into(),
             status: portal::agent::types::ToolStatus::Ok,
             diff: None,
+            warning: None,
         });
         let session_tool = TranscriptEntry::Tool(ToolCard {
             name: portal::agent::tools::TOOL_SWITCH_TAB.into(),
@@ -619,6 +626,7 @@ mod tests {
             path: String::new(),
             status: portal::agent::types::ToolStatus::Ok,
             diff: None,
+            warning: None,
         });
         let bubbles_of = |entries: Vec<TranscriptEntry>| {
             let agent: AgentRunHandle = Arc::new(Mutex::new(portal::agent::types::AgentRunState {
@@ -684,6 +692,7 @@ mod tests {
             path: path.into(),
             status: portal::agent::types::ToolStatus::Applied,
             diff: Some(portal::agent::diff::diff_lines("a\n", "b\n")),
+            warning: None,
         };
         let mk_read = |path: &str| ToolCard {
             name: "read_file".into(),
@@ -691,6 +700,7 @@ mod tests {
             path: path.into(),
             status: portal::agent::types::ToolStatus::Ok,
             diff: None,
+            warning: None,
         };
         let cards = [
             mk_read("/r/one.txt"),
@@ -856,6 +866,7 @@ mod tests {
             path: path.into(),
             status: portal::agent::types::ToolStatus::Ok,
             diff: None,
+            warning: None,
         };
         let mk_listing = |path: &str| ToolCard {
             name: portal::agent::tools::TOOL_LIST_DIR.into(),
@@ -863,6 +874,7 @@ mod tests {
             path: path.into(),
             status: portal::agent::types::ToolStatus::Ok,
             diff: None,
+            warning: None,
         };
         let out = click_group_at(vec![mk_read("/r/one.txt"), mk_listing("/tmp")], |r| {
             egui::pos2(r.right() - 25.0, r.bottom() - 18.0)
@@ -884,6 +896,7 @@ mod tests {
             path: "tab 1 · session 2 (local)".into(),
             status: portal::agent::types::ToolStatus::Ok,
             diff: None,
+            warning: None,
         };
         let ctx = egui::Context::default();
         let mut h = 0.0f32;
@@ -942,6 +955,7 @@ mod tests {
                     path: "/tmp/a.conf".into(),
                     status: portal::agent::types::ToolStatus::Applied,
                     diff: None,
+                    warning: None,
                 },
             );
         });

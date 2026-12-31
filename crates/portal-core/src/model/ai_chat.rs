@@ -203,6 +203,9 @@ pub struct AgentContext {
     /// `load_skill` tool is stripped). The scan itself runs on the runner
     /// thread before turn 1 — the UI never touches skill files.
     pub file_skills: Option<crate::agent::skill_files::SkillDirs>,
+    /// Usage-stats store for file skills (`None` = stats off, e.g. tests).
+    /// The runner records one count per approved `load_skill`.
+    pub skill_stats: Option<crate::agent::skill_stats::SkillStatsHandle>,
 }
 
 impl std::fmt::Debug for AgentContext {
@@ -224,6 +227,7 @@ impl std::fmt::Debug for AgentContext {
             .field("memory", &self.memory.is_some())
             .field("skills", &self.skills.len())
             .field("file_skills", &self.file_skills.is_some())
+            .field("skill_stats", &self.skill_stats.is_some())
             .finish()
     }
 }
@@ -518,6 +522,7 @@ pub fn begin_ai_turn(
         // The scan itself runs on the runner thread, before turn 1.
         file_skills: ctx.file_skills.clone(),
         skill_files: Vec::new(),
+        skill_stats: ctx.skill_stats.clone(),
     };
     // The stream layer polls this flag between chunks, so Stop cancels an
     // in-flight model request instead of waiting for it to finish.
@@ -552,6 +557,7 @@ mod tests {
             memory: None,
             skills: Vec::new(),
             file_skills: None,
+            skill_stats: None,
         }
     }
 
@@ -885,6 +891,7 @@ mod tests {
             scope: crate::agent::memory::MemoryScope::Global,
             created_at: 1,
             last_used_at: 1,
+            use_count: 0,
         }];
         let agent_p = build_agent_system_prompt(&ctx, &entries, &skills);
         let roster_at = agent_p.find("Addressing contract").expect("roster");
@@ -927,6 +934,7 @@ mod tests {
             scope: crate::agent::memory::MemoryScope::Global,
             created_at: 1,
             last_used_at: 1,
+            use_count: 0,
         }];
         let digest = crate::terminal::digest::TerminalDigest {
             viewport: "vaniot@mac ~ % cargo test".to_string(),

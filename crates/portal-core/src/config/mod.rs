@@ -1301,6 +1301,12 @@ pub fn ai_memory_file_path() -> PathBuf {
     config_dir().join("ai_memory.json")
 }
 
+/// Get the AI file-skill usage-stats file path (`agent/skill_stats.rs` owns
+/// the format).
+pub fn ai_skill_stats_file_path() -> PathBuf {
+    config_dir().join("ai_skill_stats.json")
+}
+
 // ── Connection History ──────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

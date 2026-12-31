@@ -124,6 +124,12 @@ pub struct KnowledgeEntry {
     pub scope: MemoryScope,
     pub created_at: u64,
     pub last_used_at: u64,
+    /// How many prompt injections have matched this entry (observability for
+    /// the memory manager UI — "N uses" next to the last-used time). Additive
+    /// serde default → no version bump; files written before the field
+    /// existed load with 0.
+    #[serde(default)]
+    pub use_count: u64,
 }
 
 /// On-disk envelope (versioned like `session_state.json`). `next_id` is
@@ -289,6 +295,7 @@ impl MemoryStore {
             scope,
             created_at: now,
             last_used_at: now,
+            use_count: 0,
         });
         self.save();
         Ok(id)
@@ -369,6 +376,7 @@ impl MemoryStore {
         });
         for i in &hits {
             self.entries[*i].last_used_at = now;
+            self.entries[*i].use_count += 1;
         }
         let mut out = Vec::new();
         let mut used = 0usize;
@@ -778,6 +786,7 @@ mod tests {
             scope,
             created_at: 1000,
             last_used_at: last_used,
+            use_count: 0,
         }
     }
 
@@ -980,6 +989,45 @@ mod tests {
         assert!(picked.is_empty());
         assert!(!touched, "no match → no touch → no disk write");
         assert_eq!(s.entries()[0].last_used_at, 100);
+    }
+
+    #[test]
+    fn matched_increments_use_count_once_per_injection() {
+        let mut s = store_with_entries(vec![
+            entry(1, "a entry", MemoryScope::Global, 100),
+            entry(2, "b entry", MemoryScope::Global, 200),
+            entry(3, "host only", MemoryScope::host("prod-01"), 300),
+        ]);
+        s.matched(None, None, 999, 2000);
+        assert_eq!(s.entries()[0].use_count, 1);
+        assert_eq!(s.entries()[1].use_count, 1);
+        assert_eq!(s.entries()[2].use_count, 0, "unmatched must not count");
+        // A second injection counts each match exactly once more — the
+        // counter tracks injections, not budget-fit decisions.
+        s.matched(None, None, 1000, 2000);
+        assert_eq!(s.entries()[0].use_count, 2);
+    }
+
+    #[test]
+    fn use_count_defaults_to_zero_when_absent_from_file() {
+        // Files written before the field existed (same store version — the
+        // additive-default rule) must load, with a zero counter.
+        let dir = std::env::temp_dir().join(format!(
+            "portal_mem_usecount_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("ai_memory.json");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"next_id":2,"entries":[{"id":1,"text":"old entry","scope":{"kind":"global"},"created_at":1,"last_used_at":2}]}"#,
+        )
+        .unwrap();
+        let s = MemoryStore::load(&path);
+        assert_eq!(s.entry_count(), 1);
+        assert_eq!(s.entries()[0].use_count, 0);
+        assert_eq!(s.entries()[0].text, "old entry");
     }
 
     // ── sanitization gate: blocked shapes ──

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::diff::DiffView;
+use super::memory::SecretCategory;
 use crate::llm::types::ChatItem;
 
 /// Which filesystem a tool call targets.
@@ -80,6 +81,21 @@ pub struct ToolCard {
     /// Before/after diff for write/edit calls (set once the change is
     /// proposed; kept on the card so applied edits stay inspectable).
     pub diff: Option<DiffView>,
+    /// Secret-scan verdict on the result content (read_file / run_command
+    /// only). WARN-ONLY: shown as a badge on the card and echoed as a note
+    /// at the head of the model-facing content — nothing is blocked,
+    /// redacted, or parked on an approval. `None` when the scan found
+    /// nothing (and for every other tool).
+    pub warning: Option<SecretCategory>,
+}
+
+impl ToolCard {
+    /// Builder-style copy so the runner's `card_base` closures keep their
+    /// `(ToolStatus, Option<DiffView>) -> ToolCard` signatures.
+    pub fn with_warning(mut self, warning: Option<SecretCategory>) -> Self {
+        self.warning = warning;
+        self
+    }
 }
 
 /// A tool call awaiting the user's Apply/Reject decision. File changes

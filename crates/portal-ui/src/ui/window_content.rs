@@ -2043,6 +2043,7 @@ impl PortalApp {
                             memory: memory_enabled.then(|| std::sync::Arc::clone(&ai_memory)),
                             skills,
                             file_skills,
+                            skill_stats: None,
                         };
                         begin_ai_turn(
                             llm_config,

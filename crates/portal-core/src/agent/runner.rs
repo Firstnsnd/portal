@@ -19,8 +19,8 @@ use crate::llm::types::{
 
 use super::diff::{diff_lines, DiffView};
 use super::memory::{
-    unix_now, with_store, AddError, KnowledgeEntry, MemoryHandle, MemoryScope, MAX_ENTRIES,
-    MAX_ENTRY_CHARS,
+    unix_now, with_store, AddError, KnowledgeEntry, MemoryHandle, MemoryScope, SecretCategory,
+    MAX_ENTRIES, MAX_ENTRY_CHARS,
 };
 use super::session::{self, ArmedCommand, SessionRequest, SplitArg};
 use super::store::FileStore;
@@ -163,6 +163,10 @@ pub struct AgentEnv {
     /// runner thread before turn 1. Empty = disabled or nothing found
     /// (load_skill is stripped in both cases).
     pub skill_files: Vec<crate::agent::skill_files::SkillFile>,
+    /// Usage-stats store for file skills (`None` = stats disabled, e.g.
+    /// in tests; production folds the process-wide handle). Recorded on
+    /// every approved `load_skill`.
+    pub skill_stats: Option<crate::agent::skill_stats::SkillStatsHandle>,
     /// Volatile tail of the system prompt (memory + digest + tool rules).
     /// `hydrate_skill_files` appends the file-skills roster to
     /// `system_prompt` BEFORE this, so stable knowledge stays ahead of the
@@ -391,6 +395,26 @@ pub fn run_agent_loop(
     }
 }
 
+/// Secret scan over a finalized tool result (read_file / run_command only).
+/// WARN-ONLY: the verdict lands on the card and as a note at the head of
+/// the content — the result is never blocked, redacted, or parked on an
+/// approval. Scans exactly what the model will see: content past
+/// `cap_tool_result`/`cap_tail` is not scanned and not warned.
+fn scan_tool_result(content: &str) -> Option<SecretCategory> {
+    crate::agent::memory::scan_for_secrets(content)
+}
+
+/// The model-facing warn-only note. English by house convention for tool
+/// results; the original content stays verbatim below.
+fn with_secret_warning(content: &str, category: SecretCategory) -> String {
+    format!(
+        "Note: this result appears to contain {}. Do not repeat it verbatim in \
+         your reply, and never store it via save_memory.\n\n{}",
+        category.as_str(),
+        content
+    )
+}
+
 /// Execute one tool call: read-only tools run at once; write-class tools
 /// produce a planned change and either auto-apply or park on the approval
 /// channel; session-control tools route through the GUI bridge. Returns the
@@ -412,6 +436,7 @@ fn execute_call(
                 path: String::new(),
                 status: ToolStatus::Error(e.clone()),
                 diff: None,
+                warning: None,
             };
             return (card, e);
         }
@@ -422,6 +447,7 @@ fn execute_call(
         path: request.target_label(),
         status,
         diff,
+        warning: None,
     };
 
     // ── Knowledge tools touch neither filesystem nor session state; the
@@ -459,6 +485,7 @@ fn execute_call(
         path: request.target_label(),
         status,
         diff,
+        warning: None,
     };
     let store: &dyn FileStore = match scope {
         Scope::Local => env.local.as_ref(),
@@ -486,7 +513,20 @@ fn execute_call(
             Err(e) => e,
         },
         ToolRequest::ReadFile { path, .. } => match store.read(path) {
-            Ok(content) => return (card_base(ToolStatus::Ok, None), cap_tool_result(content)),
+            Ok(content) => {
+                // Warn-only secret scan over the capped content — exactly
+                // what the model will see; nothing is blocked or redacted.
+                let capped = cap_tool_result(content);
+                let warning = scan_tool_result(&capped);
+                let content = match warning {
+                    Some(c) => with_secret_warning(&capped, c),
+                    None => capped,
+                };
+                return (
+                    card_base(ToolStatus::Ok, None).with_warning(warning),
+                    content,
+                );
+            }
             Err(e) => e,
         },
         ToolRequest::WriteFile { .. } | ToolRequest::EditFile { .. } => {
@@ -654,16 +694,38 @@ fn execute_skill_file_call(
         path: skill.path.clone(),
         status,
         diff: None,
+        warning: None,
     };
     match decision {
         Some(ApprovalDecision::Apply) => {
+            // Observability: count the approved load (process-wide store).
+            if let Some(stats) = &env.skill_stats {
+                crate::agent::skill_stats::record_load(stats, &skill.name, &skill.path);
+            }
+            // Feedback loop (Skill → Memory): nudge the model to write the
+            // reusable outcome back. Only when memory is enabled this run —
+            // otherwise save_memory is not among the advertised tools and
+            // the guidance would be dead text.
+            let guidance = if env.memory.is_some() {
+                format!(
+                    " When the workflow finishes, use save_memory (it asks for approval \
+                     like every other write) to record what is worth reusing — root \
+                     causes, fixes, gotchas, any steps \"{}\" got wrong — and mention \
+                     the skill name so future runs surface it; matching memories appear \
+                     automatically in later prompts.",
+                    skill.name
+                )
+            } else {
+                String::new()
+            };
             let content = format!(
                 "Loaded skill \"{}\" from {} ({} layer). The text below is guidance only \
                  — nothing has been executed; work through it with the other tools, \
-                 approving each step.\n\n{}",
+                 approving each step.{}\n\n{}",
                 skill.name,
                 skill.path,
                 skill.source.as_str(),
+                guidance,
                 body
             );
             (card(ToolStatus::Ok), content)
@@ -1191,10 +1253,23 @@ fn execute_run_command(
         stopped,
         &armed.session_label,
     );
+    // Warn-only secret scan on the finalized content — partial output can
+    // hold a secret too, so the Rejected card is flagged as well.
+    let warning = scan_tool_result(&content);
+    let content = match warning {
+        Some(c) => with_secret_warning(&content, c),
+        None => content,
+    };
     if stopped {
-        (card_base(ToolStatus::Rejected, None), content)
+        (
+            card_base(ToolStatus::Rejected, None).with_warning(warning),
+            content,
+        )
     } else {
-        (card_base(ToolStatus::Ok, None), content)
+        (
+            card_base(ToolStatus::Ok, None).with_warning(warning),
+            content,
+        )
     }
 }
 
@@ -1371,6 +1446,7 @@ mod tests {
             skills: Vec::new(),
             file_skills: None,
             skill_files: Vec::new(),
+            skill_stats: None,
         }
     }
 
@@ -1466,6 +1542,93 @@ mod tests {
             other => panic!("expected tool results, got {other:?}"),
         }
         assert_eq!(s.status, RunStatus::Idle);
+    }
+
+    #[test]
+    fn read_file_warns_when_content_holds_a_secret() {
+        let dir = temp_dir("warn_pem");
+        let path = format!("{dir}/id_rsa.txt");
+        std::fs::write(&path, "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END\n").unwrap();
+
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let mut provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Reading.",
+                    vec![call(
+                        "c1",
+                        "read_file",
+                        serde_json::json!({"scope":"local","path":path}),
+                    )],
+                ),
+                outcome("Got it.", vec![]),
+            ],
+        };
+        let env = env();
+        run_agent_loop(&mut provider, &env, &handle, "read the key file".into());
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Ok);
+        // WARN-ONLY: the card is flagged, the run is not blocked.
+        assert_eq!(card.warning, Some(SecretCategory::PrivateKey));
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                let content = &results[0].content;
+                assert!(
+                    content.starts_with("Note: this result appears to contain a private key"),
+                    "{content}"
+                );
+                assert!(
+                    content.contains("-----BEGIN RSA PRIVATE KEY-----"),
+                    "warn-only — the content itself is NOT redacted"
+                );
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn read_file_clean_content_carries_no_warning() {
+        let dir = temp_dir("warn_clean");
+        let path = format!("{dir}/note.txt");
+        std::fs::write(&path, "plain prose, nothing secret\n").unwrap();
+
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let mut provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Reading.",
+                    vec![call(
+                        "c1",
+                        "read_file",
+                        serde_json::json!({"scope":"local","path":path}),
+                    )],
+                ),
+                outcome("Fine.", vec![]),
+            ],
+        };
+        let env = env();
+        run_agent_loop(&mut provider, &env, &handle, "read the note".into());
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.warning, None);
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                assert!(
+                    !results[0].content.contains("Note:"),
+                    "clean content must not gain a warning note"
+                );
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
     }
 
     #[test]
@@ -2017,6 +2180,7 @@ mod tests {
             skills: Vec::new(),
             file_skills: None,
             skill_files: Vec::new(),
+            skill_stats: None,
         };
         let mut p = RecordTools(Vec::new());
         run_agent_loop(&mut p, &env, &handle, "hi".into());
@@ -2327,6 +2491,69 @@ mod tests {
                 assert!(content.contains("Ran in tab 1 · session 2 (local)"));
                 assert!(content.contains("Exit code: 0"));
                 assert!(content.contains("hi"));
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_command_warns_when_output_holds_a_token() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env = env_with_answer(move |req| match req {
+            SessionRequest::RunCommand { reply, .. } => {
+                let (capture, slot) =
+                    completed_capture(b"deploy token: ghp_0123456789abcdefghijklmnopqrstuv", 0);
+                let _ = reply.send(Ok(ArmedCommand {
+                    capture,
+                    slot,
+                    session_label: "tab 1 · session 2 (local)".to_string(),
+                }));
+            }
+            other => panic!("unexpected request {other:?}"),
+        });
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Running.",
+                    vec![call(
+                        "c1",
+                        "run_command",
+                        serde_json::json!({"command": "show token", "session_id": 2}),
+                    )],
+                ),
+                outcome("Done.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "run it".into())
+        });
+
+        assert!(wait_for_pending(&handle));
+        send_decision(&handle, ApprovalDecision::Apply);
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Ok);
+        assert_eq!(card.warning, Some(SecretCategory::ApiToken));
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                let content = &results[0].content;
+                assert!(
+                    content.starts_with("Note: this result appears to contain an API token"),
+                    "{content}"
+                );
+                assert!(
+                    content.contains("ghp_0123456789abcdefghijklmnopqrstuv"),
+                    "warn-only — the output itself is NOT redacted"
+                );
             }
             other => panic!("expected tool results, got {other:?}"),
         }
@@ -2734,6 +2961,95 @@ mod tests {
             }
             other => panic!("expected tool results, got {other:?}"),
         }
+    }
+
+    /// One scripted `load_skill "deploy"` turn: park → Apply → join,
+    /// returning the tool-result content fed back to the model.
+    fn run_load_apply(env: AgentEnv) -> String {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Loading.",
+                    vec![call(
+                        "c1",
+                        "load_skill",
+                        serde_json::json!({"name": "deploy"}),
+                    )],
+                ),
+                outcome("Will follow the steps.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "deploy the app".into())
+        });
+        assert!(wait_for_pending(&handle));
+        send_decision(&handle, ApprovalDecision::Apply);
+        runner.join().unwrap();
+        let s = handle.lock().unwrap();
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => results[0].content.clone(),
+            other => panic!("expected tool results, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_skill_apply_records_a_skill_stat() {
+        let (env, path) =
+            file_skill_env(|req| panic!("loading a skill must not reach the bridge: {req:?}"));
+        // Unique path per test run — parallel tests must not share it.
+        let stats_path = std::env::temp_dir().join(format!(
+            "portal_agent_skill_stats_{}_{:?}.json",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&stats_path);
+        let stats = Arc::new(Mutex::new(crate::agent::skill_stats::SkillStats::empty(
+            &stats_path,
+        )));
+        let mut env = env;
+        env.skill_stats = Some(Arc::clone(&stats));
+
+        run_load_apply(env);
+        {
+            let store = stats.lock().unwrap();
+            let stat = store.lookup("deploy").expect("first load recorded");
+            assert_eq!(stat.uses, 1);
+            assert_eq!(stat.last_path, path);
+        }
+
+        // A second approved load (same store) counts up.
+        let (env, _) =
+            file_skill_env(|req| panic!("loading a skill must not reach the bridge: {req:?}"));
+        let mut env = env;
+        env.skill_stats = Some(Arc::clone(&stats));
+        run_load_apply(env);
+        let store = stats.lock().unwrap();
+        assert_eq!(store.lookup("deploy").unwrap().uses, 2);
+        assert!(!stats_path.with_extension("bad").exists());
+    }
+
+    #[test]
+    fn load_skill_apply_content_carries_the_self_assessment_guidance() {
+        // Memory on (env() default): the write-back nudge names save_memory
+        // and the skill, so the model can tag its note for future runs.
+        let (env, _) =
+            file_skill_env(|req| panic!("loading a skill must not reach the bridge: {req:?}"));
+        let content = run_load_apply(env);
+        assert!(content.contains("save_memory"), "{content}");
+        assert!(content.contains("steps \"deploy\" got wrong"), "{content}");
+
+        // Memory off: save_memory is not among the advertised tools — the
+        // guidance would be dead text and must be omitted.
+        let (mut env, _) =
+            file_skill_env(|req| panic!("loading a skill must not reach the bridge: {req:?}"));
+        env.memory = None;
+        let content = run_load_apply(env);
+        assert!(!content.contains("save_memory"), "{content}");
     }
 
     #[test]

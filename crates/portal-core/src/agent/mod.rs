@@ -17,6 +17,7 @@ pub mod memory;
 pub mod runner;
 pub mod session;
 pub mod skill_files;
+pub mod skill_stats;
 pub mod skills;
 pub mod store;
 pub mod tools;

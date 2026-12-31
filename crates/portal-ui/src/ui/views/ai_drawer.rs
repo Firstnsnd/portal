@@ -276,6 +276,7 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             memory,
             skills,
             file_skills,
+            skill_stats: None,
         };
         begin_ai_turn(
             llm_config,

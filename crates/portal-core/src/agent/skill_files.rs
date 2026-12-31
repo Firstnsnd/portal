@@ -389,6 +389,17 @@ pub fn roster_block(files: &[SkillFile]) -> String {
             files.len() - MAX_SKILL_FILES
         ));
     }
+    // Selection policy (three-priority order): the user's current request
+    // decides what kind of capability is needed, the memory section below
+    // disambiguates/filters/parameterizes, and an explicit name wins over
+    // any guessing. The memory section follows in the prompt tail, so
+    // "below" is accurate in the assembled prompt.
+    s.push_str(
+        "\nChoosing: follow the user's current request first; use the memory section \
+         below to disambiguate, filter and parameterize the choice. If the user \
+         explicitly names a skill, load it immediately instead of guessing among \
+         similar names.\n",
+    );
     s
 }
 
@@ -742,6 +753,8 @@ mod tests {
         assert!(block.contains("description: Ships the app"));
         assert!(block.contains("- name: lint"));
         assert!(block.contains("source: global (/g/skills/lint.md)"));
+        // Selection policy rides at the tail of every roster.
+        assert!(block.contains("explicitly names a skill"));
         // Empty description → no description line for lint (it belongs to
         // deploy's block).
         let lint_part = block.split("- name: lint").nth(1).unwrap();

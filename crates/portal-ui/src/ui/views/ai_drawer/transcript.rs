@@ -1699,6 +1699,7 @@ mod tests {
                     path: "/srv/app.conf".into(),
                     status: portal::agent::types::ToolStatus::Ok,
                     diff: None,
+                    warning: None,
                 }),
                 TranscriptEntry::Assistant {
                     text: "Done. Here is what changed.".into(),
