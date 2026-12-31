@@ -15,7 +15,7 @@
 //! | `panel_ctx`   | `agent_panel_context` (focused-pane context) + exec-env row     |
 //! | `shared`      | cross-cluster constants and bubble chrome helpers               |
 //! | `header`      | drawer header (title, mode switch)                              |
-//! | `skills`      | Chat/Skills view switch + the Skills library view               |
+//! | `skills`      | Skills entry/back strip + the Skills library view               |
 //! | `composer`    | the prompt input box                                            |
 //! | `transcript`  | the chat bubble list (streaming, thinking, errors, history)     |
 //! | `tool_cards`  | tool-invocation cards and grouped file-change bubbles           |
@@ -55,7 +55,7 @@ use modals::{render_agent_approval, render_run_confirm};
 pub use orb::{render_orb, ORB_MARGIN, ORB_RADIUS};
 pub(crate) use panel_ctx::agent_panel_context;
 use panel_ctx::render_exec_env_row;
-use skills::{draw_view_tabs, render_skills_view};
+use skills::{draw_skills_strip, render_skills_view};
 use transcript::draw_transcript;
 
 /// Terminal panes never shrink below this width while the AI drawer is open
@@ -95,8 +95,8 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
     // windows never share click/animation state. Computed before `tab`
     // borrows the window mutably (same reason as composer_id).
     let mode_switch_id = egui::Id::new("ai_mode_switch").with(window.viewport_id);
-    // Same salting for the Chat/Skills view switch and the skills list.
-    let view_tab_id = egui::Id::new("ai_view_tabs").with(window.viewport_id);
+    // Same salting for the skills list's scroll id.
+    let skills_list_id = egui::Id::new("ai_skills_list").with(window.viewport_id);
     // Agent filesystem context must also be gathered before the mutable tab
     // borrow (it reads the window's SFTP panels) — and only for an OPEN
     // drawer: the gather walks local/remote panel state every frame, so a
@@ -157,10 +157,11 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             draw_header(ui, theme, lang, &llm_config, &handle, mode_switch_id);
             ui.separator();
 
-            // Chat/Skills view switch: ONE conversation, two content
-            // surfaces (the transcript+composer vs. the skills library).
-            // Only clicked values are folded into the state.
-            if let Some(want) = draw_view_tabs(ui, theme, lang, skills_view, view_tab_id) {
+            // Skills strip: the library is subordinate to the conversation.
+            // In the chat view the strip is just a small entry button at the
+            // right edge; with the library open it is the surface's title +
+            // back row. Only clicked values are folded into the state.
+            if let Some(want) = draw_skills_strip(ui, theme, lang, skills_view) {
                 if want != skills_view {
                     if let Ok(mut st) = handle.lock() {
                         st.skills_view = want;
@@ -173,21 +174,16 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             // view rendered below.
             crate::ui::views::ai_markdown::SelectionCapture::begin_frame(ui.ctx());
 
-            if skills_view {
-                // The Skills library replaces the transcript AND the composer
-                // dock. The click's effects (pre-fill, view flip) were applied
-                // to the run state directly; next frame draws the Chat view
-                // with the seeded composer.
-                render_skills_view(ui, tab, theme, &lang, cx, view_tab_id);
-                return;
-            }
-
             let mut composer_text = handle.lock().unwrap().input.clone();
 
-            // Composer docked at the bottom FIRST: the dock claims its natural
-            // content height (measured by egui — no hand-computed height
-            // budget), so it is always fully visible, and everything above it
-            // belongs to the messages.
+            // Composer docked at the bottom FIRST — in BOTH views: the
+            // conversation is the drawer's primary content, so the dock
+            // never moves even while the skills library overlays the area
+            // above it (an ask pre-filled from a skill row shows up in
+            // place). The dock claims its natural content height (measured
+            // by egui — no hand-computed height budget), so it is always
+            // fully visible, and everything above it belongs to the view
+            // body.
             egui::TopBottomPanel::bottom("ai_composer_dock")
                 .resizable(false)
                 .frame(egui::Frame::none())
@@ -207,6 +203,15 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
                         },
                     );
                 });
+
+            if skills_view {
+                // The library replaces the transcript only — the dock above
+                // stays. A click on a skill row flips the view back and
+                // seeds the composer; next frame draws the Chat view with
+                // the seeded text.
+                render_skills_view(ui, tab, theme, &lang, cx, skills_list_id);
+                return;
+            }
 
             // Messages take exactly the space left above the composer dock.
             // Drag-to-scroll is off: the message list is a text-selection
@@ -245,6 +250,9 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             st.input.clear();
             // Keep the sent text reachable through the composer's Up/Down.
             st.record_input_history(&text);
+            // A send belongs to the conversation: sending from the skills
+            // library view flips back to it, so the reply is visible.
+            st.skills_view = false;
         }
 
         // The turn targets this tab's focused session, so describe *that*

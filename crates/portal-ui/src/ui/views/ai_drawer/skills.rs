@@ -1,15 +1,18 @@
 //! The AI drawer's Skills view: the file-skill library that feeds
 //! `load_skill`, moved here from the tools drawer — skills are agent
-//! capabilities, so they live where the agent lives. A slim Chat/Skills
-//! view switch above the content swaps between the transcript+composer and
-//! this list; the drawer frame, header and approval modals are shared.
+//! capabilities, so they live where the agent lives. It is deliberately
+//! NOT a peer of the conversation: the library is a lookup surface that
+//! opens from a small entry button and overlays the transcript area only —
+//! the composer stays docked below it, so the conversation remains the
+//! drawer's primary content. The drawer frame, header and approval modals
+//! are shared.
 //!
 //! The listing covers the LOCAL library only (global + local project
 //! layer). An SSH-focused tab never browses the remote filesystem here —
 //! remote project skills stay model-visible only, noted by the hint row.
-//! Clicking a skill switches back to the Chat view and pre-fills the
-//! composer's ask prompt; the model then loads it through the normal
-//! load_skill approval, so this surface adds no new injection path.
+//! Clicking a skill pre-fills the composer's ask prompt and closes the
+//! library; the model then loads it through the normal load_skill
+//! approval, so this surface adds no new injection path.
 
 use eframe::egui;
 
@@ -25,96 +28,69 @@ use portal::agent::skill_stats::SkillStat;
 
 use super::shared::shorten_path;
 
-/// The Chat/Skills view switch drawn between the drawer header and the
-/// content. Same underline-tab language as the tools drawer's tabs. Returns
-/// `Some(want_skills)` when a segment was clicked this frame, `None` when
-/// not — the caller folds the value into `AiChatState.skills_view`.
-/// Free to click mid-run: the approval modal is a separate window, so
-/// switching views hides nothing unreachable.
-pub(super) fn draw_view_tabs(
+/// The Skills strip drawn between the drawer header and the content. In the
+/// conversation view it is just a small entry button at the right edge
+/// ("library, if you want it"); with the library open it becomes the
+/// surface's title plus a back button. Returns `Some(want_skills)` when a
+/// control was clicked this frame, `None` when not — the caller folds the
+/// value into `AiChatState.skills_view`. Free to click mid-run: the
+/// approval modal is a separate window, so nothing becomes unreachable.
+pub(super) fn draw_skills_strip(
     ui: &mut egui::Ui,
     theme: &ThemeColors,
     lang: crate::ui::Language,
     skills_view: bool,
-    id_salt: egui::Id,
 ) -> Option<bool> {
-    let tabs: [(bool, &str); 2] = [(false, lang.t("ai_mode_chat")), (true, lang.t("skills"))];
-
-    let row_h = 26.0;
-    let row_rect = ui
-        .allocate_exact_size(
-            egui::vec2(ui.available_width(), row_h),
-            egui::Sense::hover(),
-        )
-        .0;
-    let painter = ui.painter();
-    let seg_w = row_rect.width() / tabs.len() as f32;
-
-    // Hairline divider along the bottom of the row; the active underline is
-    // painted over it inside the loop below.
-    let div_y = row_rect.max.y - 0.5;
-    painter.line_segment(
-        [
-            egui::pos2(row_rect.min.x, div_y),
-            egui::pos2(row_rect.max.x, div_y),
-        ],
-        egui::Stroke::new(1.0, theme.divider),
-    );
-
     let mut clicked = None;
-    for (i, (view, label)) in tabs.iter().enumerate() {
-        let is_selected = skills_view == *view;
-        let seg_rect = egui::Rect::from_min_size(
-            egui::pos2(row_rect.min.x + i as f32 * seg_w, row_rect.min.y),
-            egui::vec2(seg_w, row_h),
-        );
-        let resp = ui.interact(
-            seg_rect,
-            id_salt.with(format!("view_{view}")),
-            egui::Sense::click(),
-        );
-
-        // Active = primary; inactive = dim, brightening on hover.
-        let text_color = if is_selected || resp.hovered() {
-            theme.fg_primary
-        } else {
-            theme.fg_dim
-        };
-        let galley = ui.fonts(|f| {
-            f.layout_no_wrap(
-                (*label).to_string(),
-                egui::FontId::proportional(tokens::FONT_BASE),
-                text_color,
-            )
-        });
-        let (text_w, text_h) = (galley.rect.width(), galley.rect.height());
-        // Center the text, nudged up 1px so the underline has breathing room
-        // beneath it.
-        let text_pos = egui::pos2(
-            seg_rect.center().x - text_w / 2.0,
-            seg_rect.center().y - text_h / 2.0 - 1.0,
-        );
-        painter.galley(text_pos, galley, egui::Color32::TRANSPARENT);
-
-        // Active underline: 2px accent bar centered under the text, painted
-        // over the divider.
-        if is_selected {
-            let uw = (text_w + tokens::SPACE_MD).min(seg_w - 2.0 * tokens::SPACE_SM);
-            let ux = seg_rect.center().x - uw / 2.0;
-            painter.rect_filled(
-                egui::Rect::from_min_size(
-                    egui::pos2(ux, row_rect.max.y - 2.0),
-                    egui::vec2(uw, 2.0),
-                ),
-                0.0,
-                theme.accent,
+    if skills_view {
+        // Title row: what this surface is, and how to leave it. The back
+        // button reuses the drawer-close icon at the drawer-close size.
+        ui.horizontal(|ui| {
+            let _ = icons::show(ui, Icon::FileText, IconStyle::INLINE, theme.fg_primary);
+            ui.label(
+                egui::RichText::new(lang.t("skills"))
+                    .color(theme.fg_primary)
+                    .size(tokens::FONT_SM)
+                    .strong(),
             );
-        }
-
-        if resp.clicked() {
-            clicked = Some(*view);
-        }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::icon_button(
+                    ui,
+                    theme,
+                    Icon::X,
+                    IconStyle::DIALOG,
+                    theme.fg_dim,
+                    Some(theme.fg_primary),
+                )
+                .clicked()
+                {
+                    clicked = Some(false);
+                }
+            });
+        });
+    } else {
+        // Entry point: a quiet right-aligned accessory to the conversation.
+        // The horizontal wrapper pins the row to the ui's top; the inner
+        // right-to-left layout hugs the button to the right edge (a bare
+        // RTL layout on the full-height panel ui would center the row
+        // vertically — the scatter trap).
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::icon_text_button(
+                    ui,
+                    Icon::FileText,
+                    IconStyle::INLINE,
+                    lang.t("skills"),
+                    theme.fg_dim,
+                )
+                .clicked()
+                {
+                    clicked = Some(true);
+                }
+            });
+        });
     }
+    ui.add_space(tokens::SPACE_XS);
     clicked
 }
 
@@ -556,19 +532,19 @@ mod tests {
         assert!(lines[2].contains(".portal/skills/"));
     }
 
-    /// Clicking the Skills segment reports `Some(true)`; Chat reports
-    /// `Some(false)` (the caller folds clicked values into the state).
+    /// The strip's click semantics: the entry button opens the library
+    /// (`Some(true)`), the back button closes it (`Some(false)`).
     #[test]
-    fn view_tabs_click_reports_skills() {
+    fn skills_strip_click_semantics() {
         assert_eq!(
-            super::super::test_support::click_view_tab(true),
+            super::super::test_support::click_skills_strip(false),
             Some(true),
-            "clicking the Skills segment wants the Skills view"
+            "the entry button opens the library"
         );
         assert_eq!(
-            super::super::test_support::click_view_tab(false),
+            super::super::test_support::click_skills_strip(true),
             Some(false),
-            "clicking the Chat segment wants the Chat view"
+            "the back button closes the library"
         );
     }
 }

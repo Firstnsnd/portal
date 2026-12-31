@@ -128,7 +128,14 @@ pub fn icon_text_button(
     let mut icon_resp = None;
     let label_resp = ui
         .horizontal(|ui| {
-            icon_resp = Some(icons::show(ui, icon, style, color));
+            // The icon half is allocated click-sensed here — unlike the
+            // hover-only `icons::show`, which labels elsewhere use — so a
+            // click on the glyph registers on the button instead of
+            // falling through to whatever sits behind it.
+            let (rect, resp) =
+                ui.allocate_exact_size(egui::vec2(style.size, style.size), egui::Sense::click());
+            icons::paint_in_rect(ui.painter(), rect, icon, style, color);
+            icon_resp = Some(resp);
             ui.label(egui::RichText::new(text).color(color).size(FONT_SIZE_LABEL))
         })
         .inner;

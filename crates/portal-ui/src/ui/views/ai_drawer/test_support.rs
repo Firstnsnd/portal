@@ -14,7 +14,7 @@ use std::time::Instant;
 use eframe::egui;
 
 use super::header::mode_switch;
-use super::skills::draw_view_tabs;
+use super::skills::draw_skills_strip;
 use super::tool_cards::draw_file_change_group;
 use super::transcript::draw_bubble;
 
@@ -272,68 +272,56 @@ pub(crate) fn click_mode_segment(agent_mode: bool, enabled: bool) -> (bool, bool
     clicked
 }
 
-/// Click the headlessly rendered Chat/Skills view switch and report the
-/// returned intent: `Some(true)` = switch to Skills, `Some(false)` =
-/// switch to Chat, `None` = no click landed. `click_skills` picks the
-/// segment to click (true = the Skills half, false = the Chat half).
-pub(crate) fn click_view_tab(click_skills: bool) -> Option<bool> {
+/// Click the skills strip's single control (flush with the row's right
+/// edge) and report the returned intent: `Some(true)` = open the library,
+/// `Some(false)` = close it, `None` = no click landed. `skills_view_open`
+/// picks which face is rendered — false draws the conversation's entry
+/// button, true draws the library's back button.
+pub(crate) fn click_skills_strip(skills_view_open: bool) -> Option<bool> {
     let lang = crate::ui::Language::English;
     let theme = theme();
-    let salt = egui::Id::new("test_view_tabs");
-    let seg_id = salt.with(if click_skills {
-        "view_true"
-    } else {
-        "view_false"
-    });
-    let draw = |ui: &mut egui::Ui| draw_view_tabs(ui, &theme, lang, !click_skills, salt);
+    let draw = |ui: &mut egui::Ui| draw_skills_strip(ui, &theme, lang, skills_view_open);
 
-    // Frame 1: locate the segment's screen rect via its registered
-    // interact id.
+    // Both faces put their control flush against the row's right edge
+    // (the entry icon-text button / the back X), so one fixed point just
+    // inside that edge hits either. The strip is the first row at the top
+    // of a zero-margin right-docked 460 px panel.
+    let target = egui::pos2(SCREEN_W - 6.0, 10.0);
+
+    // Frame 1: lay the strip out (hit-testing reads the previous
+    // frame's widget rects).
     let ctx = egui::Context::default();
-    let mut center = egui::pos2(0.0, 0.0);
-    let _ = ctx.run(raw_input(), |ctx| {
+    let panel = |ctx: &egui::Context, out: &mut Option<bool>| {
         egui::SidePanel::right("drawer")
             .exact_width(460.0)
+            .frame(egui::Frame::none())
             .show(ctx, |ui| {
-                let _ = draw(ui);
-                center = ctx
-                    .read_response(seg_id)
-                    .expect("view segment registered")
-                    .rect
-                    .center();
+                *out = draw(ui);
             });
-    });
+    };
+    let _ = ctx.run(raw_input(), |ctx| panel(ctx, &mut None));
 
     // Frame 2: press, frame 3: release — a clean click.
     let mut pressed_input = raw_input();
     pressed_input.events.push(egui::Event::PointerButton {
-        pos: center,
+        pos: target,
         button: egui::PointerButton::Primary,
         pressed: true,
         modifiers: Default::default(),
     });
     let _ = ctx.run(pressed_input, |ctx| {
-        egui::SidePanel::right("drawer")
-            .exact_width(460.0)
-            .show(ctx, |ui| {
-                let _ = draw(ui);
-            });
+        let mut none = None;
+        panel(ctx, &mut none);
     });
     let mut released_input = raw_input();
     released_input.events.push(egui::Event::PointerButton {
-        pos: center,
+        pos: target,
         button: egui::PointerButton::Primary,
         pressed: false,
         modifiers: Default::default(),
     });
     let mut clicked = None;
-    let _ = ctx.run(released_input, |ctx| {
-        egui::SidePanel::right("drawer")
-            .exact_width(460.0)
-            .show(ctx, |ui| {
-                clicked = draw(ui);
-            });
-    });
+    let _ = ctx.run(released_input, |ctx| panel(ctx, &mut clicked));
     clicked
 }
 

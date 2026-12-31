@@ -141,10 +141,13 @@ structurally, per tool class:
   project layer (`.portal/skills/` next to
   the focused session's cwd; on an SSH pane the remote layer, scanned over
   SFTP on the runner thread) — with project shadowing global on name
-  collisions. The project layer is never created implicitly. The drawer's
-  Chat/Skills view switch surfaces the library next to the conversation;
-  clicking a skill pre-fills the composer's ask prompt and switches back
-  to the transcript. A skill's
+  collisions. The project layer is never created implicitly. The drawer
+  keeps the conversation primary and the library subordinate: a small
+  entry button at the strip's right edge opens the Skills library as an
+  overlay on the transcript area (the composer stays docked below it,
+  and a send flips back to the conversation); the library's title row
+  has the back button. Clicking a skill pre-fills the composer's ask
+  prompt and switches back to the transcript. A skill's
   body leaves the wire history when the 160-item
   trim reaches it; reloading re-prompts for approval, by design.
 - **Tool results are scanned for secrets — warn-only.** `read_file` and
@@ -312,7 +315,8 @@ With a real model configured (Settings → AI) and a throwaway directory:
 - `crates/portal-ui/src/ui/types/session.rs` — `TerminalSession::run_ai_command`, the single
   arming point shared by the Run-confirm path and the `run_command` tool.
 - `crates/portal-ui/src/ui/views/ai_drawer.rs` — mode switch (locked while running),
-  the Chat/Skills view switch, the Skills library view, transcript, tool
-  cards, the three-arm approval modal, auto-apply/Stop.
+  the Skills entry/back strip and the Skills library view (subordinate
+  to the conversation; the composer dock stays up in both views),
+  transcript, tool cards, the three-arm approval modal, auto-apply/Stop.
 - `crates/portal-core/src/sftp/` — `ListDirSync`/`ReadFileSync`/`WriteFileSync` commands acked
   through a oneshot, bypassing the GUI-polled response queue.

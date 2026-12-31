@@ -105,10 +105,12 @@ pub struct AiChatState {
     /// [`Self::last_seen_phase`] — written every frame, settings gate
     /// delivery only, and it travels with the tab.
     pub last_seen_pending_call_id: Option<String>,
-    /// Drawer view: `false` = transcript + composer (Chat), `true` = the
-    /// Skills library view. Per-tab, next to [`Self::agent_mode`]; free to
-    /// switch mid-run — the approval modal is a separate window, so no
-    /// pending decision becomes unreachable.
+    /// Drawer view: `false` = transcript + composer (the conversation,
+    /// primary), `true` = the Skills library overlaid on the transcript
+    /// area while the composer stays docked (the library is a lookup
+    /// surface, not a peer). Per-tab, next to [`Self::agent_mode`]; free
+    /// to switch mid-run — the approval modal is a separate window, so no
+    /// pending decision becomes unreachable. A send flips back to `false`.
     pub skills_view: bool,
 }
 
