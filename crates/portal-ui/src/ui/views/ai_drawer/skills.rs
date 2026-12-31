@@ -204,18 +204,6 @@ fn skills_cache_stale(
     }
 }
 
-/// One line of a skill description for the list row, clipped on a char
-/// boundary (descriptions can be CJK — byte slicing would panic). Rows that
-/// also carry a usage stat clip shorter so the two never collide.
-fn skill_desc_line(description: &str, max_chars: usize) -> String {
-    let trimmed = description.trim();
-    let mut out: String = trimmed.chars().take(max_chars).collect();
-    if out.chars().count() < trimmed.chars().count() {
-        out.push('…');
-    }
-    out
-}
-
 /// The stat matching a skill name (both sides normalized like the loader
 /// does), or `None` when the skill was never loaded/approved.
 fn skill_stat_for(stats: &[SkillStat], name: &str) -> Option<SkillStat> {
@@ -235,19 +223,20 @@ fn skill_stat_line(stat: &SkillStat, now: u64, language: &crate::ui::Language) -
     )
 }
 
-/// The row's hover text: the path, the usage line, and — when the stat
-/// carries attribution — the triggering query and the memory entries that
-/// were injected that turn. Each id resolves to its entry's text; a deleted
-/// entry degrades to a "(deleted)" placeholder rather than hiding the line
-/// (the id proves there WAS an entry). Pure so tests pin the composition.
+/// The row's hover text: the usage line and — when the stat carries
+/// attribution — the triggering query and the memory entries that were
+/// injected that turn. Where the file lives is the footer's job (it opens
+/// the folder); the hover says what the skill has DONE. Each id resolves
+/// to its entry's text; a deleted entry degrades to a "(deleted)"
+/// placeholder rather than hiding the line (the id proves there WAS an
+/// entry). Pure so tests pin the composition.
 fn skill_row_hover(
-    skill: &SkillFile,
     stat: Option<&SkillStat>,
     memories: &[KnowledgeEntry],
     now: u64,
     language: &crate::ui::Language,
 ) -> String {
-    let mut lines = vec![skill.path.clone()];
+    let mut lines = Vec::new();
     if let Some(s) = stat {
         lines.push(skill_stat_line(s, now, language));
         if !s.last_trigger.is_empty() {
@@ -272,10 +261,12 @@ fn skill_row_hover(
     lines.join("\n")
 }
 
-/// The AI drawer's Skills view: list the local library with per-skill usage
-/// stats and attribution hovers, and the footer below. A skill-row click
-/// applies its effects directly to the run state (pre-fill + view flip back
-/// to Chat); the caller draws the Chat view next frame.
+/// The AI drawer's Skills view: gather the library snapshot (the only
+/// stateful part — TTL cache, stats/memory stores), hand the pure pieces
+/// their data, then apply the two outcomes drawing can produce: a row
+/// click (pre-fill + flip back to Chat) and an open-folder request (the
+/// OS side effect lives HERE, not in the body — the body must stay pure
+/// so headless tests can render it).
 pub(super) fn render_skills_view(
     ui: &mut egui::Ui,
     tab: &mut Tab,
@@ -324,21 +315,114 @@ pub(super) fn render_skills_view(
     };
     let unix_now = portal::agent::memory::unix_now();
 
+    let mut open_wanted = false;
+    let clicked = draw_skills_body(
+        ui,
+        theme,
+        language,
+        &skills,
+        &stats,
+        &memories,
+        unix_now,
+        remote_focused,
+        id_salt,
+        &mut open_wanted,
+    );
+    if open_wanted {
+        let _ = portal::opener::open_folder(&portal::config::skills_dir());
+    }
+    if let Some(idx) = clicked {
+        if let Some(skill) = skills.get(idx) {
+            if let Ok(mut st) = tab.ai_chat.lock() {
+                apply_skill_pick(&mut st, language, &skill.name);
+            }
+        }
+    }
+}
+
+/// Switch back to the Chat view with the ask prompt pre-filled; the drawer
+/// stays open and the composer draws next frame, seeding from this text.
+/// Pure so the row click path is testable without a real lock/fs.
+fn apply_skill_pick(
+    st: &mut crate::ui::state::ai_chat::AiChatState,
+    language: &crate::ui::Language,
+    name: &str,
+) {
+    st.input = language.tf("skills_ask_prefill", name);
+    st.open = true;
+    st.skills_view = false;
+}
+
+/// Row geometry, shared with the hosts/snippets/keychain lists (the house
+/// archetype): icon gutter at +24, text column at +46, line 1 centered at
+/// +18, line 2 at +34, and the standard [`tokens::LIST_ROW_HEIGHT`].
+const ROW_ICON_X: f32 = 24.0;
+const ROW_TEXT_X: f32 = 46.0;
+const ROW_LINE1_Y: f32 = 18.0;
+const ROW_LINE2_Y: f32 = 34.0;
+const PILL_H: f32 = 18.0;
+
+/// Draw the library: the docked footer, a `bg_primary` backdrop field, and
+/// the list (remote hint / empty state / rows). Pure — every OS side
+/// effect is reported through `open_wanted` and row clicks come back as
+/// `Some(index)` — so headless tests render the real thing. The order is
+/// load-bearing:
+///
+/// 1. the footer is docked FIRST — as a sequential row after an
+///    `auto_shrink([false, false])` ScrollArea it got pushed off the
+///    panel and jumped around with list length;
+/// 2. the backdrop field is painted over the remaining rect — rows sit on
+///    `bg_primary` so `hover_bg` is visible even where `hover_bg ==
+///    bg_elevated` (OneDark paints both `(50,55,65)`: a hover wash on the
+///    panel surface was invisible);
+/// 3. the ScrollArea comes last, drawing its rows on the field.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_skills_body(
+    ui: &mut egui::Ui,
+    theme: &ThemeColors,
+    language: &crate::ui::Language,
+    skills: &[SkillFile],
+    stats: &[SkillStat],
+    memories: &[KnowledgeEntry],
+    unix_now: u64,
+    remote_focused: bool,
+    id_salt: egui::Id,
+    open_wanted: &mut bool,
+) -> Option<usize> {
+    // 1. Footer dock first (see doc).
+    egui::TopBottomPanel::bottom(id_salt.with("skills_footer"))
+        .resizable(false)
+        .frame(egui::Frame::none())
+        .show_inside(ui, |ui| skills_dir_footer(ui, theme, language, open_wanted));
+
+    // 2. The backdrop field: everything left after the dock, full height.
+    let body = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(body, 0.0, theme.bg_primary);
+
+    // 3. The list, on the field.
     egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
         .id_salt(id_salt.with("skills_list"))
         .show(ui, |ui| {
             if remote_focused {
-                ui.label(
-                    egui::RichText::new(language.t("skills_remote_only_hint"))
-                        .color(theme.fg_dim)
-                        .size(tokens::FONT_SM),
-                );
+                // A hint row, aligned to the list's text column (24 indent
+                // + 14 icon + 8 gap = 46), so it reads as part of the list.
+                ui.horizontal(|ui| {
+                    ui.add_space(tokens::SPACE_XL);
+                    let _ = icons::show(ui, Icon::Info, IconStyle::ROW, theme.fg_dim);
+                    ui.add_space(tokens::SPACE_SM);
+                    ui.label(
+                        egui::RichText::new(language.t("skills_remote_only_hint"))
+                            .color(theme.fg_dim)
+                            .size(tokens::FONT_SM),
+                    );
+                });
                 ui.add_space(tokens::SPACE_SM);
             }
             if skills.is_empty() {
                 ui.add_space(tokens::SPACE_2XL);
                 ui.vertical_centered(|ui| {
-                    let _ = icons::show(ui, Icon::FileText, IconStyle::EMPTY, theme.fg_dim);
+                    let _ = icons::show(ui, Icon::FileText, IconStyle::EMPTY, theme.accent);
                     ui.add_space(tokens::SPACE_MD);
                     ui.label(
                         egui::RichText::new(language.t("no_skills"))
@@ -354,35 +438,43 @@ pub(super) fn render_skills_view(
                         .color(theme.fg_dim)
                         .size(tokens::FONT_SM),
                     );
+                    ui.add_space(tokens::SPACE_SM);
+                    // The one action the empty state should offer — the OS
+                    // side effect goes through `open_wanted` (the gatherer
+                    // opens the folder), keeping this body side-effect free.
+                    if ui
+                        .add(widgets::text_button(
+                            language.t("skills_open_folder_btn"),
+                            theme.accent,
+                        ))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        *open_wanted = true;
+                    }
                 });
-                return;
+                return None;
             }
-            for skill in &skills {
-                let row_h = 50.0;
+            for (index, skill) in skills.iter().enumerate() {
                 let width = ui.available_width();
-                let (rect, resp) =
-                    ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::click());
-                widgets::row_hover(ui, rect, resp.hovered(), theme);
-                ui.painter().text(
-                    egui::pos2(rect.min.x + 12.0, rect.min.y + 16.0),
-                    egui::Align2::LEFT_CENTER,
-                    &skill.name,
-                    egui::FontId::proportional(tokens::FONT_BASE),
-                    theme.fg_primary,
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(width, tokens::LIST_ROW_HEIGHT),
+                    egui::Sense::click(),
                 );
-                let stat = skill_stat_for(&stats, &skill.name);
-                let description =
-                    skill_desc_line(&skill.description, if stat.is_some() { 40 } else { 60 });
-                if !description.is_empty() {
-                    ui.painter().text(
-                        egui::pos2(rect.min.x + 12.0, rect.min.y + 34.0),
-                        egui::Align2::LEFT_CENTER,
-                        description,
-                        egui::FontId::proportional(tokens::FONT_SM),
-                        theme.fg_dim,
-                    );
-                }
-                // Source layer badge, right-aligned.
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                widgets::row_hover(ui, rect, resp.hovered(), theme);
+
+                // Gutter icon, then the two-line text column.
+                icons::paint_left_centered(
+                    ui.painter(),
+                    egui::pos2(rect.min.x + ROW_ICON_X, rect.min.y + ROW_LINE1_Y),
+                    Icon::FileText,
+                    IconStyle::ROW,
+                    theme.accent,
+                );
+
+                // Right column, line 1: the source pill — painted first
+                // because it defines where the name's clip budget ends.
                 let badge = match skill.source {
                     portal::agent::skill_files::SkillSource::Global => {
                         language.t("skill_source_global")
@@ -391,88 +483,234 @@ pub(super) fn render_skills_view(
                         language.t("skill_source_project")
                     }
                 };
-                ui.painter().text(
-                    egui::pos2(rect.max.x - 12.0, rect.min.y + 16.0),
-                    egui::Align2::RIGHT_CENTER,
+                let pill = paint_source_pill(
+                    ui,
+                    rect.max.x - tokens::SPACE_MD,
+                    rect.min.y + ROW_LINE1_Y,
                     badge,
-                    egui::FontId::proportional(tokens::FONT_SM),
-                    theme.fg_dim,
+                    skill.source == portal::agent::skill_files::SkillSource::Project,
+                    theme,
                 );
-                // Usage line under the badge (right-aligned, second row).
-                // Stale skills (SKILL_STALE_DAYS+) read in warning color —
-                // a hint to prune, not an error.
-                let resp = match &stat {
-                    Some(s) => {
-                        let line = skill_stat_line(s, unix_now, language);
-                        let color =
-                            if portal::agent::skill_stats::is_stale(s.last_used_at, unix_now) {
-                                theme.warning
-                            } else {
-                                theme.fg_dim
-                            };
-                        ui.painter().text(
-                            egui::pos2(rect.max.x - 12.0, rect.min.y + 34.0),
-                            egui::Align2::RIGHT_CENTER,
-                            &line,
-                            egui::FontId::proportional(tokens::FONT_SM),
-                            color,
-                        );
-                        resp
-                    }
-                    None => resp,
-                };
+
+                // Right column, line 2: the usage stat (when any). Stale
+                // skills (SKILL_STALE_DAYS+) read in warning color — a hint
+                // to prune, not an error.
+                let stat = skill_stat_for(stats, &skill.name);
+                let mut usage_w = 0.0;
+                if let Some(s) = &stat {
+                    let line = skill_stat_line(s, unix_now, language);
+                    let color = if portal::agent::skill_stats::is_stale(s.last_used_at, unix_now) {
+                        theme.warning
+                    } else {
+                        theme.fg_dim
+                    };
+                    let galley = ui.painter().layout_no_wrap(
+                        line,
+                        egui::FontId::proportional(tokens::FONT_SM),
+                        color,
+                    );
+                    usage_w = galley.size().x;
+                    ui.painter().galley(
+                        egui::pos2(
+                            rect.max.x - tokens::SPACE_MD - usage_w,
+                            rect.min.y + ROW_LINE2_Y - galley.size().y * 0.5,
+                        ),
+                        galley,
+                        color,
+                    );
+                }
+
+                // Text column: the name (line 1) and description (line 2),
+                // each clipped at a pixel budget so long names can never
+                // run into the right column, CJK or not.
+                let text_x = rect.min.x + ROW_TEXT_X;
+                let name_budget = (pill.min.x - tokens::SPACE_SM - text_x).max(32.0);
+                let name = widgets::truncate_galley(
+                    ui,
+                    &skill.name,
+                    egui::FontId::proportional(tokens::FONT_BASE),
+                    theme.fg_primary,
+                    name_budget,
+                );
+                ui.painter().galley(
+                    egui::pos2(text_x, rect.min.y + ROW_LINE1_Y - name.size().y * 0.5),
+                    name,
+                    theme.fg_primary,
+                );
+                if !skill.description.trim().is_empty() {
+                    let desc_budget = (rect.max.x
+                        - tokens::SPACE_MD
+                        - if usage_w > 0.0 {
+                            usage_w + tokens::SPACE_SM
+                        } else {
+                            0.0
+                        }
+                        - text_x)
+                        .max(32.0);
+                    let desc = widgets::truncate_galley(
+                        ui,
+                        skill.description.trim(),
+                        egui::FontId::proportional(tokens::FONT_SM),
+                        theme.fg_dim,
+                        desc_budget,
+                    );
+                    ui.painter().galley(
+                        egui::pos2(text_x, rect.min.y + ROW_LINE2_Y - desc.size().y * 0.5),
+                        desc,
+                        theme.fg_dim,
+                    );
+                }
+
                 let resp = resp.on_hover_text(skill_row_hover(
-                    skill,
                     stat.as_ref(),
-                    &memories,
+                    memories,
                     unix_now,
                     language,
                 ));
                 if resp.clicked() {
-                    // Switch back to the Chat view with the ask prompt
-                    // pre-filled; the drawer stays open. The composer draws
-                    // next frame and seeds from this text.
-                    if let Ok(mut st) = tab.ai_chat.lock() {
-                        st.input = language.tf("skills_ask_prefill", &skill.name);
-                        st.open = true;
-                        st.skills_view = false;
-                    }
+                    return Some(index);
                 }
             }
-        });
-
-    skills_dir_footer(ui, theme, language);
+            None
+        })
+        .inner
 }
 
-/// The Skills view footer, below the list: where the global library lives
-/// and one click to open it. Always visible (the empty state repeats the
-/// path in its centered hint, but "where do skills go" must be answerable
-/// while the list has content too). The project layer is named in the hover
-/// text, not opened — it depends on the focused session's cwd and is created
-/// only when the user puts files there.
-fn skills_dir_footer(ui: &mut egui::Ui, theme: &ThemeColors, language: &crate::ui::Language) {
+/// A skill row's source-layer pill, at the line-1 baseline ending on
+/// `right`: project skills get the filled badge (accent on `badge_bg` —
+/// "this one shadows the global layer"), global ones the outline (fg_dim
+/// on `border` — the quiet default). Mirrors the keychain list's two
+/// badge recipes. Returns the pill rect (the name clips before it).
+fn paint_source_pill(
+    ui: &egui::Ui,
+    right: f32,
+    center_y: f32,
+    badge: &str,
+    project: bool,
+    theme: &ThemeColors,
+) -> egui::Rect {
+    let (text, text_color) = if project {
+        (badge, theme.accent)
+    } else {
+        (badge, theme.fg_dim)
+    };
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        egui::FontId::proportional(tokens::FONT_XS),
+        text_color,
+    );
+    let pad = if project {
+        tokens::SPACE_MD
+    } else {
+        tokens::SPACE_LG
+    };
+    let w = galley.size().x + pad;
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(right - w, center_y - PILL_H * 0.5),
+        egui::vec2(w, PILL_H),
+    );
+    if project {
+        ui.painter()
+            .rect_filled(rect, widgets::pill_rounding(rect), theme.badge_bg);
+    } else {
+        ui.painter().rect(
+            rect,
+            widgets::pill_rounding(rect),
+            egui::Color32::TRANSPARENT,
+            egui::Stroke::new(1.0, theme.border),
+        );
+    }
+    ui.painter().galley(
+        egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        text_color,
+    );
+    rect
+}
+
+/// The Skills view footer, docked below the list: where the global library
+/// lives and one click to open it. Always visible (the empty state offers
+/// its own open button, but "where do skills go" must be answerable while
+/// the list has content too). The project layer is named in the hover
+/// text, not opened — it depends on the focused session's cwd and is
+/// created only when the user puts files there. Hand-drawn like a row:
+/// a real 1px divider (the app-wide separator stroke is invisible —
+/// `apply_visuals` sets it to `Stroke::NONE`), a ROW-size icon instead of
+/// the oversized EMPTY glyph, and the whole row clickable with hover
+/// feedback. The OS side effect goes through `open_wanted`.
+fn skills_dir_footer(
+    ui: &mut egui::Ui,
+    theme: &ThemeColors,
+    language: &crate::ui::Language,
+    open_wanted: &mut bool,
+) {
     let dir = portal::config::skills_dir();
     let full = dir.to_string_lossy().to_string();
-    ui.add_space(tokens::SPACE_SM);
-    ui.separator();
-    ui.add_space(tokens::SPACE_XS);
-    let hover = skills_dir_hover(&full, language);
-    ui.horizontal(|ui| {
-        let _ = icons::show(ui, Icon::FolderOpen, IconStyle::EMPTY, theme.fg_dim);
-        let resp = ui
-            .add(
-                egui::Label::new(
-                    egui::RichText::new(language.tf("skills_dir_hint", &shorten_path(&full, 44)))
-                        .color(theme.fg_dim)
-                        .size(tokens::FONT_SM),
-                )
-                .sense(egui::Sense::click()),
-            )
-            .on_hover_text(hover);
-        if resp.clicked() {
-            let _ = portal::opener::open_folder(&dir);
-        }
-    });
+    // The divider: painted by hand — `ui.separator()` is invisible app-wide.
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
+    let y = rect.center().y;
+    ui.painter().line_segment(
+        [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+        egui::Stroke::new(1.0, theme.border),
+    );
+
+    let icon_side = IconStyle::ROW.size;
+    let text = language.tf("skills_dir_hint", &shorten_path(&full, 44));
+    let budget =
+        (w - super::shared::PAD - icon_side - tokens::SPACE_SM - tokens::SPACE_MD).max(32.0);
+    let galley = widgets::truncate_galley(
+        ui,
+        &text,
+        egui::FontId::proportional(tokens::FONT_SM),
+        theme.fg_dim,
+        budget,
+    );
+    let row_h = icon_side.max(galley.size().y);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, row_h), egui::Sense::click());
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(skills_dir_hover(&full, language));
+    widgets::row_hover(ui, rect, resp.hovered(), theme);
+    let color = if resp.hovered() {
+        theme.fg_primary
+    } else {
+        theme.fg_dim
+    };
+    icons::paint_left_centered(
+        ui.painter(),
+        egui::pos2(rect.min.x + super::shared::PAD, rect.center().y),
+        Icon::FolderOpen,
+        IconStyle::ROW,
+        color,
+    );
+    // The galley was laid out in the idle color; a hover recolor means a
+    // second (short) layout.
+    let galley = if resp.hovered() {
+        widgets::truncate_galley(
+            ui,
+            &text,
+            egui::FontId::proportional(tokens::FONT_SM),
+            color,
+            budget,
+        )
+    } else {
+        galley
+    };
+    ui.painter().galley(
+        egui::pos2(
+            rect.min.x + super::shared::PAD + icon_side + tokens::SPACE_SM,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        color,
+    );
+    if resp.clicked() {
+        *open_wanted = true;
+    }
 }
 
 /// The footer label's hover text: the action, the full (unclipped) path, and
@@ -540,24 +778,6 @@ mod tests {
         assert!(skills_cache_stale(&old, std::time::Instant::now()));
     }
 
-    #[test]
-    fn skill_desc_line_clips_on_char_boundary() {
-        assert_eq!(skill_desc_line("  Ship the app  ", 60), "Ship the app");
-        let long = "x".repeat(100);
-        let clipped = skill_desc_line(&long, 60);
-        assert!(clipped.ends_with('…'));
-        assert_eq!(clipped.chars().count(), 61); // 60 + the ellipsis
-                                                 // CJK truncation must not panic (byte slicing would).
-        let cjk = "部".repeat(80);
-        let clipped_cjk = skill_desc_line(&cjk, 60);
-        assert!(clipped_cjk.ends_with('…'));
-        assert_eq!(clipped_cjk.chars().count(), 61);
-        assert_eq!(skill_desc_line("", 60), "");
-        // Rows that carry a usage stat clip shorter so the stat never
-        // collides with the description.
-        assert_eq!(skill_desc_line(&"x".repeat(100), 40).chars().count(), 41);
-    }
-
     /// `skill_stat_for` matches by the same normalized key the loader uses
     /// (case/trim-insensitive), and `skill_stat_line` renders
     /// "N uses · unused Xd" with the day count floor-divided.
@@ -581,36 +801,38 @@ mod tests {
         );
     }
 
-    /// The hover composes path + usage + trigger + memory texts, resolving
-    /// each injected id to its entry's text; a deleted id degrades to the
-    /// "(deleted)" placeholder instead of vanishing.
+    /// The hover composes usage + trigger + memory texts, resolving each
+    /// injected id to its entry's text; a deleted id degrades to the
+    /// "(deleted)" placeholder instead of vanishing. The file path is NOT
+    /// in the hover — where the skill lives is the footer's job.
     #[test]
     fn skill_row_hover_lists_trigger_and_memory_texts_with_deleted_placeholder() {
         let lang = crate::ui::Language::English;
-        let skill = skill_named("deploy");
         let stat = stat_with("deploy the app", &[1, 2]);
         let memories = vec![entry(1, "use pnpm not npm")];
-        let hover = skill_row_hover(&skill, Some(&stat), &memories, 100 * 86_400, &lang);
+        let hover = skill_row_hover(Some(&stat), &memories, 100 * 86_400, &lang);
         let lines: Vec<&str> = hover.split('\n').collect();
-        assert_eq!(lines.len(), 4, "{hover}");
-        assert_eq!(lines[0], "/tmp/deploy.md");
-        assert_eq!(lines[1], "2 uses · unused 0d");
-        assert_eq!(lines[2], "Trigger: deploy the app");
-        assert_eq!(lines[3], "Memories injected: use pnpm not npm, (deleted)");
+        assert_eq!(lines.len(), 3, "{hover}");
+        assert_eq!(lines[0], "2 uses · unused 0d");
+        assert_eq!(lines[1], "Trigger: deploy the app");
+        assert_eq!(lines[2], "Memories injected: use pnpm not npm, (deleted)");
+        assert!(
+            !hover.contains("/tmp/"),
+            "the path must not leak into the hover: {hover}"
+        );
     }
 
-    /// A pre-attribution stat (empty trigger, no ids) keeps the short
-    /// two-line hover — no empty label lines.
+    /// A pre-attribution stat (empty trigger, no ids) keeps the single
+    /// usage line — no empty label lines, no path.
     #[test]
     fn skill_row_hover_omits_blank_trigger_and_ids() {
         let lang = crate::ui::Language::English;
-        let skill = skill_named("deploy");
         let stat = stat_with("", &[]);
-        let hover = skill_row_hover(&skill, Some(&stat), &[], 100 * 86_400, &lang);
+        let hover = skill_row_hover(Some(&stat), &[], 100 * 86_400, &lang);
         let lines: Vec<&str> = hover.split('\n').collect();
-        assert_eq!(lines.len(), 2, "{hover}");
-        assert_eq!(lines[0], "/tmp/deploy.md");
-        assert_eq!(lines[1], "2 uses · unused 0d");
+        assert_eq!(lines.len(), 1, "{hover}");
+        assert_eq!(lines[0], "2 uses · unused 0d");
+        assert!(!hover.contains("/tmp/"));
     }
 
     /// The footer's hover text carries the action, the full path and the
@@ -715,5 +937,247 @@ mod tests {
             count_painted,
             "the skill count must be painted beside the title"
         );
+    }
+
+    /// A row click flips back to the conversation with the ask prompt
+    /// pre-filled and the drawer still open.
+    #[test]
+    fn apply_skill_pick_prefills_and_flips_back() {
+        use crate::ui::state::ai_chat::AiChatState;
+        let lang = crate::ui::Language::English;
+        let mut st = AiChatState {
+            open: true,
+            skills_view: true,
+            ..AiChatState::default()
+        };
+        apply_skill_pick(&mut st, &lang, "deploy");
+        assert_eq!(st.input, lang.tf("skills_ask_prefill", "deploy"));
+        assert!(st.open, "the drawer stays open");
+        assert!(!st.skills_view, "the library flips back to the chat view");
+    }
+
+    fn skill_with_source(
+        name: &str,
+        source: portal::agent::skill_files::SkillSource,
+        description: &str,
+    ) -> SkillFile {
+        SkillFile {
+            name: name.to_string(),
+            description: description.to_string(),
+            source,
+            path: format!("/tmp/{name}.md"),
+            scope: portal::agent::types::Scope::Local,
+        }
+    }
+
+    /// The body paints the real list language: one full-height `bg_primary`
+    /// backdrop field behind rows taller than the rows themselves, exactly
+    /// one filled badge (project pill) and one outlined badge (global
+    /// pill), accent gutter glyphs at the icon column, and nothing painted
+    /// past the right inset — the pixel budgets hold.
+    #[test]
+    fn skills_body_paints_field_rows_and_pills() {
+        use super::super::test_support::{render_skills_body, theme, EPS, SCREEN_W};
+        use portal::agent::skill_files::SkillSource;
+        let skills = vec![
+            skill_named("deploy"),
+            skill_with_source(
+                "audit",
+                SkillSource::Project,
+                "Review the security posture before releases",
+            ),
+        ];
+        let th = theme();
+        let r = render_skills_body(&skills, &[], &th);
+        let panel_left = SCREEN_W - 460.0;
+        let panel_right = SCREEN_W;
+
+        // Count the rect shapes by their paint.
+        let mut field = Vec::new();
+        let mut filled_pills = Vec::new();
+        let mut outlined_pills = Vec::new();
+        for cs in &r.shapes {
+            if let egui::Shape::Rect(rect) = &cs.shape {
+                if rect.fill == th.bg_primary {
+                    field.push(rect.rect);
+                } else if rect.fill == th.badge_bg {
+                    filled_pills.push(rect.rect);
+                } else if rect.fill == egui::Color32::TRANSPARENT && rect.stroke.color == th.border
+                {
+                    outlined_pills.push(rect.rect);
+                }
+            }
+        }
+        // One backdrop field, taller than both rows (52 × 2): the field is
+        // the remaining full-height rect, not a per-row wash.
+        assert_eq!(field.len(), 1, "exactly one bg_primary field");
+        assert!(
+            field[0].height() > 2.0 * tokens::LIST_ROW_HEIGHT,
+            "field must span beyond the rows, got {:?}",
+            field[0]
+        );
+        assert!((field[0].min.x - panel_left).abs() <= EPS);
+        // Project pill = filled, ending at the right inset.
+        assert_eq!(filled_pills.len(), 1, "exactly one filled (project) pill");
+        assert!(
+            (filled_pills[0].max.x - (panel_right - tokens::SPACE_MD)).abs() <= 1.5,
+            "pill ends at the 12px inset, got {:?}",
+            filled_pills[0]
+        );
+        // Global pill = outline.
+        assert_eq!(
+            outlined_pills.len(),
+            1,
+            "exactly one outlined (global) pill"
+        );
+        assert!(
+            (outlined_pills[0].max.x - (panel_right - tokens::SPACE_MD)).abs() <= 1.5,
+            "outline pill ends at the 12px inset, got {:?}",
+            outlined_pills[0]
+        );
+
+        // Accent gutter glyphs at the icon column (x = left + 24), row 1.
+        let mut icon_glyphs = 0;
+        for prim in r.ctx.tessellate(r.shapes.clone(), 1.0) {
+            if let egui::epaint::Primitive::Mesh(mesh) = prim.primitive {
+                for v in &mesh.vertices {
+                    if v.color == th.accent
+                        && v.pos.y < tokens::LIST_ROW_HEIGHT
+                        && v.pos.x > panel_left + ROW_ICON_X - 2.0
+                        && v.pos.x < panel_left + ROW_ICON_X + IconStyle::ROW.size + 2.0
+                    {
+                        icon_glyphs += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            icon_glyphs > 0,
+            "accent gutter icon missing at the icon column"
+        );
+
+        // No TEXT paints past the right inset in the row band (2px slack
+        // for anti-aliased edges): the full-width field legitimately
+        // reaches the panel edge, so the check is scoped to the text
+        // colors (name/description/hover-eligible colors only).
+        let text_colors = [th.fg_primary, th.fg_dim, th.warning];
+        for prim in r.ctx.tessellate(r.shapes, 1.0) {
+            if let egui::epaint::Primitive::Mesh(mesh) = prim.primitive {
+                for v in &mesh.vertices {
+                    if v.pos.y < 2.0 * tokens::LIST_ROW_HEIGHT && text_colors.contains(&v.color) {
+                        assert!(
+                            v.pos.x <= panel_right - tokens::SPACE_MD + 2.0,
+                            "text vertex at {} pokes past the right inset",
+                            v.pos.x
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The reason the backdrop field exists: on OneDark, `hover_bg ==
+    /// bg_elevated` exactly, so a row hover washed onto the panel surface
+    /// was invisible. With the field, the hover wash lands on `bg_primary`
+    /// and is a real highlight. Deleting the field turns this red.
+    #[test]
+    fn skills_row_hover_contrasts_on_one_dark() {
+        use super::super::test_support::{render_skills_body, EPS, SCREEN_W};
+        let th = crate::ui::theme::ThemePreset::OneDark.colors();
+        // The trap is real in this theme: identical colors on the panel.
+        assert_eq!(th.hover_bg, th.bg_elevated);
+        assert_ne!(
+            th.hover_bg, th.bg_primary,
+            "the field must differ from the wash"
+        );
+
+        let skills = vec![skill_named("deploy")];
+        let move_pointer = egui::Event::PointerMoved(egui::pos2(SCREEN_W - 230.0, 26.0));
+        let r = render_skills_body(&skills, &[move_pointer], &th);
+
+        let mut field_h: f32 = 0.0;
+        let mut wash = None;
+        for cs in &r.shapes {
+            if let egui::Shape::Rect(rect) = &cs.shape {
+                if rect.fill == th.bg_primary {
+                    field_h = field_h.max(rect.rect.height());
+                } else if rect.fill == th.hover_bg
+                    && rect.rect.height() > tokens::LIST_ROW_HEIGHT / 2.0
+                {
+                    wash = Some(rect.rect);
+                }
+            }
+        }
+        assert!(field_h > tokens::LIST_ROW_HEIGHT, "backdrop field missing");
+        let wash = wash.expect("row hover must paint a hover_bg wash taller than half a row");
+        assert!(
+            (wash.height() - tokens::LIST_ROW_HEIGHT).abs() <= EPS,
+            "the wash covers the whole row, got {:?}",
+            wash
+        );
+    }
+
+    /// A row click reports the row index through the body's return value
+    /// and does NOT request opening the folder; clicking the footer dock
+    /// does the opposite (folder open, no row).
+    #[test]
+    fn skills_row_click_reports_row_index_and_footer_stays_separate() {
+        use super::super::test_support::click_skills_body;
+        let skills = vec![skill_named("deploy"), skill_named("audit")];
+        // Row 1 center (rows start at the panel top; half a row in).
+        let (clicked, open) =
+            click_skills_body(&skills, |r| egui::pos2(r.center().x, r.top() + 26.0));
+        assert_eq!(clicked, Some(0), "the first row reports index 0");
+        assert!(!open, "a row click never opens the folder");
+
+        // The footer dock sits at the very bottom of the panel.
+        let (clicked, open) =
+            click_skills_body(&skills, |r| egui::pos2(r.center().x, r.bottom() - 12.0));
+        assert_eq!(clicked, None, "a footer click is not a row click");
+        assert!(open, "the footer click requests the folder open");
+    }
+
+    /// The empty state: accent-colored icon AND accent button text — the
+    /// one action (opening the skills folder) is offered right where the
+    /// "no skills" notice is. No pills (no rows).
+    #[test]
+    fn skills_empty_state_paints_accent_icon_and_open_button() {
+        use super::super::test_support::{render_skills_body, theme};
+        let th = theme();
+        let r = render_skills_body(&[], &[], &th);
+
+        // Accent vertices in two bands: the 32px icon near the top of the
+        // centered block, and the button text further down.
+        let shapes = r.shapes.clone();
+        let mut icon_band = 0;
+        let mut button_min_x = f32::INFINITY;
+        let mut button_max_x = f32::NEG_INFINITY;
+        for prim in r.ctx.tessellate(shapes, 1.0) {
+            if let egui::epaint::Primitive::Mesh(mesh) = prim.primitive {
+                for v in &mesh.vertices {
+                    if v.color != th.accent {
+                        continue;
+                    }
+                    if v.pos.y < 80.0 {
+                        icon_band += 1;
+                    } else if v.pos.y > 90.0 {
+                        button_min_x = button_min_x.min(v.pos.x);
+                        button_max_x = button_max_x.max(v.pos.x);
+                    }
+                }
+            }
+        }
+        assert!(icon_band > 0, "the empty-state icon must be accent-colored");
+        assert!(
+            button_max_x - button_min_x > 80.0,
+            "the open-folder button text must be painted in accent ({button_min_x}..{button_max_x})"
+        );
+
+        // And no row furniture in an empty library.
+        for cs in &r.shapes {
+            if let egui::Shape::Rect(rect) = &cs.shape {
+                assert_ne!(rect.fill, th.badge_bg, "no source pills in the empty state");
+            }
+        }
     }
 }

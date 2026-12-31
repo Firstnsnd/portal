@@ -14,7 +14,7 @@ use std::time::Instant;
 use eframe::egui;
 
 use super::header::mode_switch;
-use super::skills::draw_skills_strip;
+use super::skills::{draw_skills_body, draw_skills_strip};
 use super::tool_cards::draw_file_change_group;
 use super::transcript::draw_bubble;
 
@@ -385,6 +385,145 @@ pub(crate) fn click_skills_strip(skills_view_open: bool) -> Option<bool> {
             });
     });
     clicked
+}
+
+/// Render the skills library body headlessly (no fs, no locks, no OS side
+/// effects — `draw_skills_body` is pure), click a point of the drawer's
+/// choosing, and report `(clicked_row, open_wanted)`. `at` receives the
+/// panel content rect so tests can aim at a row or at the footer dock.
+/// Stats/memories are empty and `unix_now` is a fixed value; tests that
+/// need them draw through `draw_skills_body` directly.
+pub(crate) fn click_skills_body(
+    skills: &[portal::agent::skill_files::SkillFile],
+    at: impl Fn(egui::Rect) -> egui::Pos2,
+) -> (Option<usize>, bool) {
+    let lang = &crate::ui::Language::English;
+    let theme = theme();
+    let salt = egui::Id::new("test_skills_body");
+    let skills: Vec<portal::agent::skill_files::SkillFile> = skills.to_vec();
+    let draw = |ui: &mut egui::Ui, out: &mut (Option<usize>, bool), content: &mut egui::Rect| {
+        let mut open = false;
+        let clicked = draw_skills_body(
+            ui,
+            &theme,
+            lang,
+            &skills,
+            &[],
+            &[],
+            100 * 86_400,
+            false,
+            salt,
+            &mut open,
+        );
+        *out = (clicked, open);
+        *content = ui.min_rect();
+    };
+
+    // Frame 1: lay the body out and locate the click target.
+    let ctx = egui::Context::default();
+    let mut click_at = egui::pos2(0.0, 0.0);
+    let _ = ctx.run(raw_input(), |ctx| {
+        egui::SidePanel::right("drawer")
+            .exact_width(460.0)
+            .frame(egui::Frame::none())
+            .show(ctx, |ui| {
+                let mut none = (None, false);
+                let mut rect = egui::Rect::NOTHING;
+                draw(ui, &mut none, &mut rect);
+                click_at = at(rect);
+            });
+    });
+
+    // Frame 2: press (the pointer move registers hover too), frame 3:
+    // release — a clean click.
+    let mut pressed_input = raw_input();
+    pressed_input.events.push(egui::Event::PointerButton {
+        pos: click_at,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    });
+    let _ = ctx.run(pressed_input, |ctx| {
+        egui::SidePanel::right("drawer")
+            .exact_width(460.0)
+            .frame(egui::Frame::none())
+            .show(ctx, |ui| {
+                let mut out = (None, false);
+                let mut rect = egui::Rect::NOTHING;
+                draw(ui, &mut out, &mut rect);
+            });
+    });
+    let mut released_input = raw_input();
+    released_input.events.push(egui::Event::PointerButton {
+        pos: click_at,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    let mut out = (None, false);
+    let _ = ctx.run(released_input, |ctx| {
+        egui::SidePanel::right("drawer")
+            .exact_width(460.0)
+            .frame(egui::Frame::none())
+            .show(ctx, |ui| {
+                let mut rect = egui::Rect::NOTHING;
+                draw(ui, &mut out, &mut rect);
+            });
+    });
+    out
+}
+
+/// A headlessly rendered skills body: the raw shapes of the final frame
+/// (shape level — `Shape::Rect` keeps fill/stroke, so painted fields and
+/// pills are countable without tessellation) plus the context for
+/// tessellation. Click/open outcomes go through [`click_skills_body`].
+pub(crate) struct BodyRender {
+    pub ctx: egui::Context,
+    pub shapes: Vec<egui::epaint::ClippedShape>,
+}
+
+/// Render the skills body twice — a layout frame, then a frame carrying
+/// `events` (pointer moves for hover tests) — and report the last frame.
+/// The theme is a parameter so theme-specific traps (the OneDark
+/// hover-on-elevated collision) can be reproduced exactly.
+pub(crate) fn render_skills_body(
+    skills: &[portal::agent::skill_files::SkillFile],
+    events: &[egui::Event],
+    theme: &crate::ui::ThemeColors,
+) -> BodyRender {
+    let lang = &crate::ui::Language::English;
+    let salt = egui::Id::new("test_skills_body");
+    let skills: Vec<portal::agent::skill_files::SkillFile> = skills.to_vec();
+    let panel = |ctx: &egui::Context| {
+        egui::SidePanel::right("drawer")
+            .exact_width(460.0)
+            .frame(egui::Frame::none())
+            .show(ctx, |ui| {
+                let mut open = false;
+                let _ = draw_skills_body(
+                    ui,
+                    theme,
+                    lang,
+                    &skills,
+                    &[],
+                    &[],
+                    100 * 86_400,
+                    false,
+                    salt,
+                    &mut open,
+                );
+            });
+    };
+
+    let ctx = egui::Context::default();
+    let _ = ctx.run(raw_input(), |ctx| panel(ctx));
+    let mut input = raw_input();
+    input.events = events.to_vec();
+    let rendered = ctx.run(input, |ctx| panel(ctx));
+    BodyRender {
+        ctx,
+        shapes: rendered.shapes,
+    }
 }
 
 /// Hand-build a local session over a dead placeholder PTY (see the

@@ -143,10 +143,20 @@ structurally, per tool class:
   SFTP on the runner thread) — with project shadowing global on name
   collisions. The project layer is never created implicitly. The drawer
   keeps the conversation primary and the library subordinate: a small
-  entry button at the strip's right edge opens the Skills library as an
-  overlay on the transcript area (the composer stays docked below it,
-  and a send flips back to the conversation); the library's title row
-  has the back button. Clicking a skill pre-fills the composer's ask
+  entry button at the strip's right edge (hover wash + pointing-hand
+  cursor, 12px inside the edge) opens the Skills library as an overlay on
+  the transcript area (the composer stays docked below it, and a send
+  flips back to the conversation); the library's header row carries the
+  skill count and a back button that is the drawer header's own close
+  face. The list reads like the app's other lists — each row an accent
+  icon, the name and description pixel-clipped so nothing collides, a
+  source pill at the right (filled for project — it shadows the global
+  layer; outlined for global), and the usage line under it — drawn on a
+  `bg_primary` backdrop field so the row hover is visible in every theme
+  (OneDark's `hover_bg` equals the panel surface exactly). The footer is
+  a docked bar that never jumps with list length: the global path, one
+  click to open the folder, and the empty state offers the same action as
+  a button. Clicking a skill pre-fills the composer's ask
   prompt and switches back to the transcript. A skill's
   body leaves the wire history when the 160-item
   trim reaches it; reloading re-prompts for approval, by design.
@@ -290,6 +300,11 @@ With a real model configured (Settings → AI) and a throwaway directory:
     afterwards.
 13. **History continuity**: chat about a topic → switch to Agent → the
     earlier turns are still visible and referenced (one conversation).
+14. **Skills surface**: drawer strip's entry button (hover wash) → library
+    opens under a title + count + back header; rows hover visibly and
+    carry source pills; click a row → back to the conversation with the
+    ask prompt pre-filled; the footer opens the skills folder; the empty
+    state offers the same as a button.
 
 ## Implementation map
 

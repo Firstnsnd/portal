@@ -145,6 +145,7 @@ RADIUS_SURFACE = 8.0; // rounded-lg：一切表面——对话框、菜单、toa
 ### 3.7 列表行悬停/选中
 
 - **悬停 = 平铺 `hover_bg`**（`widgets::row_hover(ui, rect, hovered, theme)`），禁止 1px 底部阴影条（旧 `hover_shadow` 习语已全删）。
+- **列表坐 Elevated 面上必须先铺 `bg_primary` 底字段**：OneDark 里 `hover_bg == bg_elevated`（同为 `(50,55,65)`），不铺底则悬停完全不可见。实现 = 容器内、ScrollArea 前 `painter().rect_filled(available_rect_before_wrap(), 0.0, theme.bg_primary)`；顺序承重——底字段画在 dock（footer TopBottomPanel）之后、列表之前，footer 自己坐在 Elevated 上。先例：AI 抽屉技能库（`draw_skills_body`）。
 - **选中 = `theme.accent_alpha(30)`**（app 全统一，含 AI diff 文件行）。
 - 已是目标形态、不动的既有习语：SFTP 拖放目标 `accent_alpha(15)` wash、replay 行 armed `error_dim`/ticked `accent_alpha(15)` 填充、SFTP 列焦点条。
 - 输入框焦点环：五个输入包装（`text_input`/`password_input`/`text_area`/`fixed_input`/`fixed_password_input`）在 `has_focus() || hovered()` 时画 1px `focus_ring` 描边（`INPUT_ROUNDING`）。
