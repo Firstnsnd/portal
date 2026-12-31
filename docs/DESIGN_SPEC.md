@@ -147,6 +147,8 @@ RADIUS_SURFACE = 8.0; // rounded-lg：一切表面——对话框、菜单、toa
 - **悬停 = 平铺 `hover_bg`**（`widgets::row_hover(ui, rect, hovered, theme)`），禁止 1px 底部阴影条（旧 `hover_shadow` 习语已全删）。
 - **列表坐 Elevated 面上必须先铺 `bg_primary` 底字段**：OneDark 里 `hover_bg == bg_elevated`（同为 `(50,55,65)`），不铺底则悬停完全不可见。实现 = 容器内、ScrollArea 前 `painter().rect_filled(available_rect_before_wrap(), 0.0, theme.bg_primary)`；顺序承重——底字段画在 dock（footer TopBottomPanel）之后、列表之前，footer 自己坐在 Elevated 上。先例：AI 抽屉技能库（`draw_skills_body`）。
 - **选中 = `theme.accent_alpha(30)`**（app 全统一，含 AI diff 文件行）。
+- **两行列表的文字档位**：行 1 = `FONT_BASE`(13) plain `fg_primary`、行 2 = `FONT_XS`(10) `fg_dim`（hosts/snippets/keychain/history/replay 五视图一致；`FONT_SM`(11) 只用于抽屉/设置页的段落级次要文本，不进列表行）。骑标题的计数/元数据 = `FONT_XS` `fg_dim` + 自然 item_spacing（抽屉头模型 id 同款），不加显式间距。
+- **路径文本一律 monospace**（app 级惯例：sftp 面包屑/permissions、editor 目录标签、工具卡路径、diff 文件名）——prose 前缀可保持比例字体，路径段单独一枚 galley 用 `FontId::monospace`（先例：技能库 footer 的"前缀 + mono 路径"两段布局）；同串内截断只用一种省略号机制（中缀 `shorten_path` 按像素预算动态取字数，像素截断只兜底），杜绝双省略号。
 - 已是目标形态、不动的既有习语：SFTP 拖放目标 `accent_alpha(15)` wash、replay 行 armed `error_dim`/ticked `accent_alpha(15)` 填充、SFTP 列焦点条。
 - 输入框焦点环：五个输入包装（`text_input`/`password_input`/`text_area`/`fixed_input`/`fixed_password_input`）在 `has_focus() || hovered()` 时画 1px `focus_ring` 描边（`INPUT_ROUNDING`）。
 

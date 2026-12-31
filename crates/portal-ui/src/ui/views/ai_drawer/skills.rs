@@ -74,11 +74,14 @@ pub(super) fn draw_skills_strip(
                             .size(tokens::FONT_BASE)
                             .strong(),
                     );
-                    ui.add_space(tokens::SPACE_XS);
+                    // The count rides the title exactly like the drawer
+                    // header's model id: natural item spacing, one size
+                    // down — an explicit gap + FONT_SM glued it to the
+                    // strong title and out-sized the header's own meta.
                     ui.label(
                         egui::RichText::new(skills_count.to_string())
                             .color(theme.fg_dim)
-                            .size(tokens::FONT_SM),
+                            .size(tokens::FONT_XS),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if strip_icon_button(ui, theme, Icon::X, id_salt.with("back")).clicked() {
@@ -221,6 +224,15 @@ fn skill_stat_line(stat: &SkillStat, now: u64, language: &crate::ui::Language) -
         language.tf("uses_count", &stat.uses.to_string()),
         language.tf("unused_days", &days.to_string()),
     )
+}
+
+/// The empty-state hint: the sentence with the skills dir middle-truncated
+/// like the footer's path. The full absolute path inline made the centered
+/// paragraph wrap mid-path (macOS paths contain spaces, so egui's word
+/// wrapping broke inside "Application Support"). Pure so tests pin the
+/// truncation.
+fn skills_empty_hint_text(full: &str, language: &crate::ui::Language) -> String {
+    language.tf("skills_empty_hint", &shorten_path(full, 44))
 }
 
 /// The row's hover text: the usage line and — when the stat carries
@@ -424,21 +436,24 @@ pub(super) fn draw_skills_body(
                 ui.vertical_centered(|ui| {
                     let _ = icons::show(ui, Icon::FileText, IconStyle::EMPTY, theme.accent);
                     ui.add_space(tokens::SPACE_MD);
+                    // The headline matches the drawer's own empty state
+                    // (transcript's `ai_drawer_empty`): FONT_MD, dim — the
+                    // accent icon is the focal point, not the text.
                     ui.label(
                         egui::RichText::new(language.t("no_skills"))
                             .color(theme.fg_dim)
-                            .size(tokens::FONT_BASE),
+                            .size(tokens::FONT_MD),
                     );
                     ui.add_space(tokens::SPACE_MD);
                     ui.label(
-                        egui::RichText::new(language.tf(
-                            "skills_empty_hint",
+                        egui::RichText::new(skills_empty_hint_text(
                             &portal::config::skills_dir().to_string_lossy(),
+                            language,
                         ))
                         .color(theme.fg_dim)
                         .size(tokens::FONT_SM),
                     );
-                    ui.add_space(tokens::SPACE_SM);
+                    ui.add_space(tokens::SPACE_MD);
                     // The one action the empty state should offer — the OS
                     // side effect goes through `open_wanted` (the gatherer
                     // opens the folder), keeping this body side-effect free.
@@ -506,7 +521,7 @@ pub(super) fn draw_skills_body(
                     };
                     let galley = ui.painter().layout_no_wrap(
                         line,
-                        egui::FontId::proportional(tokens::FONT_SM),
+                        egui::FontId::proportional(tokens::FONT_XS),
                         color,
                     );
                     usage_w = galley.size().x;
@@ -550,7 +565,7 @@ pub(super) fn draw_skills_body(
                     let desc = widgets::truncate_galley(
                         ui,
                         skill.description.trim(),
-                        egui::FontId::proportional(tokens::FONT_SM),
+                        egui::FontId::proportional(tokens::FONT_XS),
                         theme.fg_dim,
                         desc_budget,
                     );
@@ -640,7 +655,12 @@ fn paint_source_pill(
 /// a real 1px divider (the app-wide separator stroke is invisible —
 /// `apply_visuals` sets it to `Stroke::NONE`), a ROW-size icon instead of
 /// the oversized EMPTY glyph, and the whole row clickable with hover
-/// feedback. The OS side effect goes through `open_wanted`.
+/// feedback. The OS side effect goes through `open_wanted`. The label
+/// splits into a prose prefix and the path in monospace (paths are mono
+/// app-wide — sftp breadcrumbs, the editor's directory label), middle-
+/// truncated to the pixel budget so a single ellipsis survives narrow
+/// panels; `SPACE_XS` above and below the text keeps it off the divider
+/// and the panel edge.
 fn skills_dir_footer(
     ui: &mut egui::Ui,
     theme: &ThemeColors,
@@ -657,19 +677,35 @@ fn skills_dir_footer(
         [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
         egui::Stroke::new(1.0, theme.border),
     );
+    ui.add_space(tokens::SPACE_XS);
 
     let icon_side = IconStyle::ROW.size;
-    let text = language.tf("skills_dir_hint", &shorten_path(&full, 44));
-    let budget =
-        (w - super::shared::PAD - icon_side - tokens::SPACE_SM - tokens::SPACE_MD).max(32.0);
-    let galley = widgets::truncate_galley(
-        ui,
-        &text,
-        egui::FontId::proportional(tokens::FONT_SM),
-        theme.fg_dim,
-        budget,
-    );
-    let row_h = icon_side.max(galley.size().y);
+    // Prose prefix + the path itself in monospace (the app's path
+    // convention). Every locale's `skills_dir_hint` is suffix-form
+    // ("…: {arg}"), so the empty arg yields exactly the prefix — the
+    // path then lays out as its own galley in the mono family.
+    let prefix = language.tf("skills_dir_hint", "");
+    let prefix_font = egui::FontId::proportional(tokens::FONT_SM);
+    let path_font = egui::FontId::monospace(tokens::FONT_SM);
+    let prefix_galley =
+        ui.painter()
+            .layout_no_wrap(prefix.clone(), prefix_font.clone(), theme.fg_dim);
+    let text_x = super::shared::PAD + icon_side + tokens::SPACE_SM;
+    let path_budget =
+        (w - text_x - prefix_galley.size().x - tokens::SPACE_SM - tokens::SPACE_MD).max(32.0);
+    // Middle-truncate to the pixel budget so only ONE ellipsis ever shows
+    // (a fixed char cap plus pixel truncation could stack two). Digits are
+    // monospace, so one glyph's advance measures the budget in characters.
+    let char_w = {
+        let probe = ui
+            .painter()
+            .layout_no_wrap("0".repeat(20), path_font.clone(), theme.fg_dim);
+        probe.size().x / 20.0
+    };
+    let path = shorten_path(&full, ((path_budget / char_w) as usize).max(8));
+    let path_galley =
+        widgets::truncate_galley(ui, &path, path_font.clone(), theme.fg_dim, path_budget);
+    let row_h = icon_side.max(prefix_galley.size().y.max(path_galley.size().y));
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, row_h), egui::Sense::click());
     let resp = resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -687,30 +723,30 @@ fn skills_dir_footer(
         IconStyle::ROW,
         color,
     );
-    // The galley was laid out in the idle color; a hover recolor means a
-    // second (short) layout.
-    let galley = if resp.hovered() {
-        widgets::truncate_galley(
-            ui,
-            &text,
-            egui::FontId::proportional(tokens::FONT_SM),
-            color,
-            budget,
+    // Both galleys were laid out in the idle color; a hover recolor means
+    // a second (short) layout of each.
+    let (prefix_galley, path_galley) = if resp.hovered() {
+        (
+            ui.painter().layout_no_wrap(prefix, prefix_font, color),
+            widgets::truncate_galley(ui, &path, path_font, color, path_budget),
         )
     } else {
-        galley
+        (prefix_galley, path_galley)
     };
-    ui.painter().galley(
-        egui::pos2(
-            rect.min.x + super::shared::PAD + icon_side + tokens::SPACE_SM,
-            rect.center().y - galley.size().y * 0.5,
-        ),
-        galley,
-        color,
-    );
+    let mut tx = rect.min.x + text_x;
+    let cy = rect.center().y;
+    for galley in [prefix_galley, path_galley] {
+        let (w, h) = (galley.size().x, galley.size().y);
+        ui.painter()
+            .galley(egui::pos2(tx, cy - h * 0.5), galley, color);
+        tx += w + tokens::SPACE_SM;
+    }
     if resp.clicked() {
         *open_wanted = true;
     }
+    // Air below: the docked panel grows by this, lifting the text off the
+    // composer dock's top edge.
+    ui.add_space(tokens::SPACE_XS);
 }
 
 /// The footer label's hover text: the action, the full (unclipped) path, and
@@ -1179,5 +1215,110 @@ mod tests {
                 assert_ne!(rect.fill, th.badge_bg, "no source pills in the empty state");
             }
         }
+    }
+
+    /// The empty-state hint middle-truncates the embedded path (like the
+    /// footer) so the centered sentence cannot wrap mid-path; short paths
+    /// pass through verbatim.
+    #[test]
+    fn skills_empty_hint_shortens_embedded_path() {
+        let lang = crate::ui::Language::English;
+        let long = "/Users/x/Library/Application Support/portal/skills";
+        let hint = skills_empty_hint_text(long, &lang);
+        assert!(
+            hint.contains('…'),
+            "a long path must be middle-truncated: {hint}"
+        );
+        assert!(
+            !hint.contains("Application Support"),
+            "the path's middle must not survive: {hint}"
+        );
+        let short = skills_empty_hint_text("/tmp/skills", &lang);
+        assert!(short.contains("/tmp/skills"), "{short}");
+        assert!(
+            !short.contains('…'),
+            "a short path must not be truncated: {short}"
+        );
+    }
+
+    /// The footer label splits into the prose prefix and the path rendered
+    /// in monospace — the app's path convention — with the folder tail
+    /// preserved by the middle truncation.
+    #[test]
+    fn skills_footer_renders_prefix_and_mono_path() {
+        use super::super::test_support::{render_skills_body, theme, SCREEN_H};
+        let th = theme();
+        let skills = vec![skill_named("deploy")];
+        let r = render_skills_body(&skills, &[], &th);
+        let band = SCREEN_H - 60.0;
+        let mut prefix_seen = false;
+        let mut mono_path = false;
+        for cs in &r.shapes {
+            if let egui::Shape::Text(t) = &cs.shape {
+                if t.pos.y < band {
+                    continue;
+                }
+                let text = t.galley.text();
+                if text.contains("Global skills folder:") {
+                    prefix_seen = true;
+                }
+                if t.galley
+                    .job
+                    .sections
+                    .first()
+                    .map(|s| &s.format.font_id.family)
+                    == Some(&egui::FontFamily::Monospace)
+                {
+                    mono_path = text.contains("skills");
+                }
+            }
+        }
+        assert!(prefix_seen, "the prose prefix galley is missing");
+        assert!(
+            mono_path,
+            "no monospace path galley in the footer band (or it lost its tail)"
+        );
+    }
+
+    /// The footer text keeps `SPACE_XS` of air: below the hand-drawn
+    /// divider and above the panel edge (the composer dock follows it).
+    #[test]
+    fn skills_footer_text_has_vertical_breathing_room() {
+        use super::super::test_support::{render_skills_body, theme, SCREEN_H};
+        let th = theme();
+        let skills = vec![skill_named("deploy")];
+        let r = render_skills_body(&skills, &[], &th);
+        let band = SCREEN_H - 60.0;
+        let mut divider_y = 0.0_f32;
+        let mut text_top = f32::INFINITY;
+        let mut text_bottom = f32::NEG_INFINITY;
+        for cs in &r.shapes {
+            match &cs.shape {
+                egui::Shape::LineSegment { points, .. } => {
+                    if points[0].y > band {
+                        divider_y = divider_y.max(points[0].y);
+                    }
+                }
+                egui::Shape::Text(t) => {
+                    if t.pos.y > band {
+                        text_top = text_top.min(t.pos.y);
+                        text_bottom = text_bottom.max(t.pos.y + t.galley.size().y);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            divider_y > band,
+            "footer divider missing from the bottom band"
+        );
+        assert!(
+            text_top - divider_y >= tokens::SPACE_XS - 1.0,
+            "text must clear the divider by SPACE_XS ({text_top} vs {divider_y})"
+        );
+        assert!(
+            SCREEN_H - text_bottom >= tokens::SPACE_XS - 1.0,
+            "text must keep SPACE_XS off the panel bottom ({text_bottom})"
+        );
     }
 }

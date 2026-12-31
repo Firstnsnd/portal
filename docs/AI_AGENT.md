@@ -148,18 +148,24 @@ structurally, per tool class:
   the transcript area (the composer stays docked below it, and a send
   flips back to the conversation); the library's header row carries the
   skill count and a back button that is the drawer header's own close
-  face. The list reads like the app's other lists — each row an accent
-  icon, the name and description pixel-clipped so nothing collides, a
-  source pill at the right (filled for project — it shadows the global
-  layer; outlined for global), and the usage line under it — drawn on a
-  `bg_primary` backdrop field so the row hover is visible in every theme
-  (OneDark's `hover_bg` equals the panel surface exactly). The footer is
-  a docked bar that never jumps with list length: the global path, one
-  click to open the folder, and the empty state offers the same action as
-  a button. Clicking a skill pre-fills the composer's ask
-  prompt and switches back to the transcript. A skill's
-  body leaves the wire history when the 160-item
-  trim reaches it; reloading re-prompts for approval, by design.
+  face (the count rides the title at the header's own meta size —
+  `FONT_XS`, natural spacing). The list reads like the app's other
+  lists — each row an accent icon, a 13pt plain name over a 10pt dim
+  description (the house two-line tier), pixel-clipped so nothing
+  collides, a source pill at the right (filled for project — it shadows
+  the global layer; outlined for global), and the usage line under it —
+  drawn on a `bg_primary` backdrop field so the row hover is visible in
+  every theme (OneDark's `hover_bg` equals the panel surface exactly).
+  The footer is a docked bar that never jumps with list length: the
+  global path as a prose prefix plus a monospace path (paths are mono
+  app-wide), middle-truncated to the pixel budget so a single ellipsis
+  survives narrow panels, `SPACE_XS` of air above and below; one click
+  to open the folder, and the empty state offers the same action as a
+  button (its hint sentence carries the middle-truncated path so the
+  centered text cannot wrap mid-path). Clicking a skill pre-fills the
+  composer's ask prompt and switches back to the transcript. A skill's
+  body leaves the wire history when the 160-item trim reaches it;
+  reloading re-prompts for approval, by design.
 - **Tool results are scanned for secrets — warn-only.** `read_file` and
   `run_command` results are scanned for secret-shaped content (private
   keys, API tokens, password/credential lines, credentials in URLs, JWT
@@ -305,6 +311,10 @@ With a real model configured (Settings → AI) and a throwaway directory:
     carry source pills; click a row → back to the conversation with the
     ask prompt pre-filled; the footer opens the skills folder; the empty
     state offers the same as a button.
+15. **Failed turn recovery**: point the base URL at a dead port (or stop
+    your gateway) → send → the error line shows and **Send unlocks
+    immediately** (no endless spinner); fix the endpoint and send again →
+    the run proceeds and the error is gone.
 
 ## Implementation map
 
