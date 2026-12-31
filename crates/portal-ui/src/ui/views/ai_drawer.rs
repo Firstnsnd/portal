@@ -53,6 +53,8 @@ use modals::{render_agent_approval, render_run_confirm};
 pub use orb::{render_orb, ORB_MARGIN, ORB_RADIUS};
 pub(crate) use panel_ctx::agent_panel_context;
 use panel_ctx::render_exec_env_row;
+// Generic middle-truncation helper, reused by the tools drawer's footer.
+pub(crate) use shared::shorten_path;
 use transcript::draw_transcript;
 
 /// Terminal panes never shrink below this width while the AI drawer is open

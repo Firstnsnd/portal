@@ -1004,6 +1004,53 @@ fn render_skills_tab(
                 }
             }
         });
+
+    skills_dir_footer(ui, theme, language);
+}
+
+/// The Skills tab footer, below the list: where the global library lives and
+/// one click to open it. Always visible (the empty state repeats the path in
+/// its centered hint, but "where do skills go" must be answerable while the
+/// list has content too). The project layer is named in the hover text, not
+/// opened — it depends on the focused session's cwd and is created only when
+/// the user puts files there.
+fn skills_dir_footer(ui: &mut egui::Ui, theme: &ThemeColors, language: &crate::ui::Language) {
+    let dir = portal::config::skills_dir();
+    let full = dir.to_string_lossy().to_string();
+    ui.add_space(tokens::SPACE_SM);
+    ui.separator();
+    ui.add_space(tokens::SPACE_XS);
+    let hover = skills_dir_hover(&full, language);
+    ui.horizontal(|ui| {
+        let _ = icons::show(ui, Icon::FolderOpen, IconStyle::EMPTY, theme.fg_dim);
+        let resp = ui
+            .add(
+                egui::Label::new(
+                    egui::RichText::new(language.tf(
+                        "skills_dir_hint",
+                        &crate::ui::views::ai_drawer::shorten_path(&full, 44),
+                    ))
+                    .color(theme.fg_dim)
+                    .size(tokens::FONT_SM),
+                )
+                .sense(egui::Sense::click()),
+            )
+            .on_hover_text(hover);
+        if resp.clicked() {
+            let _ = portal::opener::open_folder(&dir);
+        }
+    });
+}
+
+/// The footer label's hover text: the action, the full (unclipped) path, and
+/// where the project layer lives. Three lines on purpose.
+fn skills_dir_hover(full: &str, language: &crate::ui::Language) -> String {
+    format!(
+        "{}\n{}\n{}",
+        language.t("skills_open_folder"),
+        full,
+        language.tf("skills_project_hint", ".portal/skills/"),
+    )
 }
 
 #[cfg(test)]
@@ -1082,5 +1129,21 @@ mod tests {
             skill_stat_line(&s, 100 * 86_400 + 5 * 86_400 + 43_200, &lang),
             "2 uses · unused 5d"
         );
+    }
+
+    /// The footer's hover text carries the action, the full path and the
+    /// project-layer note — one line each, path unclipped.
+    #[test]
+    fn skills_dir_hover_names_action_path_and_project_layer() {
+        let lang = crate::ui::Language::English;
+        let hover = skills_dir_hover("/Users/x/Library/Application Support/portal/skills", &lang);
+        let lines: Vec<&str> = hover.split('\n').collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], "Click to open the folder");
+        assert_eq!(
+            lines[1],
+            "/Users/x/Library/Application Support/portal/skills"
+        );
+        assert!(lines[2].contains(".portal/skills/"));
     }
 }

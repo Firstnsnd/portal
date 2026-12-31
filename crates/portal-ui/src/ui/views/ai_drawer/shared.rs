@@ -107,7 +107,7 @@ pub(super) fn bubble_frame(fill: egui::Color32) -> egui::Frame {
 
 /// Middle-truncate a path to roughly `max` characters so long targets don't
 /// blow out the tool card layout.
-pub(super) fn shorten_path(path: &str, max: usize) -> String {
+pub(crate) fn shorten_path(path: &str, max: usize) -> String {
     let count = path.chars().count();
     if count <= max {
         return path.to_string();

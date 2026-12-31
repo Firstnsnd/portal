@@ -414,6 +414,7 @@ pub fn t(key: &str) -> &'static str {
         "ai_secret_bearer_token" => "Bearer-токен",
         "ai_secret_long_hex" => "длинная hex-строка, похожая на секрет",
         "ai_secret_env_var" => "учётные данные в переменной окружения",
+        "skills_open_folder" => "Нажмите, чтобы открыть папку",
         _ => "???",
     }
 }
@@ -470,6 +471,8 @@ pub fn tf(key: &str, arg: &str) -> String {
         ),
         "uses_count" => format!("использований: {}", arg),
         "unused_days" => format!("не использовалось {} дн.", arg),
+        "skills_dir_hint" => format!("Папка глобальных навыков: {arg}"),
+        "skills_project_hint" => format!("Навыки проекта: {arg} в рабочей папке сессии"),
         _ => format!("{}: {}", key, arg),
     }
 }

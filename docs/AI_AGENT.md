@@ -135,10 +135,13 @@ structurally, per tool class:
   suggest still goes through its own `run_command` approval. Unknown or
   ambiguous names fail before parking (self-correctable error, no modal).
   Skills live in two layers — the global library
-  (`<config_dir>/skills/`) and a project layer (`.portal/skills/` next to
+  (`<config_dir>/skills/`, created at startup; the Skills tab footer
+  shows the path and opens the folder in the OS file manager) and a
+  project layer (`.portal/skills/` next to
   the focused session's cwd; on an SSH pane the remote layer, scanned over
   SFTP on the runner thread) — with project shadowing global on name
-  collisions. A skill's body leaves the wire history when the 160-item
+  collisions. The project layer is never created implicitly. A skill's
+  body leaves the wire history when the 160-item
   trim reaches it; reloading re-prompts for approval, by design.
 - **Tool results are scanned for secrets — warn-only.** `read_file` and
   `run_command` results are scanned for secret-shaped content (private

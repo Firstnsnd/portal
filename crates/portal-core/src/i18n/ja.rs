@@ -414,6 +414,7 @@ pub fn t(key: &str) -> &'static str {
         "ai_secret_bearer_token" => "Bearer トークン",
         "ai_secret_long_hex" => "機密情報の可能性がある長い 16 進文字列",
         "ai_secret_env_var" => "環境変数の認証情報",
+        "skills_open_folder" => "クリックでフォルダを開く",
         _ => "???",
     }
 }
@@ -470,6 +471,8 @@ pub fn tf(key: &str, arg: &str) -> String {
         ),
         "uses_count" => format!("{} 回使用", arg),
         "unused_days" => format!("{} 日未使用", arg),
+        "skills_dir_hint" => format!("グローバルスキルフォルダ: {arg}"),
+        "skills_project_hint" => format!("プロジェクトスキル: セッションの作業ディレクトリにある {arg}"),
         _ => format!("{}: {}", key, arg),
     }
 }

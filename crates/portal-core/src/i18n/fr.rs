@@ -414,6 +414,7 @@ pub fn t(key: &str) -> &'static str {
         "ai_secret_bearer_token" => "un jeton Bearer",
         "ai_secret_long_hex" => "une longue chaîne hexadécimale ressemblant à un secret",
         "ai_secret_env_var" => "des identifiants dans une variable d'environnement",
+        "skills_open_folder" => "Cliquez pour ouvrir le dossier",
         _ => "???",
     }
 }
@@ -470,6 +471,10 @@ pub fn tf(key: &str, arg: &str) -> String {
         ),
         "uses_count" => format!("{} utilisations", arg),
         "unused_days" => format!("inactif depuis {} j", arg),
+        "skills_dir_hint" => format!("Dossier de compétences globales : {arg}"),
+        "skills_project_hint" => format!(
+            "Compétences de projet : {arg} à côté du répertoire de travail de la session"
+        ),
         _ => format!("{}: {}", key, arg),
     }
 }

@@ -281,6 +281,14 @@ impl PortalApp {
                 &portal::config::ai_skill_stats_file_path(),
             ),
         ));
+        // The global skills library is created up front so the Skills tab
+        // can hand the user a folder that actually exists (user decision
+        // 2026-12-31, relaxing the earlier "never create" rule). The scanner
+        // still treats a missing directory as an empty layer — a folder the
+        // user deleted mid-session breaks nothing; the next launch recreates
+        // it. The project layer (`<cwd>/.portal/skills/`) is NEVER created
+        // implicitly: no dirs appear in user projects just by browsing.
+        let _ = std::fs::create_dir_all(portal::config::skills_dir());
 
         let hosts_file = portal::config::hosts_file_path();
         let mut hosts = portal::config::load_hosts(&hosts_file);
