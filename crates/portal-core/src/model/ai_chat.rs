@@ -523,6 +523,9 @@ pub fn begin_ai_turn(
         file_skills: ctx.file_skills.clone(),
         skill_files: Vec::new(),
         skill_stats: ctx.skill_stats.clone(),
+        // Frozen for skill-load attribution: which memory entries went into
+        // THIS turn's prompt (empty = memory off or no matches).
+        matched_memory_ids: memories.iter().map(|m| m.id).collect(),
     };
     // The stream layer polls this flag between chunks, so Stop cancels an
     // in-flight model request instead of waiting for it to finish.

@@ -1113,6 +1113,8 @@ mod tests {
             uses: 2,
             last_used_at: 100 * 86_400,
             last_path: "/g/deploy.md".into(),
+            last_trigger: String::new(),
+            last_memory_ids: Vec::new(),
         }];
         assert!(skill_stat_for(&stats, "Deploy").is_some());
         assert!(skill_stat_for(&stats, " deploy ").is_some());

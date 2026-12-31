@@ -13,8 +13,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
 
 use crate::llm::types::{
-    trim_history, ChatItem, ChatMessage, LlmConfig, ToolCall, ToolResult, ToolSpec, TurnOutcome,
-    MAX_HISTORY_ITEMS,
+    trim_history, ChatItem, ChatMessage, ChatRole, LlmConfig, ToolCall, ToolResult, ToolSpec,
+    TurnOutcome, MAX_HISTORY_ITEMS,
 };
 
 use super::diff::{diff_lines, DiffView};
@@ -167,6 +167,11 @@ pub struct AgentEnv {
     /// in tests; production folds the process-wide handle). Recorded on
     /// every approved `load_skill`.
     pub skill_stats: Option<crate::agent::skill_stats::SkillStatsHandle>,
+    /// Ids of the memory entries injected into this run's prompt, frozen by
+    /// the caller (`begin_ai_turn`) at send time for skill-load attribution.
+    /// Empty = memory off or no matches — never read for behavior, only
+    /// recorded.
+    pub matched_memory_ids: Vec<u64>,
     /// Volatile tail of the system prompt (memory + digest + tool rules).
     /// `hydrate_skill_files` appends the file-skills roster to
     /// `system_prompt` BEFORE this, so stable knowledge stays ahead of the
@@ -615,6 +620,22 @@ fn park_for_approval(
     decision
 }
 
+/// The user query the current run started from: the LAST `ChatItem::Text`
+/// with `ChatRole::User` in the run state's stored history, scanned
+/// backwards. The idle guard keeps one run per run state, and the user
+/// message is pushed into that history before turn 1, so the scan always
+/// lands on THIS run's message — even after turn 1 added assistant text.
+/// The stored history is never trimmed (only per-request copies are), so
+/// this is O(session length) — fine: it runs once per approved load, never
+/// on the send path.
+fn last_user_query(handle: &AgentRunHandle) -> Option<String> {
+    let s = lock(handle);
+    s.history.iter().rev().find_map(|item| match item {
+        ChatItem::Text(m) if m.role == ChatRole::User => Some(m.content.clone()),
+        _ => None,
+    })
+}
+
 /// File-skill loading: resolve the name against the run's scanned roster,
 /// read the body through the matching store, park for the approval modal
 /// showing the source path + body preview, and on Apply feed the full body
@@ -698,9 +719,18 @@ fn execute_skill_file_call(
     };
     match decision {
         Some(ApprovalDecision::Apply) => {
-            // Observability: count the approved load (process-wide store).
+            // Observability: count the approved load (process-wide store)
+            // and attribute it — the user query this run started from plus
+            // the memory ids injected into its prompt.
             if let Some(stats) = &env.skill_stats {
-                crate::agent::skill_stats::record_load(stats, &skill.name, &skill.path);
+                let query = last_user_query(handle).unwrap_or_default();
+                crate::agent::skill_stats::record_load(
+                    stats,
+                    &skill.name,
+                    &skill.path,
+                    &query,
+                    &env.matched_memory_ids,
+                );
             }
             // Feedback loop (Skill → Memory): nudge the model to write the
             // reusable outcome back. Only when memory is enabled this run —
@@ -1447,6 +1477,7 @@ mod tests {
             file_skills: None,
             skill_files: Vec::new(),
             skill_stats: None,
+            matched_memory_ids: Vec::new(),
         }
     }
 
@@ -2181,6 +2212,7 @@ mod tests {
             file_skills: None,
             skill_files: Vec::new(),
             skill_stats: None,
+            matched_memory_ids: Vec::new(),
         };
         let mut p = RecordTools(Vec::new());
         run_agent_loop(&mut p, &env, &handle, "hi".into());
@@ -3020,6 +3052,9 @@ mod tests {
             let stat = store.lookup("deploy").expect("first load recorded");
             assert_eq!(stat.uses, 1);
             assert_eq!(stat.last_path, path);
+            // Attribution: the harness sends exactly this query, and the
+            // recorded trigger is its first line.
+            assert_eq!(stat.last_trigger, "deploy the app");
         }
 
         // A second approved load (same store) counts up.
@@ -3031,6 +3066,98 @@ mod tests {
         let store = stats.lock().unwrap();
         assert_eq!(store.lookup("deploy").unwrap().uses, 2);
         assert!(!stats_path.with_extension("bad").exists());
+    }
+
+    #[test]
+    fn load_skill_stat_records_memory_ids_from_env() {
+        let (env, _) =
+            file_skill_env(|req| panic!("loading a skill must not reach the bridge: {req:?}"));
+        let mut env = env;
+        // Tests bypass begin_ai_turn, so the field is set directly — this is
+        // exactly what begin_ai_turn does at send time.
+        env.matched_memory_ids = vec![3, 9, 12];
+        let stats_path = std::env::temp_dir().join(format!(
+            "portal_agent_skill_stats_ids_{}_{:?}.json",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&stats_path);
+        let stats = Arc::new(Mutex::new(crate::agent::skill_stats::SkillStats::empty(
+            &stats_path,
+        )));
+        env.skill_stats = Some(Arc::clone(&stats));
+        run_load_apply(env);
+        let stat = stats.lock().unwrap().lookup("deploy").unwrap().clone();
+        assert_eq!(stat.last_memory_ids, vec![3, 9, 12]);
+
+        // Over the cap: only the first MAX_RECORDED_MEMORY_IDS are recorded.
+        let (env, _) =
+            file_skill_env(|req| panic!("loading a skill must not reach the bridge: {req:?}"));
+        let mut env = env;
+        env.matched_memory_ids = (1..=14).collect();
+        env.skill_stats = Some(Arc::clone(&stats));
+        run_load_apply(env);
+        let stat = stats.lock().unwrap().lookup("deploy").unwrap().clone();
+        assert_eq!(stat.last_memory_ids.len(), 10);
+        assert_eq!(stat.last_memory_ids, (1..=10).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn trigger_is_this_runs_message_not_a_previous_one() {
+        // Two sequential runs over the SAME run state: the history after run
+        // one carries the first query AND its assistant reply, so a forward
+        // scan would return the stale query. The backwards scan must land on
+        // the second run's message.
+        let (env, _) =
+            file_skill_env(|req| panic!("loading a skill must not reach the bridge: {req:?}"));
+        let mut env = env;
+        let stats_path = std::env::temp_dir().join(format!(
+            "portal_agent_skill_stats_trig_{}_{:?}.json",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&stats_path);
+        let stats = Arc::new(Mutex::new(crate::agent::skill_stats::SkillStats::empty(
+            &stats_path,
+        )));
+        env.skill_stats = Some(Arc::clone(&stats));
+
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let mk_provider = || Scripted {
+            turns: vec![
+                outcome(
+                    "Loading.",
+                    vec![call(
+                        "c1",
+                        "load_skill",
+                        serde_json::json!({"name": "deploy"}),
+                    )],
+                ),
+                outcome("Will follow the steps.", vec![]),
+            ],
+        };
+        let run = |handle: &AgentRunHandle, env: Arc<AgentEnv>, query: &str| {
+            let provider = mk_provider();
+            let query = query.to_string();
+            let rh = Arc::clone(handle);
+            let runner = std::thread::spawn(move || {
+                let mut p = provider;
+                run_agent_loop(&mut p, &env, &rh, query)
+            });
+            assert!(wait_for_pending(handle));
+            send_decision(handle, ApprovalDecision::Apply);
+            runner.join().unwrap();
+        };
+        let env_arc = Arc::new(env);
+        run(&handle, Arc::clone(&env_arc), "first rollout request");
+        run(&handle, env_arc, "second rollout request");
+
+        let stat = stats.lock().unwrap().lookup("deploy").unwrap().clone();
+        assert_eq!(stat.uses, 2);
+        assert_eq!(
+            stat.last_trigger, "second rollout request",
+            "the trigger is the LAST user message, not run one's"
+        );
     }
 
     #[test]

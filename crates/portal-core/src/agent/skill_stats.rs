@@ -9,6 +9,13 @@
 //! turn, and a file moved between layers keeps its history. `last_path` is
 //! display-only.
 //!
+//! Each record also carries attribution for the load that produced it: the
+//! trigger (first line of the user query the run started from, clipped to
+//! [`TRIGGER_MAX_CHARS`]) and the ids of the memory entries injected into
+//! that turn's prompt (capped at [`MAX_RECORDED_MEMORY_IDS`]). Both fields
+//! are additive serde defaults — files written before attribution load with
+//! them empty. The trigger is stored locally only (the stats file is 0600).
+//!
 //! Design invariants (mirroring `memory.rs`):
 //! - Stats are never auto-deleted except by the [`MAX_SKILL_STATS`] cap,
 //!   which is enforced on `record` only — a hand-edited file with more
@@ -35,6 +42,13 @@ pub const MAX_SKILL_STATS: usize = 200;
 /// A skill not loaded for this many days is flagged stale by the UIs.
 pub const SKILL_STALE_DAYS: u64 = 30;
 
+/// Attribution keeps at most this many characters of the triggering user
+/// query (first line only) — a hint of intent, not a transcript.
+pub const TRIGGER_MAX_CHARS: usize = 120;
+
+/// Attribution keeps at most this many injected memory ids per load.
+pub const MAX_RECORDED_MEMORY_IDS: usize = 10;
+
 /// Shared handle used by the runner thread (records) and the UI (reads).
 pub type SkillStatsHandle = Arc<Mutex<SkillStats>>;
 
@@ -48,6 +62,15 @@ pub struct SkillStat {
     pub last_used_at: u64,
     /// Path of the file the last load came from (display only).
     pub last_path: String,
+    /// First line of the user query the last approved load was triggered by,
+    /// clipped via [`clip_trigger`]. Empty = recorded before attribution.
+    #[serde(default)]
+    pub last_trigger: String,
+    /// Ids of the memory entries injected into that turn's prompt, capped at
+    /// [`MAX_RECORDED_MEMORY_IDS`]. An id that no longer resolves means the
+    /// entry was deleted. Empty = recorded before attribution (or memory off).
+    #[serde(default)]
+    pub last_memory_ids: Vec<u64>,
 }
 
 /// On-disk envelope (versioned like `ai_memory.json`).
@@ -75,6 +98,20 @@ pub fn is_stale(last_used_at: u64, now: u64) -> bool {
     now.saturating_sub(last_used_at) >= SKILL_STALE_DAYS * 86_400
 }
 
+/// The trigger snapshot for one load: the first non-empty line of the user
+/// query, trimmed, clipped to [`TRIGGER_MAX_CHARS`] characters (CJK-safe —
+/// `chars`, not bytes) with a trailing `…` when truncated.
+pub fn clip_trigger(query: &str) -> String {
+    let first_line = query.lines().map(str::trim).find(|l| !l.is_empty());
+    let line = first_line.unwrap_or("");
+    let count = line.chars().count();
+    if count <= TRIGGER_MAX_CHARS {
+        return line.to_string();
+    }
+    let clipped: String = line.chars().take(TRIGGER_MAX_CHARS).collect();
+    format!("{clipped}…")
+}
+
 /// Lock the stats (poison-recovering, mirroring `memory::with_store`) and
 /// run `f`.
 pub fn with_stats<R>(handle: &SkillStatsHandle, f: impl FnOnce(&mut SkillStats) -> R) -> R {
@@ -88,13 +125,21 @@ pub fn with_stats<R>(handle: &SkillStatsHandle, f: impl FnOnce(&mut SkillStats) 
     f(&mut guard)
 }
 
-/// Record one approved load of `name` (from `path`) and persist. Synchronous
-/// on purpose: this runs right after the approval modal on the runner
-/// thread, not on the send path.
-pub fn record_load(handle: &SkillStatsHandle, name: &str, path: &str) {
+/// Record one approved load of `name` (from `path`) with its attribution —
+/// the triggering query (`trigger`, clipped here via [`clip_trigger`]) and
+/// the ids of the memory entries injected that turn (`memory_ids`, capped
+/// here). Synchronous on purpose: this runs right after the approval modal
+/// on the runner thread, not on the send path.
+pub fn record_load(
+    handle: &SkillStatsHandle,
+    name: &str,
+    path: &str,
+    trigger: &str,
+    memory_ids: &[u64],
+) {
     let now = crate::agent::memory::unix_now();
     with_stats(handle, |stats| {
-        stats.record(name, path, now);
+        stats.record(name, path, now, trigger, memory_ids);
         stats.save();
     });
 }
@@ -173,20 +218,32 @@ impl SkillStats {
         self.stats.iter().find(|s| s.name == key)
     }
 
-    /// Count one more use. Enforces [`MAX_SKILL_STATS`] — over the cap the
-    /// oldest (by last use, name as tiebreak) entries are dropped.
-    pub fn record(&mut self, name: &str, path: &str, now: u64) {
+    /// Count one more use, refreshing the attribution (trigger + injected
+    /// memory ids of the load that produced it). Enforces [`MAX_SKILL_STATS`]
+    /// — over the cap the oldest (by last use, name as tiebreak) entries are
+    /// dropped.
+    pub fn record(&mut self, name: &str, path: &str, now: u64, trigger: &str, memory_ids: &[u64]) {
         let key = normalize_key(name);
+        let trigger = clip_trigger(trigger);
+        let memory_ids: Vec<u64> = memory_ids
+            .iter()
+            .take(MAX_RECORDED_MEMORY_IDS)
+            .copied()
+            .collect();
         if let Some(stat) = self.stats.iter_mut().find(|s| s.name == key) {
             stat.uses += 1;
             stat.last_used_at = now;
             stat.last_path = path.to_string();
+            stat.last_trigger = trigger;
+            stat.last_memory_ids = memory_ids;
         } else {
             self.stats.push(SkillStat {
                 name: key,
                 uses: 1,
                 last_used_at: now,
                 last_path: path.to_string(),
+                last_trigger: trigger,
+                last_memory_ids: memory_ids,
             });
         }
         if self.stats.len() > MAX_SKILL_STATS {
@@ -229,19 +286,21 @@ mod tests {
     #[test]
     fn record_counts_up_and_updates_path_and_time() {
         let mut s = SkillStats::empty(&temp_path("counts"));
-        s.record("deploy", "/g/skills/deploy.md", 100);
-        s.record("deploy", "/p/.portal/skills/deploy.md", 200);
+        s.record("deploy", "/g/skills/deploy.md", 100, "first", &[1]);
+        s.record("deploy", "/p/.portal/skills/deploy.md", 200, "second", &[2]);
         let stat = s.lookup("deploy").unwrap();
         assert_eq!(stat.uses, 2);
         assert_eq!(stat.last_used_at, 200);
         assert_eq!(stat.last_path, "/p/.portal/skills/deploy.md");
+        assert_eq!(stat.last_trigger, "second", "attribution follows last use");
+        assert_eq!(stat.last_memory_ids, [2]);
         assert_eq!(s.stats().len(), 1, "same skill → one entry");
     }
 
     #[test]
     fn record_normalizes_the_key_case_and_trim() {
         let mut s = SkillStats::empty(&temp_path("norm"));
-        s.record("  Deploy ", "/g/deploy.md", 100);
+        s.record("  Deploy ", "/g/deploy.md", 100, "go", &[]);
         assert!(s.lookup("deploy").is_some());
         assert!(s.lookup("DEPLOY").is_some());
         assert!(s.lookup(" deploy ").is_some());
@@ -285,7 +344,7 @@ mod tests {
     fn record_trims_oldest_beyond_the_cap() {
         let mut s = SkillStats::empty(&temp_path("cap"));
         for i in 0..(MAX_SKILL_STATS + 5) {
-            s.record(&format!("skill{i:03}"), "/p", 1000 + i as u64);
+            s.record(&format!("skill{i:03}"), "/p", 1000 + i as u64, "q", &[]);
         }
         assert_eq!(s.stats().len(), MAX_SKILL_STATS);
         // The five oldest (lowest last_used_at) were dropped.
@@ -311,9 +370,63 @@ mod tests {
     fn record_load_persists_and_reload_keeps_the_count() {
         let path = temp_path("persist");
         let handle: SkillStatsHandle = Arc::new(Mutex::new(SkillStats::empty(&path)));
-        record_load(&handle, "deploy", "/g/deploy.md");
-        record_load(&handle, "deploy", "/g/deploy.md");
+        record_load(&handle, "deploy", "/g/deploy.md", "ship it", &[1, 2]);
+        record_load(&handle, "deploy", "/g/deploy.md", "ship it again", &[3]);
         let reloaded = SkillStats::load(&path);
-        assert_eq!(reloaded.lookup("deploy").unwrap().uses, 2);
+        let stat = reloaded.lookup("deploy").unwrap();
+        assert_eq!(stat.uses, 2);
+        assert_eq!(stat.last_trigger, "ship it again");
+        assert_eq!(stat.last_memory_ids, [3]);
+    }
+
+    #[test]
+    fn record_caps_memory_ids_at_ten_preserving_order() {
+        let mut s = SkillStats::empty(&temp_path("idcap"));
+        let ids: Vec<u64> = (1..=14).collect();
+        s.record("deploy", "/g/deploy.md", 100, "q", &ids);
+        let stat = s.lookup("deploy").unwrap();
+        assert_eq!(stat.last_memory_ids.len(), MAX_RECORDED_MEMORY_IDS);
+        assert_eq!(stat.last_memory_ids, (1..=10).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn clip_trigger_takes_first_nonempty_line_and_clips() {
+        // First non-empty line wins; surrounding blank lines and padding go.
+        assert_eq!(
+            clip_trigger("deploy the app\nwith --flag"),
+            "deploy the app"
+        );
+        assert_eq!(clip_trigger("\n\n  build the docs  "), "build the docs");
+        // Over the cap → clipped, CJK-safe (chars, not bytes), ellipsis mark.
+        let long = "x".repeat(300);
+        let clipped = clip_trigger(&long);
+        assert_eq!(clipped.chars().count(), TRIGGER_MAX_CHARS + 1);
+        assert!(clipped.ends_with('…'));
+        let cjk = "部".repeat(300);
+        let clipped_cjk = clip_trigger(&cjk);
+        assert_eq!(clipped_cjk.chars().count(), TRIGGER_MAX_CHARS + 1);
+        assert!(clipped_cjk.ends_with('…'));
+        // Whitespace-only and empty queries clip to empty.
+        assert_eq!(clip_trigger("   \n\t\n"), "");
+        assert_eq!(clip_trigger(""), "");
+    }
+
+    #[test]
+    fn old_json_without_attribution_loads_and_round_trips() {
+        let path = temp_path("legacy");
+        let legacy = r#"{"version":1,"stats":[{"name":"deploy","uses":3,"last_used_at":10,"last_path":"/g/deploy.md"}]}"#;
+        std::fs::write(&path, legacy).unwrap();
+        let mut s = SkillStats::load(&path);
+        let stat = s.lookup("deploy").unwrap();
+        assert_eq!(stat.last_trigger, "", "pre-attribution file loads empty");
+        assert!(stat.last_memory_ids.is_empty());
+        // A new record fills the fields and the file round-trips them.
+        s.record("deploy", "/p/deploy.md", 20, "ship it", &[7]);
+        s.save();
+        let reloaded = SkillStats::load(&path);
+        let stat = reloaded.lookup("deploy").unwrap();
+        assert_eq!(stat.uses, 4);
+        assert_eq!(stat.last_trigger, "ship it");
+        assert_eq!(stat.last_memory_ids, [7]);
     }
 }
