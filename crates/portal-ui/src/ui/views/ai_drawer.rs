@@ -276,7 +276,7 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             memory,
             skills,
             file_skills,
-            skill_stats: None,
+            skill_stats: Some(std::sync::Arc::clone(&cx.ai_skill_stats)),
         };
         begin_ai_turn(
             llm_config,

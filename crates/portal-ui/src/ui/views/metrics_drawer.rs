@@ -268,7 +268,7 @@ pub fn render_tools_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut
                             render_tunnels_tab(ui, window, active, cx);
                         }
                         3 => {
-                            render_skills_tab(ui, window, active, theme, &language);
+                            render_skills_tab(ui, window, active, theme, &language, cx);
                         }
                         _ => {}
                     }
@@ -800,15 +800,41 @@ fn skills_cache_stale(
 }
 
 /// One line of a skill description for the list row, clipped on a char
-/// boundary (descriptions can be CJK — byte slicing would panic).
-fn skill_desc_line(description: &str) -> String {
-    const MAX_CHARS: usize = 60;
+/// boundary (descriptions can be CJK — byte slicing would panic). Rows that
+/// also carry a usage stat clip shorter so the two never collide.
+fn skill_desc_line(description: &str, max_chars: usize) -> String {
     let trimmed = description.trim();
-    let mut out: String = trimmed.chars().take(MAX_CHARS).collect();
+    let mut out: String = trimmed.chars().take(max_chars).collect();
     if out.chars().count() < trimmed.chars().count() {
         out.push('…');
     }
     out
+}
+
+/// The stat matching a skill name (both sides normalized like the loader
+/// does), or `None` when the skill was never loaded/approved.
+fn skill_stat_for(
+    stats: &[portal::agent::skill_stats::SkillStat],
+    name: &str,
+) -> Option<portal::agent::skill_stats::SkillStat> {
+    let key = portal::agent::skill_stats::normalize_key(name);
+    stats.iter().find(|s| s.name == key).cloned()
+}
+
+/// The right-aligned usage line for a skill row: `N uses · unused Xd`.
+/// `days` counts since the last approved load (0 for one loaded this
+/// second — still shown, so the line's presence is honest).
+fn skill_stat_line(
+    stat: &portal::agent::skill_stats::SkillStat,
+    now: u64,
+    language: &crate::ui::Language,
+) -> String {
+    let days = now.saturating_sub(stat.last_used_at) / 86_400;
+    format!(
+        "{} · {}",
+        language.tf("uses_count", &stat.uses.to_string()),
+        language.tf("unused_days", &days.to_string()),
+    )
 }
 
 /// The tools drawer's Skills tab: the LOCAL library only (global + local
@@ -823,6 +849,7 @@ fn render_skills_tab(
     active: usize,
     theme: &ThemeColors,
     language: &crate::ui::Language,
+    cx: &WindowContext,
 ) {
     let sess_idx = window
         .tabs
@@ -863,6 +890,11 @@ fn render_skills_tab(
         .get(active)
         .and_then(|t| t.skills_cache.as_ref().map(|(_, files)| files.clone()))
         .unwrap_or_default();
+    // Usage stats snapshot under a short lock (the runner thread records);
+    // drawing reads only the local copy.
+    let stats: Vec<portal::agent::skill_stats::SkillStat> =
+        portal::agent::skill_stats::with_stats(&cx.ai_skill_stats, |s| s.stats().to_vec());
+    let unix_now = portal::agent::memory::unix_now();
 
     egui::ScrollArea::vertical()
         .id_salt("tools_skills_list")
@@ -910,7 +942,9 @@ fn render_skills_tab(
                     egui::FontId::proportional(tokens::FONT_BASE),
                     theme.fg_primary,
                 );
-                let description = skill_desc_line(&skill.description);
+                let stat = skill_stat_for(&stats, &skill.name);
+                let description =
+                    skill_desc_line(&skill.description, if stat.is_some() { 40 } else { 60 });
                 if !description.is_empty() {
                     ui.painter().text(
                         egui::pos2(rect.min.x + 12.0, rect.min.y + 34.0),
@@ -936,8 +970,29 @@ fn render_skills_tab(
                     egui::FontId::proportional(tokens::FONT_SM),
                     theme.fg_dim,
                 );
-                // Full path as hover detail (technical, untranslated).
-                let resp = resp.on_hover_text(&skill.path);
+                // Usage line under the badge (right-aligned, second row).
+                // Stale skills (SKILL_STALE_DAYS+) read in warning color —
+                // a hint to prune, not an error.
+                let resp = match &stat {
+                    Some(s) => {
+                        let line = skill_stat_line(s, unix_now, language);
+                        let color =
+                            if portal::agent::skill_stats::is_stale(s.last_used_at, unix_now) {
+                                theme.warning
+                            } else {
+                                theme.fg_dim
+                            };
+                        ui.painter().text(
+                            egui::pos2(rect.max.x - 12.0, rect.min.y + 34.0),
+                            egui::Align2::RIGHT_CENTER,
+                            &line,
+                            egui::FontId::proportional(tokens::FONT_SM),
+                            color,
+                        );
+                        resp.on_hover_text(format!("{}\n{}", skill.path, line))
+                    }
+                    None => resp.on_hover_text(&skill.path),
+                };
                 if resp.clicked() {
                     if let Some(t) = window.tabs.get_mut(active) {
                         t.tools_drawer_open = false;
@@ -985,16 +1040,47 @@ mod tests {
 
     #[test]
     fn skill_desc_line_clips_on_char_boundary() {
-        assert_eq!(skill_desc_line("  Ship the app  "), "Ship the app");
+        assert_eq!(skill_desc_line("  Ship the app  ", 60), "Ship the app");
         let long = "x".repeat(100);
-        let clipped = skill_desc_line(&long);
+        let clipped = skill_desc_line(&long, 60);
         assert!(clipped.ends_with('…'));
         assert_eq!(clipped.chars().count(), 61); // 60 + the ellipsis
                                                  // CJK truncation must not panic (byte slicing would).
         let cjk = "部".repeat(80);
-        let clipped_cjk = skill_desc_line(&cjk);
+        let clipped_cjk = skill_desc_line(&cjk, 60);
         assert!(clipped_cjk.ends_with('…'));
         assert_eq!(clipped_cjk.chars().count(), 61);
-        assert_eq!(skill_desc_line(""), "");
+        assert_eq!(skill_desc_line("", 60), "");
+        // Rows that carry a usage stat clip shorter so the stat never
+        // collides with the description.
+        assert_eq!(skill_desc_line(&"x".repeat(100), 40).chars().count(), 41);
+    }
+
+    /// `skill_stat_for` matches by the same normalized key the loader uses
+    /// (case/trim-insensitive), and `skill_stat_line` renders
+    /// "N uses · unused Xd" with the day count floor-divided.
+    #[test]
+    fn skill_stat_helpers_match_key_and_format_line() {
+        let stats = vec![portal::agent::skill_stats::SkillStat {
+            name: "deploy".into(),
+            uses: 2,
+            last_used_at: 100 * 86_400,
+            last_path: "/g/deploy.md".into(),
+        }];
+        assert!(skill_stat_for(&stats, "Deploy").is_some());
+        assert!(skill_stat_for(&stats, " deploy ").is_some());
+        assert!(skill_stat_for(&stats, "other").is_none());
+        let s = skill_stat_for(&stats, "deploy").unwrap();
+        let lang = crate::ui::Language::English;
+        // 0 days since last use.
+        assert_eq!(
+            skill_stat_line(&s, 100 * 86_400, &lang),
+            "2 uses · unused 0d"
+        );
+        // 5.5 days floor-divides to 5.
+        assert_eq!(
+            skill_stat_line(&s, 100 * 86_400 + 5 * 86_400 + 43_200, &lang),
+            "2 uses · unused 5d"
+        );
     }
 }

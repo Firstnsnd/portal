@@ -423,6 +423,14 @@ pub fn t(key: &str) -> &'static str {
         "ai_memory_too_long" => "条目最多 500 字符。",
         "ai_memory_error_generic" => "无法保存该条目。",
         "ai_memory_off_note" => "AI 访问已关闭:这里的内容不会发送给模型,已有条目保持不变。下方列表仍可用于手动管理。",
+        "ai_secret_private_key" => "私钥",
+        "ai_secret_api_token" => "API 令牌",
+        "ai_secret_password" => "密码或凭据",
+        "ai_secret_url_credentials" => "URL 中内嵌的凭据",
+        "ai_secret_jwt" => "JWT 令牌",
+        "ai_secret_bearer_token" => "Bearer 令牌",
+        "ai_secret_long_hex" => "疑似机密的长十六进制串",
+        "ai_secret_env_var" => "环境变量凭据",
         _ => "???",
     }
 }
@@ -477,6 +485,11 @@ pub fn tf(key: &str, arg: &str) -> String {
         "ai_memory_gate_error" => format!(
             "已拒绝——这看起来像{arg}。Portal 不会在记忆中存储凭据;请描述该秘密的用途,而不是粘贴其值。"
         ),
+        "ai_secret_warn" => format!(
+            "疑似机密——内容看起来包含{arg}。未被拦截，请勿在回复中原样复述。"
+        ),
+        "uses_count" => format!("{} 次使用", arg),
+        "unused_days" => format!("未使用 {} 天", arg),
         _ => format!("{}: {}", key, arg),
     }
 }

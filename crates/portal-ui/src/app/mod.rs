@@ -113,6 +113,10 @@ pub struct PortalApp {
     pub ai_memory_confirm_delete: Option<u64>,
     /// Last manager error (gate/cap), shown inline until the next action.
     pub ai_memory_error: Option<String>,
+    /// File-skill usage stats (process-wide, like the memory store): the
+    /// runner thread records approved `load_skill` calls, the Skills tab and
+    /// turn folding only read. Pure observability — no settings gate.
+    pub ai_skill_stats: portal::agent::skill_stats::SkillStatsHandle,
     /// When the debounced snapshot saver last wrote (or app start).
     pub last_session_save: std::time::Instant,
     /// Process-wide owner-verification grace window (protected hosts). Shared
@@ -269,6 +273,14 @@ impl PortalApp {
         let ai_memory =
             portal::agent::memory::MemoryStore::load(&portal::config::ai_memory_file_path());
         let ai_memory = std::sync::Arc::new(std::sync::Mutex::new(ai_memory));
+        // File-skill usage stats: same one-handle-per-process discipline as
+        // the memory store (corrupt file quarantines to `.bad`, never blocks
+        // the app).
+        let ai_skill_stats = std::sync::Arc::new(std::sync::Mutex::new(
+            portal::agent::skill_stats::SkillStats::load(
+                &portal::config::ai_skill_stats_file_path(),
+            ),
+        ));
 
         let hosts_file = portal::config::hosts_file_path();
         let mut hosts = portal::config::load_hosts(&hosts_file);
@@ -383,6 +395,7 @@ impl PortalApp {
             ai_memory_scope_value: String::new(),
             ai_memory_confirm_delete: None,
             ai_memory_error: None,
+            ai_skill_stats,
             ui: egui_host.clone(),
             egui_host,
         }

@@ -406,6 +406,14 @@ pub fn t(key: &str) -> &'static str {
         "ai_memory_too_long" => "Les entrées sont limitées à 500 caractères.",
         "ai_memory_error_generic" => "Impossible d'enregistrer l'entrée.",
         "ai_memory_off_note" => "Accès IA désactivé : rien de ce qui est ici n'est envoyé au modèle et les entrées existantes sont conservées. La liste ci-dessous reste utilisable pour la gestion manuelle.",
+        "ai_secret_private_key" => "une clé privée",
+        "ai_secret_api_token" => "un jeton d'API",
+        "ai_secret_password" => "un mot de passe ou identifiant",
+        "ai_secret_url_credentials" => "des identifiants intégrés dans une URL",
+        "ai_secret_jwt" => "un jeton JWT",
+        "ai_secret_bearer_token" => "un jeton Bearer",
+        "ai_secret_long_hex" => "une longue chaîne hexadécimale ressemblant à un secret",
+        "ai_secret_env_var" => "des identifiants dans une variable d'environnement",
         _ => "???",
     }
 }
@@ -457,6 +465,11 @@ pub fn tf(key: &str, arg: &str) -> String {
         "ai_memory_gate_error" => format!(
             "Refusé — cela ressemble à {arg}. Portal n'enregistre jamais d'identifiants en mémoire ; décrivez à quoi sert le secret au lieu d'en coller la valeur."
         ),
+        "ai_secret_warn" => format!(
+            "Secret possible — ce contenu semble contenir {arg}. Il n'a pas été bloqué ; évitez de le répéter tel quel."
+        ),
+        "uses_count" => format!("{} utilisations", arg),
+        "unused_days" => format!("inactif depuis {} j", arg),
         _ => format!("{}: {}", key, arg),
     }
 }

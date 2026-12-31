@@ -6,9 +6,43 @@ use eframe::egui;
 
 use crate::ui::state::ai_chat::{DiffViewerFile, DiffViewerState};
 use crate::ui::tokens as tk;
+use portal::agent::memory::SecretCategory;
 use portal::agent::types::{Scope, ToolCard, ToolStatus};
 
 use super::shared::{bubble_frame, shorten_path, BUBBLE_GAP, PAD};
+
+/// The i18n key for a scanned secret category (the badge's hover text names
+/// what tripped the scan, localized).
+fn secret_category_key(warning: SecretCategory) -> &'static str {
+    match warning {
+        SecretCategory::PrivateKey => "ai_secret_private_key",
+        SecretCategory::ApiToken => "ai_secret_api_token",
+        SecretCategory::Password => "ai_secret_password",
+        SecretCategory::UrlCredentials => "ai_secret_url_credentials",
+        SecretCategory::Jwt => "ai_secret_jwt",
+        SecretCategory::BearerToken => "ai_secret_bearer_token",
+        SecretCategory::LongHex => "ai_secret_long_hex",
+        SecretCategory::EnvVar => "ai_secret_env_var",
+    }
+}
+
+/// The ⚠ badge for a tool card whose result tripped the warn-only secret
+/// scan. Warning color on purpose (never red / Error styling): the result
+/// still reached the model unredacted — this marks the risk, it does not
+/// claim a failure.
+pub(super) fn secret_warning_badge(
+    ui: &mut egui::Ui,
+    theme: &crate::ui::ThemeColors,
+    lang: crate::ui::Language,
+    warning: SecretCategory,
+) {
+    ui.label(
+        egui::RichText::new("⚠")
+            .color(theme.warning)
+            .size(tk::FONT_XS),
+    )
+    .on_hover_text(lang.tf("ai_secret_warn", lang.t(secret_category_key(warning))));
+}
 
 /// One tool invocation card: tool name + scope badge + target path + status
 /// chip. Only non-file tools route here (session tools, `run_command`);
@@ -78,6 +112,9 @@ pub(super) fn draw_tool_card(
                                                 .color(status_color)
                                                 .size(tk::FONT_XS),
                                         );
+                                        if let Some(w) = card.warning {
+                                            secret_warning_badge(ui, theme, lang, w);
+                                        }
                                     },
                                 );
                             });
@@ -227,6 +264,9 @@ pub(super) fn draw_file_change_group(
                                                     .color(status_color)
                                                     .size(tk::FONT_XS),
                                                 );
+                                                if let Some(w) = card.warning {
+                                                    secret_warning_badge(ui, theme, lang, w);
+                                                }
                                                 if let Some(d) = &card.diff {
                                                     ui.label(
                                                         egui::RichText::new(format!(
@@ -1006,6 +1046,107 @@ mod tests {
         assert!(
             box_w > 200.0,
             "box must not shrink-wrap to the short content width"
+        );
+    }
+
+    /// A flagged session card (run_command) paints the ⚠ badge in the
+    /// warning color; a clean card paints nothing in that color (status Ok
+    /// is green, no scope label — so any warning-colored vertex is the
+    /// badge). Warn-only: the badge marks the risk, it must not look like a
+    /// failure (no red).
+    #[test]
+    fn secret_warning_badge_paints_on_session_card() {
+        let theme = theme();
+        let mk = |warning: Option<SecretCategory>| ToolCard {
+            name: "run_command".into(),
+            scope: None,
+            path: "cat deploy.env".into(),
+            status: portal::agent::types::ToolStatus::Ok,
+            diff: None,
+            warning,
+        };
+        let warning_vertices = |card: ToolCard| {
+            let ctx = egui::Context::default();
+            let out = ctx.run(raw_input(), |ctx| {
+                egui::SidePanel::right("drawer")
+                    .exact_width(460.0)
+                    .show(ctx, |ui| {
+                        draw_tool_card(ui, &theme, crate::ui::Language::English, &card);
+                    });
+            });
+            let mut n = 0;
+            for prim in ctx.tessellate(out.shapes, 1.0) {
+                if let egui::epaint::Primitive::Mesh(mesh) = prim.primitive {
+                    for v in &mesh.vertices {
+                        if v.color == theme.warning {
+                            n += 1;
+                        }
+                    }
+                }
+            }
+            n
+        };
+        assert!(
+            warning_vertices(mk(Some(SecretCategory::ApiToken))) > 0,
+            "a flagged card must paint the ⚠ badge in warning color"
+        );
+        assert_eq!(
+            warning_vertices(mk(None)),
+            0,
+            "a clean card must not paint anything in warning color"
+        );
+    }
+
+    /// The same badge on a grouped read row: read_file routes through
+    /// draw_file_change_group (not draw_tool_card), so the badge must live
+    /// in BOTH renderers or flagged reads would show nothing.
+    #[test]
+    fn file_group_row_paints_warning_badge_for_flagged_read() {
+        let theme = theme();
+        let mk = |warning: Option<SecretCategory>| ToolCard {
+            name: "read_file".into(),
+            scope: Some(portal::agent::types::Scope::Local),
+            path: "/srv/app/.env".into(),
+            status: portal::agent::types::ToolStatus::Ok,
+            diff: None,
+            warning,
+        };
+        let warning_vertices = |cards: Vec<ToolCard>| {
+            let ctx = egui::Context::default();
+            let out = ctx.run(raw_input(), |ctx| {
+                egui::SidePanel::right("drawer")
+                    .exact_width(460.0)
+                    .show(ctx, |ui| {
+                        let refs: Vec<&ToolCard> = cards.iter().collect();
+                        draw_file_change_group(
+                            ui,
+                            &theme,
+                            crate::ui::Language::English,
+                            &refs,
+                            &mut None,
+                        );
+                    });
+            });
+            let mut n = 0;
+            for prim in ctx.tessellate(out.shapes, 1.0) {
+                if let egui::epaint::Primitive::Mesh(mesh) = prim.primitive {
+                    for v in &mesh.vertices {
+                        if v.color == theme.warning {
+                            n += 1;
+                        }
+                    }
+                }
+            }
+            n
+        };
+        assert!(
+            warning_vertices(vec![mk(Some(SecretCategory::PrivateKey))]) > 0,
+            "a flagged read row must paint the ⚠ badge"
+        );
+        assert_eq!(
+            warning_vertices(vec![mk(None)]),
+            0,
+            "a clean read row must not paint anything in warning color"
         );
     }
 }

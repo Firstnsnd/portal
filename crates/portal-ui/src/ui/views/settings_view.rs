@@ -34,6 +34,18 @@ fn memory_last_used(secs: u64) -> String {
     }
 }
 
+/// Localized "N uses" label for a memory entry's injected-count chip.
+fn memory_use_label(uses: u64, lang: &Language) -> String {
+    lang.tf("uses_count", &uses.to_string())
+}
+
+/// A memory entry not injected for [`portal::agent::skill_stats::SKILL_STALE_DAYS`]
+/// days reads as stale (the same 30-day rule the Skills tab uses — one
+/// shared threshold, two surfaces).
+fn memory_is_stale(last_used_at: u64) -> bool {
+    portal::agent::skill_stats::is_stale(last_used_at, portal::agent::memory::unix_now())
+}
+
 impl PortalApp {
     pub fn apply_visuals(&self, ctx: &egui::Context) {
         // Use light or dark base visuals depending on theme
@@ -826,9 +838,23 @@ impl PortalApp {
                             {
                                 self.ai_memory_confirm_delete = Some(e.id);
                             }
+                            // Injection count since creation — how much the
+                            // entry actually earns its place.
+                            ui.label(
+                                egui::RichText::new(memory_use_label(e.use_count, &lang))
+                                    .color(theme.fg_dim)
+                                    .size(FONT_SM),
+                            );
+                            // Long-unused entries read in warning color — a
+                            // prune hint, not an error.
+                            let last_color = if memory_is_stale(e.last_used_at) {
+                                theme.warning
+                            } else {
+                                theme.fg_dim
+                            };
                             ui.label(
                                 egui::RichText::new(memory_last_used(e.last_used_at))
-                                    .color(theme.fg_dim)
+                                    .color(last_color)
                                     .size(FONT_SM),
                             );
                             ui.label(
@@ -1566,5 +1592,36 @@ mod memory_store_tests {
         );
 
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// Pure-label tests for the usage chips the memory manager renders next to
+/// each entry (count + stale flag boundaries).
+#[cfg(test)]
+mod usage_hint_tests {
+    use super::*;
+
+    #[test]
+    fn memory_use_label_formats_the_count() {
+        let lang = crate::ui::Language::English;
+        assert_eq!(memory_use_label(0, &lang), "0 uses");
+        assert_eq!(memory_use_label(1, &lang), "1 uses");
+        assert_eq!(memory_use_label(42, &lang), "42 uses");
+    }
+
+    /// Stale = not injected for SKILL_STALE_DAYS (30 d). Saturating math:
+    /// a future (clock-skewed) timestamp reads as fresh, "now" is fresh,
+    /// 30 d exactly is stale.
+    #[test]
+    fn memory_is_stale_marks_thirty_days_and_beyond() {
+        let now = portal::agent::memory::unix_now();
+        assert!(!memory_is_stale(now));
+        assert!(memory_is_stale(
+            now - portal::agent::skill_stats::SKILL_STALE_DAYS * 86_400
+        ));
+        assert!(
+            !memory_is_stale(now - (portal::agent::skill_stats::SKILL_STALE_DAYS * 86_400 - 1)),
+            "one second under 30 d must still be fresh"
+        );
     }
 }

@@ -447,6 +447,7 @@ impl PortalApp {
                 self.settings.ai_memory_enabled,
                 std::sync::Arc::clone(&self.ai_memory),
                 self.settings.ai_skills_enabled,
+                std::sync::Arc::clone(&self.ai_skill_stats),
                 &self.host_sftp_support,
             );
             self.windows[window_idx].render_drawers(ctx, &mut cx);
@@ -512,6 +513,7 @@ impl PortalApp {
                                 self.settings.ai_memory_enabled,
                                 std::sync::Arc::clone(&self.ai_memory),
                                 self.settings.ai_skills_enabled,
+                                std::sync::Arc::clone(&self.ai_skill_stats),
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -537,6 +539,7 @@ impl PortalApp {
                                 self.settings.ai_memory_enabled,
                                 std::sync::Arc::clone(&self.ai_memory),
                                 self.settings.ai_skills_enabled,
+                                std::sync::Arc::clone(&self.ai_skill_stats),
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -561,6 +564,7 @@ impl PortalApp {
                                 self.settings.ai_memory_enabled,
                                 std::sync::Arc::clone(&self.ai_memory),
                                 self.settings.ai_skills_enabled,
+                                std::sync::Arc::clone(&self.ai_skill_stats),
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -588,6 +592,7 @@ impl PortalApp {
                                 self.settings.ai_memory_enabled,
                                 std::sync::Arc::clone(&self.ai_memory),
                                 self.settings.ai_skills_enabled,
+                                std::sync::Arc::clone(&self.ai_skill_stats),
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -612,6 +617,7 @@ impl PortalApp {
                                 self.settings.ai_memory_enabled,
                                 std::sync::Arc::clone(&self.ai_memory),
                                 self.settings.ai_skills_enabled,
+                                std::sync::Arc::clone(&self.ai_skill_stats),
                                 &self.host_sftp_support,
                             );
                             self.windows[window_idx].render_central_content(ctx, ui, &mut cx)
@@ -1920,6 +1926,10 @@ impl PortalApp {
                 // and capability filter both route on.
                 let memory_enabled = self.settings.ai_memory_enabled;
                 let ai_memory = std::sync::Arc::clone(&self.ai_memory);
+                // Skill stats are pure observability (no gate): clone the
+                // process-wide handle now — the watcher thread can't touch
+                // GUI state.
+                let ai_skill_stats = std::sync::Arc::clone(&self.ai_skill_stats);
                 // Skills snapshot: the saved snippets (when the toggle is
                 // on) as of the send. Empty ⇔ disabled for the turn.
                 let skills = if self.settings.ai_skills_enabled {
@@ -2043,7 +2053,7 @@ impl PortalApp {
                             memory: memory_enabled.then(|| std::sync::Arc::clone(&ai_memory)),
                             skills,
                             file_skills,
-                            skill_stats: None,
+                            skill_stats: Some(std::sync::Arc::clone(&ai_skill_stats)),
                         };
                         begin_ai_turn(
                             llm_config,

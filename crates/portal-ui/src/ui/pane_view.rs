@@ -103,6 +103,11 @@ pub struct WindowContext<'a> {
     /// turn. Read fresh each frame and folded into `AgentContext.skills`
     /// (empty ⇔ disabled) at send time.
     pub ai_skills_enabled: bool,
+
+    /// File-skill usage stats (read-only here; the runner thread records).
+    /// Pure observability — no enable gate — folded into every turn's
+    /// `AgentContext.skill_stats`.
+    pub ai_skill_stats: portal::agent::skill_stats::SkillStatsHandle,
 }
 
 impl<'a> WindowContext<'a> {
@@ -124,6 +129,7 @@ impl<'a> WindowContext<'a> {
         ai_memory_enabled: bool,
         ai_memory: portal::agent::memory::MemoryHandle,
         ai_skills_enabled: bool,
+        ai_skill_stats: portal::agent::skill_stats::SkillStatsHandle,
         host_sftp_support: &'a std::collections::HashMap<
             String,
             portal::ssh::capability::HostCapability,
@@ -146,6 +152,7 @@ impl<'a> WindowContext<'a> {
             ai_memory_enabled,
             ai_memory,
             ai_skills_enabled,
+            ai_skill_stats,
         }
     }
 }

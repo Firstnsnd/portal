@@ -140,6 +140,26 @@ structurally, per tool class:
   SFTP on the runner thread) — with project shadowing global on name
   collisions. A skill's body leaves the wire history when the 160-item
   trim reaches it; reloading re-prompts for approval, by design.
+- **Tool results are scanned for secrets — warn-only.** `read_file` and
+  `run_command` results are scanned for secret-shaped content (private
+  keys, API tokens, password/credential lines, credentials in URLs, JWT
+  and bearer tokens, long secret-looking hex strings, credential-shaped
+  environment lines) *after* the size caps are applied — the scan covers
+  exactly the text the model receives; anything past a cap is neither
+  scanned nor warned about. A hit never blocks, redacts or parks: the
+  result reaches the model unchanged, prefixed by a note telling the model
+  not to echo it verbatim or store it via `save_memory`, and the tool card
+  grows a warning-colored ⚠ badge (hover names the category). False
+  positives are expected — the mitigation is the badge and the note, never
+  interception.
+- **Usage is observable, locally only.** Memory entries count how many
+  prompt injections matched them (`use_count`, shown in the settings
+  manager alongside a 30-day-unused hint), and every approved `load_skill`
+  is recorded to a local versioned stats file (`ai_skill_stats.json`,
+  0600 — name, count, last use, last path; keyed by normalized skill name
+  so the project layer keeps its history). The Skills tab shows each
+  skill's `N uses · unused Xd` line, warning-colored after 30 idle days.
+  Nothing here leaves the machine.
 - **Reads and `switch_tab` need no approval** — they touch nothing beyond
   the model context or the window's active-tab pointer.
 - **`connect_host` accepts configured names only.** The model cannot make
@@ -264,8 +284,12 @@ With a real model configured (Settings → AI) and a throwaway directory:
   `ArmedCommand`), `runner.rs` (loop, approvals, command-output polling,
   the pre-turn file-skill scan/roster hydration), `skills.rs` (snippet
   skills), `skill_files.rs` (markdown file skills: frontmatter parsing,
-  two-layer scan, roster, resolver), `store.rs` (`FileStore`;
-  `LocalStore`, `RemoteStore`), `diff.rs` (Myers line diff).
+  two-layer scan, roster, resolver), `skill_stats.rs` (file-skill usage
+  stats: versioned local JSON keyed by normalized skill name, recorded
+  when the user approves a load), `memory.rs` (knowledge memory: gated
+  writes, scope-matched prompt injection, per-entry `use_count`,
+  warn-only secret scan shared with tool results), `store.rs`
+  (`FileStore`; `LocalStore`, `RemoteStore`), `diff.rs` (Myers line diff).
 - `crates/portal-core/src/terminal/ai_capture.rs` — sentinel wrapping, output capture, display
   rewrite, `run_command_result` formatting.
 - `crates/portal-ui/src/app/ai_session_bridge.rs` — the GUI-side executor: roster snapshots,

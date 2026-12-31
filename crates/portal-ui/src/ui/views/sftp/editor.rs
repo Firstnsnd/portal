@@ -650,6 +650,14 @@ mod tests {
         ))
     }
 
+    fn test_skill_stats_store() -> portal::agent::skill_stats::SkillStatsHandle {
+        std::sync::Arc::new(std::sync::Mutex::new(
+            portal::agent::skill_stats::SkillStats::load(std::path::Path::new(
+                "/tmp/portal_ui_editor_test/ai_skill_stats.json",
+            )),
+        ))
+    }
+
     #[test]
     fn editor_surface_fills_half_and_scrolls_long_lines() {
         use crate::ui::i18n::Language;
@@ -683,6 +691,7 @@ mod tests {
             false,
             test_memory_store(),
             false,
+            test_skill_stats_store(),
             &host_sftp_support,
         );
 
@@ -811,6 +820,7 @@ mod tests {
             false,
             test_memory_store(),
             false,
+            test_skill_stats_store(),
             &host_sftp_support,
         );
 

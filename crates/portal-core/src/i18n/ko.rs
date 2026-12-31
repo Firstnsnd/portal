@@ -406,6 +406,14 @@ pub fn t(key: &str) -> &'static str {
         "ai_memory_too_long" => "항목은 최대 500자입니다.",
         "ai_memory_error_generic" => "항목을 저장하지 못했습니다.",
         "ai_memory_off_note" => "AI 접근이 꺼져 있습니다: 여기의 내용은 모델에 전송되지 않으며 기존 항목도 그대로 유지됩니다. 아래 목록은 수동 관리에 그대로 사용할 수 있습니다.",
+        "ai_secret_private_key" => "개인 키",
+        "ai_secret_api_token" => "API 토큰",
+        "ai_secret_password" => "비밀번호 또는 자격 증명",
+        "ai_secret_url_credentials" => "URL에 포함된 자격 증명",
+        "ai_secret_jwt" => "JWT 토큰",
+        "ai_secret_bearer_token" => "Bearer 토큰",
+        "ai_secret_long_hex" => "민감 정보로 보이는 긴 16진수 문자열",
+        "ai_secret_env_var" => "환경 변수 자격 증명",
         _ => "???",
     }
 }
@@ -466,6 +474,11 @@ pub fn tf(key: &str, arg: &str) -> String {
         "ai_memory_gate_error" => format!(
             "거부됨 — {arg}으로 보입니다. Portal은 자격 증명을 메모리에 저장하지 않습니다. 값을 붙여넣는 대신 그 시크릿의 용도를 설명하세요."
         ),
+        "ai_secret_warn" => format!(
+            "민감 정보 가능성 — 이 내용에 {arg}이(가) 포함된 것으로 보입니다. 차단되지는 않았으니 답변에 그대로 반복하지 마세요."
+        ),
+        "uses_count" => format!("{}회 사용", arg),
+        "unused_days" => format!("{}일 미사용", arg),
         _ => format!("{}: {}", key, arg),
     }
 }

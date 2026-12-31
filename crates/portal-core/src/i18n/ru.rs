@@ -406,6 +406,14 @@ pub fn t(key: &str) -> &'static str {
         "ai_memory_too_long" => "Записи ограничены 500 символами.",
         "ai_memory_error_generic" => "Не удалось сохранить запись.",
         "ai_memory_off_note" => "Доступ ИИ выключен: ничего из этого не отправляется модели, существующие записи не тронуты. Список ниже по-прежнему работает для ручного управления.",
+        "ai_secret_private_key" => "приватный ключ",
+        "ai_secret_api_token" => "API-токен",
+        "ai_secret_password" => "пароль или учётные данные",
+        "ai_secret_url_credentials" => "учётные данные в URL",
+        "ai_secret_jwt" => "JWT-токен",
+        "ai_secret_bearer_token" => "Bearer-токен",
+        "ai_secret_long_hex" => "длинная hex-строка, похожая на секрет",
+        "ai_secret_env_var" => "учётные данные в переменной окружения",
         _ => "???",
     }
 }
@@ -457,6 +465,11 @@ pub fn tf(key: &str, arg: &str) -> String {
         "ai_memory_gate_error" => format!(
             "Отказ — это похоже на {arg}. Portal никогда не хранит учётные данные в памяти; опишите, для чего секрет, вместо того чтобы вставлять его значение."
         ),
+        "ai_secret_warn" => format!(
+            "Возможный секрет — этот текст похож на {arg}. Он не был заблокирован; не повторяйте его дословно в ответе."
+        ),
+        "uses_count" => format!("использований: {}", arg),
+        "unused_days" => format!("не использовалось {} дн.", arg),
         _ => format!("{}: {}", key, arg),
     }
 }

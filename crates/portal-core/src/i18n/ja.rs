@@ -406,6 +406,14 @@ pub fn t(key: &str) -> &'static str {
         "ai_memory_too_long" => "エントリは 500 文字までです。",
         "ai_memory_error_generic" => "エントリを保存できませんでした。",
         "ai_memory_off_note" => "AI アクセスはオフです:ここの内容はモデルに送信されず、既存エントリもそのまま残ります。下のリストは手動管理にそのまま使えます。",
+        "ai_secret_private_key" => "秘密鍵",
+        "ai_secret_api_token" => "API トークン",
+        "ai_secret_password" => "パスワードまたは認証情報",
+        "ai_secret_url_credentials" => "URL に埋め込まれた認証情報",
+        "ai_secret_jwt" => "JWT トークン",
+        "ai_secret_bearer_token" => "Bearer トークン",
+        "ai_secret_long_hex" => "機密情報の可能性がある長い 16 進文字列",
+        "ai_secret_env_var" => "環境変数の認証情報",
         _ => "???",
     }
 }
@@ -457,6 +465,11 @@ pub fn tf(key: &str, arg: &str) -> String {
         "ai_memory_gate_error" => format!(
             "拒否されました——これは{arg}のようです。Portal は認証情報をメモリに保存しません。値を貼る代わりに、その秘密の用途を記述してください。"
         ),
+        "ai_secret_warn" => format!(
+            "機密情報の可能性 — この内容は{arg}を含んでいるようです。ブロックはされていませんが、返信にそのまま含めないでください。"
+        ),
+        "uses_count" => format!("{} 回使用", arg),
+        "unused_days" => format!("{} 日未使用", arg),
         _ => format!("{}: {}", key, arg),
     }
 }

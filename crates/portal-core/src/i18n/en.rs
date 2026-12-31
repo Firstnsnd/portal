@@ -423,6 +423,14 @@ pub fn t(key: &str) -> &'static str {
         "ai_memory_too_long" => "Entries are limited to 500 characters.",
         "ai_memory_error_generic" => "Could not save the entry.",
         "ai_memory_off_note" => "AI access is off: nothing here is sent to the model, and existing entries stay untouched. The list below still works for manual management.",
+        "ai_secret_private_key" => "a private key",
+        "ai_secret_api_token" => "an API token",
+        "ai_secret_password" => "a password or credential",
+        "ai_secret_url_credentials" => "credentials embedded in a URL",
+        "ai_secret_jwt" => "a JWT token",
+        "ai_secret_bearer_token" => "a bearer token",
+        "ai_secret_long_hex" => "a long secret-looking hex string",
+        "ai_secret_env_var" => "an environment variable credential",
         _ => "???",
     }
 }
@@ -486,6 +494,11 @@ pub fn tf(key: &str, arg: &str) -> String {
         "ai_memory_gate_error" => format!(
             "Refused — this looks like {arg}. Portal never stores credentials in memory; describe what the secret is for instead of its value."
         ),
+        "ai_secret_warn" => format!(
+            "Possible secret — this content looks like {arg}. It was not blocked; avoid echoing it verbatim.",
+        ),
+        "uses_count" => format!("{} uses", arg),
+        "unused_days" => format!("unused {}d", arg),
         _ => format!("{}: {}", key, arg),
     }
 }
