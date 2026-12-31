@@ -143,8 +143,10 @@ structurally, per tool class:
   SFTP on the runner thread) — with project shadowing global on name
   collisions. The project layer is never created implicitly. The drawer
   keeps the conversation primary and the library subordinate: a small
-  entry button at the strip's right edge (hover wash + pointing-hand
-  cursor, 12px inside the edge) opens the Skills library as an overlay on
+  icon entry pinned to the composer input box's top-right corner
+  (hover wash + pointing-hand cursor; it floats on the box, allocating no
+  layout space, and hides while the library is open) opens the Skills
+  library as an overlay on
   the transcript area (the composer stays docked below it, and a send
   flips back to the conversation); the library's header row carries the
   skill count and a back button that is the drawer header's own close
@@ -162,8 +164,20 @@ structurally, per tool class:
   survives narrow panels, `SPACE_XS` of air above and below; one click
   to open the folder, and the empty state offers the same action as a
   button (its hint sentence carries the middle-truncated path so the
-  centered text cannot wrap mid-path). Clicking a skill pre-fills the
-  composer's ask prompt and switches back to the transcript. A skill's
+  centered text cannot wrap mid-path). Clicking a skill opens the
+  **full-window skill viewer** — the diff viewer's takeover shape (list
+  column + header + footer over everything left of the drawer, the
+  library stays open underneath; ✕ closes just the viewer). The header
+  shows the title and the selected skill's path plus a Source/Rendered
+  toggle: **Source** (default) is the raw markdown as fixed-height mono
+  lines, **Rendered** is the same markdown renderer the transcript uses
+  (code blocks appear as plain cards — skills never offer Run/Copy).
+  Both faces cap the body at the load-skill budget (40k chars / 4000
+  lines with a tail note) and join the drawer-wide selection capture, so
+  a drag selects text and the right-click menu offers send-to-AI / copy.
+  The footer's **Ask about this skill** pre-fills the composer and
+  drops back to the conversation (the old row-click behavior); the
+  folder shortcut rides along. A skill's
   body leaves the wire history when the 160-item trim reaches it;
   reloading re-prompts for approval, by design.
 - **Tool results are scanned for secrets — warn-only.** `read_file` and
@@ -306,11 +320,15 @@ With a real model configured (Settings → AI) and a throwaway directory:
     afterwards.
 13. **History continuity**: chat about a topic → switch to Agent → the
     earlier turns are still visible and referenced (one conversation).
-14. **Skills surface**: drawer strip's entry button (hover wash) → library
+14. **Skills surface**: the composer input box's top-right corner icon
+    entry (hover wash) → library
     opens under a title + count + back header; rows hover visibly and
-    carry source pills; click a row → back to the conversation with the
-    ask prompt pre-filled; the footer opens the skills folder; the empty
-    state offers the same as a button.
+    carry source pills; click a row → the full-window skill viewer
+    (Source mono lines by default, the Rendered toggle re-renders the
+    markdown); drag two source lines → right-click offers send-to-AI;
+    **Ask about this skill** → back to the conversation with the ask
+    prompt pre-filled; ✕ → back to the library; the viewer footer opens
+    the skills folder; the empty state offers the same as a button.
 15. **Failed turn recovery**: point the base URL at a dead port (or stop
     your gateway) → send → the error line shows and **Send unlocks
     immediately** (no endless spinner); fix the endpoint and send again →

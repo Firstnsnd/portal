@@ -417,6 +417,11 @@ pub fn t(key: &str) -> &'static str {
         "ai_secret_env_var" => "des identifiants dans une variable d'environnement",
         "skills_open_folder" => "Cliquez pour ouvrir le dossier",
         "skills_open_folder_btn" => "Ouvrir le dossier de compétences",
+        "skill_viewer_ask" => "Demander des infos sur cette compétence",
+        "skill_view_source" => "Source",
+        "skill_view_rendered" => "Rendu",
+        "skill_viewer_no_content" => "Cette compétence n'a pas de contenu lisible.",
+        "skill_viewer_close" => "Fermer l'aperçu de la compétence",
         "memory_deleted" => "(supprimé)",
         _ => "???",
     }

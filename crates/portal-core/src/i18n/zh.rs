@@ -434,6 +434,11 @@ pub fn t(key: &str) -> &'static str {
         "ai_secret_env_var" => "环境变量凭据",
         "skills_open_folder" => "点击打开目录",
         "skills_open_folder_btn" => "打开技能文件夹",
+        "skill_viewer_ask" => "询问此技能",
+        "skill_view_source" => "源码",
+        "skill_view_rendered" => "渲染",
+        "skill_viewer_no_content" => "此技能没有可读取的内容。",
+        "skill_viewer_close" => "关闭技能预览",
         "memory_deleted" => "（已删除）",
         _ => "???",
     }

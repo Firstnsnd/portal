@@ -417,6 +417,11 @@ pub fn t(key: &str) -> &'static str {
         "ai_secret_env_var" => "환경 변수 자격 증명",
         "skills_open_folder" => "클릭하여 폴더 열기",
         "skills_open_folder_btn" => "스킬 폴더 열기",
+        "skill_viewer_ask" => "이 스킬에 대해 물어보기",
+        "skill_view_source" => "소스",
+        "skill_view_rendered" => "렌더링",
+        "skill_viewer_no_content" => "이 스킬에는 읽을 수 있는 내용이 없습니다.",
+        "skill_viewer_close" => "스킬 미리보기 닫기",
         "memory_deleted" => "(삭제됨)",
         _ => "???",
     }

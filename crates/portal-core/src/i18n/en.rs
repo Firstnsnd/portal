@@ -434,6 +434,11 @@ pub fn t(key: &str) -> &'static str {
         "ai_secret_env_var" => "an environment variable credential",
         "skills_open_folder" => "Click to open the folder",
         "skills_open_folder_btn" => "Open skills folder",
+        "skill_viewer_ask" => "Ask about this skill",
+        "skill_view_source" => "Source",
+        "skill_view_rendered" => "Rendered",
+        "skill_viewer_no_content" => "This skill has no readable content.",
+        "skill_viewer_close" => "Close skill preview",
         "memory_deleted" => "(deleted)",
         _ => "???",
     }

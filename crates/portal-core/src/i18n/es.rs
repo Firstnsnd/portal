@@ -417,6 +417,11 @@ pub fn t(key: &str) -> &'static str {
         "ai_secret_env_var" => "una credencial en una variable de entorno",
         "skills_open_folder" => "Clic para abrir la carpeta",
         "skills_open_folder_btn" => "Abrir la carpeta de habilidades",
+        "skill_viewer_ask" => "Preguntar sobre esta habilidad",
+        "skill_view_source" => "Fuente",
+        "skill_view_rendered" => "Renderizado",
+        "skill_viewer_no_content" => "Esta habilidad no tiene contenido legible.",
+        "skill_viewer_close" => "Cerrar la vista previa de la habilidad",
         "memory_deleted" => "(eliminado)",
         _ => "???",
     }

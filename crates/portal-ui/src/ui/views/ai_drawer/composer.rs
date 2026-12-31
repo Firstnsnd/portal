@@ -53,12 +53,14 @@ pub(super) struct ComposerArgs<'a> {
     pub(super) composer_id: egui::Id,
 }
 
+/// Returns the input box's screen rect (the skills entry pins to its
+/// top-right corner).
 pub(super) fn draw_composer(
     ui: &mut egui::Ui,
     theme: &crate::ui::ThemeColors,
     lang: crate::ui::Language,
     args: ComposerArgs<'_>,
-) {
+) -> egui::Rect {
     let ComposerArgs {
         chat: handle,
         composer_text,
@@ -79,8 +81,10 @@ pub(super) fn draw_composer(
     egui::Frame::none()
         .inner_margin(egui::Margin::symmetric(PAD, 10.0))
         .show(ui, |ui| {
-            // Input box on a rounded `input_bg` background.
-            egui::Frame::none()
+            // Input box on a rounded `input_bg` background. Its bounds are
+            // returned to the caller — the skills entry pins to the box's
+            // top-right corner.
+            let input = egui::Frame::none()
                 .fill(theme.input_bg)
                 .rounding(egui::Rounding::same(tk::RADIUS_CONTROL))
                 .stroke(egui::Stroke::new(1.0, theme.input_border))
@@ -277,7 +281,9 @@ pub(super) fn draw_composer(
                         *do_send = Some(composer_text.trim().to_string());
                     }
                 });
-        });
+            input.response.rect
+        })
+        .inner
 }
 
 #[cfg(test)]

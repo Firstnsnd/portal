@@ -10,8 +10,9 @@
 //! The listing covers the LOCAL library only (global + local project
 //! layer). An SSH-focused tab never browses the remote filesystem here —
 //! remote project skills stay model-visible only, noted by the hint row.
-//! Clicking a skill pre-fills the composer's ask prompt and closes the
-//! library; the model then loads it through the normal load_skill
+//! Clicking a skill opens the full-window skill preview (see
+//! [`super::skill_viewer`]); the ask prompt moved there, onto the viewer's
+//! Ask button. Either way the model runs through the normal load_skill
 //! approval, so this surface adds no new injection path.
 
 use eframe::egui;
@@ -51,6 +52,12 @@ pub(super) fn draw_skills_strip(
     id_salt: egui::Id,
 ) -> Option<bool> {
     let mut clicked = None;
+    // The conversation face draws nothing: the library entry lives on the
+    // composer's input box now ([`paint_corner_entry`]) — this strip only
+    // exists while the library is open (title + count + back).
+    if !skills_view {
+        return None;
+    }
     // One shared frame pins both faces to the header's insets — alignment
     // is structural, not per-branch hand-tuning.
     egui::Frame::none()
@@ -61,48 +68,33 @@ pub(super) fn draw_skills_strip(
             bottom: tokens::SPACE_XS,
         })
         .show(ui, |ui| {
-            if skills_view {
-                // Library header: what this surface is, how much is in it,
-                // and how to leave it. The back button reuses the drawer
-                // header's X (same icon style, same 16px target) so the two
-                // stacked closes read as one system.
-                ui.horizontal(|ui| {
-                    let _ = icons::show(ui, Icon::FileText, IconStyle::INLINE, theme.accent);
-                    ui.label(
-                        egui::RichText::new(lang.t("skills"))
-                            .color(theme.fg_primary)
-                            .size(tokens::FONT_BASE)
-                            .strong(),
-                    );
-                    // The count rides the title exactly like the drawer
-                    // header's model id: natural item spacing, one size
-                    // down — an explicit gap + FONT_SM glued it to the
-                    // strong title and out-sized the header's own meta.
-                    ui.label(
-                        egui::RichText::new(skills_count.to_string())
-                            .color(theme.fg_dim)
-                            .size(tokens::FONT_XS),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if strip_icon_button(ui, theme, Icon::X, id_salt.with("back")).clicked() {
-                            clicked = Some(false);
-                        }
-                    });
+            // Library header: what this surface is, how much is in it, and
+            // how to leave it. The back button reuses the drawer header's X
+            // (same icon style, same 16px target) so the two stacked closes
+            // read as one system.
+            ui.horizontal(|ui| {
+                let _ = icons::show(ui, Icon::FileText, IconStyle::INLINE, theme.accent);
+                ui.label(
+                    egui::RichText::new(lang.t("skills"))
+                        .color(theme.fg_primary)
+                        .size(tokens::FONT_BASE)
+                        .strong(),
+                );
+                // The count rides the title exactly like the drawer
+                // header's model id: natural item spacing, one size
+                // down — an explicit gap + FONT_SM glued it to the
+                // strong title and out-sized the header's own meta.
+                ui.label(
+                    egui::RichText::new(skills_count.to_string())
+                        .color(theme.fg_dim)
+                        .size(tokens::FONT_XS),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if strip_icon_button(ui, theme, Icon::X, id_salt.with("back")).clicked() {
+                        clicked = Some(false);
+                    }
                 });
-            } else {
-                // Entry point: a quiet right-aligned accessory to the
-                // conversation, with a real hover affordance. The horizontal
-                // wrapper pins the row to the ui's top (a bare right-to-left
-                // layout on the full-height panel ui would center the row
-                // vertically — the scatter trap).
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if paint_entry_button(ui, theme, lang, id_salt.with("entry")) {
-                            clicked = Some(true);
-                        }
-                    });
-                });
-            }
+            });
         });
     ui.add_space(tokens::SPACE_XS);
     clicked
@@ -136,61 +128,40 @@ fn strip_icon_button(
     resp
 }
 
-/// The conversation view's library entry: a small icon+label button with a
-/// hover wash and recolor — the `icon_text_button` face this replaces had
-/// neither. Painted by hand so the hover treatment stays local to this one
-/// button and the other callers keep their behavior.
-fn paint_entry_button(
+/// The conversation view's library entry: a small icon button painted ON
+/// the composer input box's top-right corner (the anchor rect comes from
+/// [`super::composer::draw_composer`]). Floats — it allocates no layout
+/// space — with the standard hover wash + recolor and an explicit interact
+/// id (`strip_icon_button`'s idiom) so headless tests can read and click
+/// it. Returns whether it was clicked.
+pub(super) fn paint_corner_entry(
     ui: &mut egui::Ui,
     theme: &ThemeColors,
     lang: crate::ui::Language,
+    input_rect: egui::Rect,
     id: egui::Id,
 ) -> bool {
-    let font = egui::FontId::proportional(tokens::FONT_MD);
-    // Measure with the idle color first; a hover recolor means a second
-    // layout (one short word — negligible).
-    let base =
-        ui.painter()
-            .layout_no_wrap(lang.t("skills").to_string(), font.clone(), theme.fg_dim);
-    let icon_side = IconStyle::INLINE.size;
-    let gap = tokens::SPACE_XS;
-    let w = icon_side + gap + base.size().x;
-    let h = icon_side.max(base.size().y);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+    let side = 16.0;
+    let inset = 5.0;
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(input_rect.right() - inset - side, input_rect.top() + inset),
+        egui::vec2(side, side),
+    );
     let resp = ui
         .interact(rect, id, egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = resp.hovered();
-    if hovered {
-        ui.painter()
-            .rect_filled(rect, tokens::RADIUS_CONTROL, theme.hover_bg);
-    }
     let color = if hovered {
         theme.fg_primary
     } else {
         theme.fg_dim
     };
-    let galley = if hovered {
+    if hovered {
         ui.painter()
-            .layout_no_wrap(lang.t("skills").to_string(), font, color)
-    } else {
-        base
-    };
-    icons::paint_centered(
-        ui.painter(),
-        egui::pos2(rect.min.x + icon_side * 0.5, rect.center().y),
-        Icon::FileText,
-        IconStyle::INLINE,
-        color,
-    );
-    ui.painter().galley(
-        egui::pos2(
-            rect.min.x + icon_side + gap,
-            rect.center().y - galley.size().y * 0.5,
-        ),
-        galley,
-        color,
-    );
+            .rect_filled(rect, tokens::RADIUS_CONTROL, theme.hover_bg);
+    }
+    icons::paint_in_rect(ui.painter(), rect, Icon::FileText, IconStyle::INLINE, color);
+    let resp = resp.on_hover_text(lang.t("skills"));
     resp.clicked()
 }
 
@@ -344,9 +315,14 @@ pub(super) fn render_skills_view(
         let _ = portal::opener::open_folder(&portal::config::skills_dir());
     }
     if let Some(idx) = clicked {
-        if let Some(skill) = skills.get(idx) {
+        if skills.get(idx).is_some() {
+            // A row click now opens the full-window skill viewer (the ask
+            // prompt moved to the viewer's Ask button). Bodies are read —
+            // and capped — HERE, once per click and never under the state
+            // lock.
+            let state = super::skill_viewer::open_state(&skills, idx);
             if let Ok(mut st) = tab.ai_chat.lock() {
-                apply_skill_pick(&mut st, language, &skill.name);
+                st.skill_viewer = Some(state);
             }
         }
     }
@@ -354,8 +330,10 @@ pub(super) fn render_skills_view(
 
 /// Switch back to the Chat view with the ask prompt pre-filled; the drawer
 /// stays open and the composer draws next frame, seeding from this text.
+/// Also the skill viewer's Ask button — same fold: prefill, drop back to
+/// the conversation, close the viewer on top.
 /// Pure so the row click path is testable without a real lock/fs.
-fn apply_skill_pick(
+pub(super) fn apply_skill_pick(
     st: &mut crate::ui::state::ai_chat::AiChatState,
     language: &crate::ui::Language,
     name: &str,
@@ -887,20 +865,73 @@ mod tests {
         assert!(lines[2].contains(".portal/skills/"));
     }
 
-    /// The strip's click semantics: the entry button opens the library
-    /// (`Some(true)`), the back button closes it (`Some(false)`).
+    /// The strip's click semantics: the back button closes the library
+    /// (`Some(false)`). The conversation face renders nothing — the entry
+    /// moved onto the composer's input box corner (the corner entry test
+    /// below covers the open side).
     #[test]
     fn skills_strip_click_semantics() {
-        assert_eq!(
-            super::super::test_support::click_skills_strip(false),
-            Some(true),
-            "the entry button opens the library"
-        );
         assert_eq!(
             super::super::test_support::click_skills_strip(true),
             Some(false),
             "the back button closes the library"
         );
+    }
+
+    /// The corner entry pins to the anchor rect's top-right corner (a 16px
+    /// square, 5px inside) and clicking it reports `true`.
+    #[test]
+    fn skills_corner_entry_pins_and_clicks() {
+        use super::super::test_support::{raw_input, theme, EPS};
+        let lang = crate::ui::Language::English;
+        let theme = theme();
+        let id = egui::Id::new("test_corner_entry");
+        let anchor = egui::Rect::from_min_size(egui::pos2(560.0, 300.0), egui::vec2(420.0, 60.0));
+        let ctx = egui::Context::default();
+        let mut rect = None;
+        let out = ctx.run(raw_input(), |ctx| {
+            egui::SidePanel::right("drawer")
+                .exact_width(460.0)
+                .show(ctx, |ui| {
+                    let _ = paint_corner_entry(ui, &theme, lang, anchor, id);
+                });
+            rect = ctx.read_response(id).map(|r| r.rect);
+        });
+        let _ = out;
+        let rect = rect.expect("corner entry registered");
+        assert!(
+            (rect.width() - 16.0).abs() <= EPS,
+            "entry must be the 16px square, got {rect:?}"
+        );
+        assert!(
+            (rect.right() - (anchor.right() - 5.0)).abs() <= EPS
+                && (rect.top() - (anchor.top() + 5.0)).abs() <= EPS,
+            "entry must sit 5px inside the anchor's top-right, got {rect:?}"
+        );
+        // Click: press, then release.
+        let at = rect.center();
+        for pressed in [true, false] {
+            let mut input = raw_input();
+            input.events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            let mut clicked = false;
+            let _ = ctx.run(input, |ctx| {
+                egui::SidePanel::right("drawer")
+                    .exact_width(460.0)
+                    .show(ctx, |ui| {
+                        if paint_corner_entry(ui, &theme, lang, anchor, id) {
+                            clicked = true;
+                        }
+                    });
+            });
+            if !pressed {
+                assert!(clicked, "clicking the corner entry must report true");
+            }
+        }
     }
 
     /// The strip shares the drawer header's rhythm: each face's control
@@ -915,15 +946,11 @@ mod tests {
         let panel_right = SCREEN_W;
         let eps = super::super::test_support::EPS;
 
-        // Conversation face: entry button at the right inset, no back.
+        // Conversation face: the strip draws nothing — the entry moved onto
+        // the composer's input box corner (pinned by the corner entry test).
         let r = render_skills_strip(false, 3);
-        let entry = r.entry.expect("entry button registered");
+        assert!(r.entry.is_none(), "the chat face has no entry button");
         assert!(r.back.is_none(), "the chat face has no back button");
-        assert!(
-            (entry.max.x - (panel_right - 12.0)).abs() <= eps,
-            "entry right edge must sit at the 12 px inset, got {:?}",
-            entry
-        );
 
         // Library face: back at the right inset as a 16 px square; title
         // block at the 16 px left inset; a fg_dim count between them.

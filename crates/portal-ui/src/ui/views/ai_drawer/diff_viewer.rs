@@ -16,8 +16,9 @@ use super::shared::{message_menu, shorten_path, PAD};
 
 /// Tool cards only show diff statistics (+N −M); the full diff lives in the
 /// docked viewer panel, capped so a pathological model payload cannot stall
-/// the UI (a tail note reports the rest).
-const VIEWER_DIFF_MAX: usize = 4_000;
+/// the UI (a tail note reports the rest). Shared with the skill viewer,
+/// whose source face caps its lines the same way.
+pub(super) const VIEWER_LINE_CAP: usize = 4_000;
 /// Content width above which the viewer shows its two-column layout. Below it
 /// the file list collapses into a `‹ k/n ›` switcher strip and the diff takes
 /// the full panel width.
@@ -481,7 +482,7 @@ fn render_diff_body(
             // stripes floating in the gaps between rows.
             ui.spacing_mut().item_spacing.y = 0.0;
             let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
-            let shown = diff.lines.len().min(VIEWER_DIFF_MAX);
+            let shown = diff.lines.len().min(VIEWER_LINE_CAP);
             // Virtualized: only rows inside the viewport are laid out, span-
             // registered, and painted each frame; the virtual list keeps the
             // scroll extent identical to laying everything out. The "… more"
@@ -607,7 +608,7 @@ fn render_diff_rows(
     rows: std::ops::Range<usize>,
     composer: &mut ComposerSink<'_>,
 ) {
-    let shown = diff.lines.len().min(VIEWER_DIFF_MAX);
+    let shown = diff.lines.len().min(VIEWER_LINE_CAP);
     let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
     // The tint bands span the CONTENT width — not the clip rect, which
     // ScrollArea::both() pads with the visuals' clip_rect_margin (~3px) on
@@ -714,8 +715,9 @@ fn render_diff_rows(
 /// seeded from the monospace glyph advance (`shorten_path`), then the
 /// actual galley is measured and the budget shrinks until it fits — the
 /// ellipsis may come from a proportional fallback font and be wider than a
-/// monospace advance, so the estimate alone is not safe.
-fn fit_middle(ui: &egui::Ui, text: &str, max_w: f32, font: &egui::FontId) -> String {
+/// monospace advance, so the estimate alone is not safe. Shared with the
+/// skill viewer's list rows.
+pub(super) fn fit_middle(ui: &egui::Ui, text: &str, max_w: f32, font: &egui::FontId) -> String {
     let measure = |s: &str| -> f32 {
         ui.ctx().fonts(|f| {
             f.layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::WHITE)

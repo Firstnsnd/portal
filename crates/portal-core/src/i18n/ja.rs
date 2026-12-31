@@ -417,6 +417,11 @@ pub fn t(key: &str) -> &'static str {
         "ai_secret_env_var" => "環境変数の認証情報",
         "skills_open_folder" => "クリックでフォルダを開く",
         "skills_open_folder_btn" => "スキルフォルダを開く",
+        "skill_viewer_ask" => "このスキルについて質問",
+        "skill_view_source" => "ソース",
+        "skill_view_rendered" => "レンダリング",
+        "skill_viewer_no_content" => "このスキルに読める内容はありません。",
+        "skill_viewer_close" => "スキルプレビューを閉じる",
         "memory_deleted" => "（削除済み）",
         _ => "???",
     }

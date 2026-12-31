@@ -417,6 +417,11 @@ pub fn t(key: &str) -> &'static str {
         "ai_secret_env_var" => "учётные данные в переменной окружения",
         "skills_open_folder" => "Нажмите, чтобы открыть папку",
         "skills_open_folder_btn" => "Открыть папку навыков",
+        "skill_viewer_ask" => "Спросить об этом навыке",
+        "skill_view_source" => "Исходник",
+        "skill_view_rendered" => "Отображение",
+        "skill_viewer_no_content" => "У этого навыка нет читаемого содержимого.",
+        "skill_viewer_close" => "Закрыть просмотр навыка",
         "memory_deleted" => "(удалено)",
         _ => "???",
     }

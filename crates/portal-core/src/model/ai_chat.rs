@@ -58,6 +58,39 @@ impl DiffViewerState {
     }
 }
 
+/// One listed skill inside the full-skill viewer: its library metadata plus
+/// the file body, read (and char-capped) once at open time — the library
+/// lists LOCAL skills only, so bodies are plain local reads.
+#[derive(Debug, Clone)]
+pub struct SkillViewerItem {
+    pub meta: crate::agent::skill_files::SkillFile,
+    pub body: String,
+}
+
+/// The docked full-skill viewer's contents. The Skills library rows only
+/// carry name/description/source; this carries the complete bodies so the
+/// viewer can show the raw source or the rendered markdown. `raw` selects
+/// the body face (true = mono source lines, false = rendered markdown).
+#[derive(Debug, Clone)]
+pub struct SkillViewerState {
+    pub items: Vec<SkillViewerItem>,
+    /// Index into `items` of the skill shown in the body.
+    pub selected: usize,
+    pub raw: bool,
+}
+
+impl SkillViewerState {
+    /// A viewer over a freshly read library snapshot: `selected` is the row
+    /// that was clicked (clamped), the face defaults to raw (mono source).
+    pub fn open(items: Vec<SkillViewerItem>, selected: usize) -> Self {
+        Self {
+            selected: selected.min(items.len().saturating_sub(1)),
+            items,
+            raw: true,
+        }
+    }
+}
+
 /// State of one tab's AI chat (drawer + orb).
 #[derive(Debug, Clone)]
 pub struct AiChatState {
@@ -82,6 +115,10 @@ pub struct AiChatState {
     pub agent: AgentRunHandle,
     /// Currently open full-diff viewer, if any.
     pub diff_viewer: Option<DiffViewerState>,
+    /// Currently open full-skill viewer, if any (opened from a Skills
+    /// library row). Mutually exclusive with [`Self::diff_viewer`] — the
+    /// UI never renders two takeovers.
+    pub skill_viewer: Option<SkillViewerState>,
     /// Sent messages for the composer's Up/Down history recall, oldest
     /// first, capped at [`MAX_INPUT_HISTORY`].
     pub input_history: Vec<String>,
@@ -148,6 +185,7 @@ impl Default for AiChatState {
             agent_mode: false,
             agent: Arc::new(Mutex::new(crate::agent::types::AgentRunState::default())),
             diff_viewer: None,
+            skill_viewer: None,
             input_history: Vec::new(),
             history_pos: None,
             history_draft: None,

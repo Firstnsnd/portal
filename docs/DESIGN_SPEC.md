@@ -140,7 +140,7 @@ RADIUS_SURFACE = 8.0; // rounded-lg：一切表面——对话框、菜单、toa
 - `fade_in(false)`：headless 下 Area 淡入停在 opacity 0（`Painter::add` 对 `opacity_factor == 0` 直接发 Noop），且模态出现本应即时变暗。
 - 内部 `allocate_rect(screen, Sense::click())` 的响应**被有意忽略**：绝不点击遮罩关闭、绝不误触 Apply（安全方向）。
 - 遮罩只挡指针不挡键盘（hit_test 只保留最高层 widget 的指针交互）——既有行为，保持不变。
-- 例外（不加遮罩）：AI 全量 diff 面板（审批模态打开时须保持可用）、右键菜单、toast、拖放 ghost、各抽屉（非模态）。
+- 例外（不加遮罩）：AI 全量 diff 面板（审批模态打开时须保持可用）、AI 技能查看器（同壳的非模态接管面，库列表留在下面）、右键菜单、toast、拖放 ghost、各抽屉（非模态）。
 
 ### 3.7 列表行悬停/选中
 
