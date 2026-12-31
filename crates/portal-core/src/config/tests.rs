@@ -800,4 +800,14 @@ mod tests {
         let parsed: PortalSettings = serde_json::from_str("{}").unwrap();
         assert!(parsed.ai_skills_enabled);
     }
+
+    #[test]
+    fn skills_dir_is_under_config_dir() {
+        // Platform-dependent base (macOS ≠ Linux) — only assert the shape.
+        assert_eq!(
+            skills_dir(),
+            config_dir().join("skills"),
+            "skills dir must sit under the shared config dir"
+        );
+    }
 }

@@ -37,6 +37,7 @@ pub const TOOL_RECONNECT_PANE: &str = "reconnect_pane";
 pub const TOOL_SAVE_MEMORY: &str = "save_memory";
 pub const TOOL_FORGET_MEMORY: &str = "forget_memory";
 pub const TOOL_RUN_SKILL: &str = "run_skill";
+pub const TOOL_LOAD_SKILL: &str = "load_skill";
 
 /// True for the four filesystem tools. The transcript groups a run of
 /// consecutive file operations into one bubble regardless of direction —
@@ -61,6 +62,13 @@ pub fn is_memory_tool(name: &str) -> bool {
 /// turn (`AgentContext.skills` empty).
 pub fn is_skill_tool(name: &str) -> bool {
     name == TOOL_RUN_SKILL
+}
+
+/// True for the file-skills tool. Capabilities filtering strips
+/// `load_skill` when `AgentContext.file_skills` is `None` (skills switch
+/// off), and the runner strips it again when a scan found no files at all.
+pub fn is_file_skill_tool(name: &str) -> bool {
+    name == TOOL_LOAD_SKILL
 }
 
 /// What kind of user approval a tool call needs before it executes.
@@ -373,6 +381,25 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 "required": ["name"],
             }),
         },
+        ToolSpec {
+            name: TOOL_LOAD_SKILL.into(),
+            description: "Load the full instructions of one file-based skill by name from the \
+                          File skills block in your system prompt. `name` must match a listed \
+                          skill exactly. The user ALWAYS gets a confirmation dialog before the \
+                          instructions are loaded; they arrive as this tool's result — work \
+                          through them with the other tools, and every command or file change \
+                          inside a skill still asks for its own approval. Loading a skill \
+                          executes nothing by itself."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string",
+                        "description": "Exact name of a skill from the File skills block."},
+                },
+                "required": ["name"],
+            }),
+        },
     ]
 }
 
@@ -445,6 +472,11 @@ pub enum ToolRequest {
         /// (parsing cannot see the snippet list).
         params: std::collections::BTreeMap<String, String>,
     },
+    LoadSkill {
+        /// Name from the File-skills roster. Existence is checked by the
+        /// runner at resolution time (parsing cannot see the scan).
+        name: String,
+    },
 }
 
 impl ToolRequest {
@@ -465,6 +497,7 @@ impl ToolRequest {
             ToolRequest::SaveMemory { .. } => TOOL_SAVE_MEMORY,
             ToolRequest::ForgetMemory { .. } => TOOL_FORGET_MEMORY,
             ToolRequest::RunSkill { .. } => TOOL_RUN_SKILL,
+            ToolRequest::LoadSkill { .. } => TOOL_LOAD_SKILL,
         }
     }
 
@@ -519,7 +552,9 @@ impl ToolRequest {
             ToolRequest::SaveMemory { .. } | ToolRequest::ForgetMemory { .. } => {
                 "memory".to_string()
             }
-            ToolRequest::RunSkill { name, .. } => format!("skill \"{name}\""),
+            ToolRequest::RunSkill { name, .. } | ToolRequest::LoadSkill { name } => {
+                format!("skill \"{name}\"")
+            }
         }
     }
 
@@ -549,7 +584,8 @@ impl ToolRequest {
             | ToolRequest::ReconnectPane { .. }
             | ToolRequest::SaveMemory { .. }
             | ToolRequest::ForgetMemory { .. }
-            | ToolRequest::RunSkill { .. } => ApprovalNeed::Always,
+            | ToolRequest::RunSkill { .. }
+            | ToolRequest::LoadSkill { .. } => ApprovalNeed::Always,
         }
     }
 }
@@ -621,6 +657,17 @@ pub fn parse_tool_call(call: &ToolCall) -> Result<ToolRequest, String> {
                 }
             }
             return Ok(ToolRequest::RunSkill { name, params });
+        }
+        TOOL_LOAD_SKILL => {
+            let name = string_arg(obj, "name")?;
+            if name.trim().is_empty() {
+                return Err(
+                    "name must not be empty; it must match a skill from the File \
+                            skills block"
+                        .to_string(),
+                );
+            }
+            return Ok(ToolRequest::LoadSkill { name });
         }
         TOOL_NEW_TAB => {
             return Ok(ToolRequest::NewTab {
@@ -912,7 +959,7 @@ mod tests {
     #[test]
     fn schemas_are_well_formed() {
         let specs = tool_specs();
-        assert_eq!(specs.len(), 15);
+        assert_eq!(specs.len(), 16);
         for s in &specs {
             assert_eq!(s.parameters["type"], "object");
             assert!(s.parameters["required"].is_array());
@@ -937,6 +984,7 @@ mod tests {
                 "save_memory",
                 "forget_memory",
                 "run_skill",
+                "load_skill",
             ]
         );
         // The session tools must tell the model that run_command always
@@ -953,6 +1001,12 @@ mod tests {
         let skill = specs.iter().find(|s| s.name == TOOL_RUN_SKILL).unwrap();
         assert!(skill.description.contains("confirmation"));
         assert!(skill.description.contains("Skills block"));
+        // load_skill must teach the model the confirmation dialog exists,
+        // where names come from, and that loading executes nothing.
+        let load = specs.iter().find(|s| s.name == TOOL_LOAD_SKILL).unwrap();
+        assert!(load.description.contains("confirmation"));
+        assert!(load.description.contains("File skills block"));
+        assert!(load.description.contains("executes nothing"));
     }
 
     #[test]
@@ -1389,6 +1443,49 @@ mod tests {
         assert!(is_skill_tool(TOOL_RUN_SKILL));
         assert!(!is_skill_tool(TOOL_RUN_COMMAND));
         assert!(!is_skill_tool(TOOL_SAVE_MEMORY));
+        // The snippet-skills classifier must not swallow the file-skills
+        // tool — they gate and route independently.
+        assert!(!is_skill_tool(TOOL_LOAD_SKILL));
+    }
+
+    #[test]
+    fn is_file_skill_tool_matches_only_load_skill() {
+        assert!(is_file_skill_tool(TOOL_LOAD_SKILL));
+        assert!(!is_file_skill_tool(TOOL_RUN_SKILL));
+        assert!(!is_file_skill_tool(TOOL_RUN_COMMAND));
+        assert!(!is_file_skill_tool(TOOL_SAVE_MEMORY));
+    }
+
+    #[test]
+    fn parses_load_skill() {
+        let r = parse_tool_call(&call(
+            TOOL_LOAD_SKILL,
+            serde_json::json!({"name": "deploy"}),
+        ))
+        .unwrap();
+        assert_eq!(r.name(), "load_skill");
+        assert_eq!(r.approval(), ApprovalNeed::Always);
+        assert_eq!(r.scope(), None);
+        assert!(!r.is_write());
+        assert_eq!(r.target_label(), "skill \"deploy\"");
+        match r {
+            ToolRequest::LoadSkill { name } => assert_eq!(name, "deploy"),
+            other => panic!("expected LoadSkill, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_skill_rejects_empty_name() {
+        let e =
+            parse_tool_call(&call(TOOL_LOAD_SKILL, serde_json::json!({"name": " "}))).unwrap_err();
+        assert!(e.contains("name must not be empty"), "got: {e}");
+        // Extra properties are ignored (strict but not rejecting).
+        let r = parse_tool_call(&call(
+            TOOL_LOAD_SKILL,
+            serde_json::json!({"name": "deploy", "extra": 1}),
+        ))
+        .unwrap();
+        assert_eq!(r.name(), "load_skill");
     }
 
     #[test]
@@ -1446,6 +1543,9 @@ mod tests {
                 name: "deploy".into(),
                 params: std::collections::BTreeMap::new(),
             },
+            ToolRequest::LoadSkill {
+                name: "deploy".into(),
+            },
         ] {
             assert_eq!(r.approval(), ApprovalNeed::Always, "{}", r.name());
         }
@@ -1495,6 +1595,13 @@ mod tests {
         // run_skill names the skill.
         let r =
             parse_tool_call(&call(TOOL_RUN_SKILL, serde_json::json!({"name": "deploy"}))).unwrap();
+        assert_eq!(r.target_label(), "skill \"deploy\"");
+        // load_skill names the skill the same way.
+        let r = parse_tool_call(&call(
+            TOOL_LOAD_SKILL,
+            serde_json::json!({"name": "deploy"}),
+        ))
+        .unwrap();
         assert_eq!(r.target_label(), "skill \"deploy\"");
     }
 

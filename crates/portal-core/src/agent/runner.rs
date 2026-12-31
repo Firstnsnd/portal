@@ -155,6 +155,19 @@ pub struct AgentEnv {
     /// are disabled for the turn (capability-filtered tools never reach
     /// here; an empty list still resolves as "unknown skill" cleanly).
     pub skills: Vec<crate::config::Snippet>,
+    /// File-based skill scan targets for this run. `None` = disabled for
+    /// the turn (the capability filter strips `load_skill`; this field is
+    /// the defensive backstop).
+    pub file_skills: Option<crate::agent::skill_files::SkillDirs>,
+    /// Scanned file skills, frozen by [`hydrate_skill_files`] on the
+    /// runner thread before turn 1. Empty = disabled or nothing found
+    /// (load_skill is stripped in both cases).
+    pub skill_files: Vec<crate::agent::skill_files::SkillFile>,
+    /// Volatile tail of the system prompt (memory + digest + tool rules).
+    /// `hydrate_skill_files` appends the file-skills roster to
+    /// `system_prompt` BEFORE this, so stable knowledge stays ahead of the
+    /// volatile screen snapshot without touching `run_agent_loop`.
+    pub system_prompt_tail: String,
 }
 
 /// Tool-result content fed back when this run has no remote endpoint at all
@@ -180,6 +193,12 @@ pub fn spawn_agent_turn<P: TurnProvider + Send + 'static>(
         .name("ai-agent".to_string())
         .spawn(move || {
             let mut provider = provider;
+            // The file-skill scan does local-fs/SFTP I/O, so it runs HERE —
+            // the UI threads freeze only directories, never touch files.
+            // `run_agent_loop` takes `&AgentEnv`, so the scan must mutate
+            // the local copy before the loop borrows it.
+            let mut env = env;
+            hydrate_skill_files(&mut env);
             run_agent_loop(&mut provider, &env, &runner_handle, user_message);
         });
     if spawned.is_err() {
@@ -189,6 +208,33 @@ pub fn spawn_agent_turn<P: TurnProvider + Send + 'static>(
         }
         crate::repaint::notify_repaint();
     }
+}
+
+/// Freeze the file-skill layer for this run (runner thread only, before
+/// turn 1): scan global + project dirs, splice the roster into the prompt
+/// ahead of its volatile tail, and strip `load_skill` when nothing was
+/// found — the model must see neither a roster nor the tool when there is
+/// nothing to load. Chat turns advertise no tools and get no roster.
+fn hydrate_skill_files(env: &mut AgentEnv) {
+    let tail = std::mem::take(&mut env.system_prompt_tail);
+    if !env.tools.is_empty() {
+        if let Some(dirs) = env.file_skills.clone() {
+            let files = crate::agent::skill_files::scan_dirs(
+                &dirs,
+                env.local.as_ref(),
+                env.remote.as_deref(),
+            );
+            if files.is_empty() {
+                env.tools
+                    .retain(|t| t.name != crate::agent::tools::TOOL_LOAD_SKILL);
+            } else {
+                let block = crate::agent::skill_files::roster_block(&files);
+                env.skill_files = files;
+                env.system_prompt.push_str(&block);
+            }
+        }
+    }
+    env.system_prompt.push_str(&tail);
 }
 
 /// Run the agent loop synchronously until the model stops calling tools, the
@@ -384,6 +430,9 @@ fn execute_call(
         ToolRequest::SaveMemory { .. } | ToolRequest::ForgetMemory { .. } => {
             return execute_memory_call(env, handle, call, &request, card_base, decision_rx);
         }
+        ToolRequest::LoadSkill { .. } => {
+            return execute_skill_file_call(env, handle, call, &request, card_base, decision_rx);
+        }
         ToolRequest::ListSessions
         | ToolRequest::SwitchTab { .. }
         | ToolRequest::CloseTab { .. }
@@ -524,6 +573,112 @@ fn park_for_approval(
     }
     repaint();
     decision
+}
+
+/// File-skill loading: resolve the name against the run's scanned roster,
+/// read the body through the matching store, park for the approval modal
+/// showing the source path + body preview, and on Apply feed the full body
+/// back as the tool result. Loading executes nothing — the instructions
+/// then drive the other tools, each keeping its own approval gate. Unknown
+/// /ambiguous names and failed reads resolve BEFORE the modal (self-
+/// correctable errors, no park) so an approved load always shows real
+/// content — the same philosophy as run_skill's expanded-command preview.
+#[allow(clippy::type_complexity)]
+fn execute_skill_file_call(
+    env: &AgentEnv,
+    handle: &AgentRunHandle,
+    call: &ToolCall,
+    request: &ToolRequest,
+    card_base: impl Fn(ToolStatus, Option<DiffView>) -> ToolCard,
+    decision_rx: &Receiver<ApprovalDecision>,
+) -> (ToolCard, String) {
+    let ToolRequest::LoadSkill { name } = request else {
+        unreachable!("load_skill routing dispatches only LoadSkill")
+    };
+
+    // Backstop: the capability filter strips this tool when file skills
+    // are disabled for the turn; this is the defensive second gate.
+    if env.skill_files.is_empty() {
+        let msg = "Error: file skills are disabled for this run.".to_string();
+        return (card_base(ToolStatus::Error(msg.clone()), None), msg);
+    }
+
+    // Resolve pre-park: unknown/ambiguous names are self-correctable.
+    let skill = match crate::agent::skill_files::resolve_skill_file(&env.skill_files, name) {
+        Ok(s) => s.clone(),
+        Err(e) => {
+            let msg = format!("Error: {e}");
+            return (card_base(ToolStatus::Error(msg.clone()), None), msg);
+        }
+    };
+
+    // Read the body pre-park: the modal must show the real preview, and a
+    // failed read is self-correctable (retry or pick another skill).
+    let store: &dyn FileStore = match skill.scope {
+        Scope::Local => env.local.as_ref(),
+        Scope::Remote => match env.remote.as_ref() {
+            Some(r) => r.as_ref(),
+            None => {
+                let msg = format!(
+                    "Error: skill \"{}\" lives on the remote host ({}), but this run has \
+                     no remote session.",
+                    skill.name, skill.path
+                );
+                return (card_base(ToolStatus::Error(msg.clone()), None), msg);
+            }
+        },
+    };
+    let body = match store.read(&skill.path) {
+        Ok(b) => cap_tool_result(b),
+        Err(e) => {
+            let msg = format!(
+                "Error: cannot read skill \"{}\" ({}): {e}",
+                skill.name, skill.path
+            );
+            return (card_base(ToolStatus::Error(msg.clone()), None), msg);
+        }
+    };
+
+    let pending = PendingApproval::Command {
+        call_id: call.id.clone(),
+        name: request.name().to_string(),
+        target_label: skill.path.clone(),
+        command: crate::agent::skill_files::approval_preview(&body),
+    };
+    let decision = park_for_approval(handle, decision_rx, pending);
+    // Success/reject cards are built inline (not via card_base) so they
+    // carry the RESOLVED scope badge and the source path.
+    let card = |status| ToolCard {
+        name: request.name().to_string(),
+        scope: Some(skill.scope),
+        path: skill.path.clone(),
+        status,
+        diff: None,
+    };
+    match decision {
+        Some(ApprovalDecision::Apply) => {
+            let content = format!(
+                "Loaded skill \"{}\" from {} ({} layer). The text below is guidance only \
+                 — nothing has been executed; work through it with the other tools, \
+                 approving each step.\n\n{}",
+                skill.name,
+                skill.path,
+                skill.source.as_str(),
+                body
+            );
+            (card(ToolStatus::Ok), content)
+        }
+        Some(ApprovalDecision::Reject) => {
+            let content = "The user rejected loading this skill. Do not re-attempt it; ask \
+                           how to proceed."
+                .to_string();
+            (card(ToolStatus::Rejected), content)
+        }
+        None => {
+            let content = "Stopped by the user before approval.".to_string();
+            (card(ToolStatus::Rejected), content)
+        }
+    }
 }
 
 /// Queue one bridge request (test-injectable sender, else the static
@@ -1204,6 +1359,7 @@ mod tests {
             remote: None,
             default_scope: Scope::Local,
             system_prompt: "sys".to_string(),
+            system_prompt_tail: String::new(),
             tools: tool_specs(),
             window: crate::ui_port::WindowToken(0xC01),
             session_tx: None,
@@ -1213,6 +1369,8 @@ mod tests {
                 crate::agent::memory::MemoryStore::empty(std::path::Path::new("/tmp/nonexistent")),
             ))),
             skills: Vec::new(),
+            file_skills: None,
+            skill_files: Vec::new(),
         }
     }
 
@@ -1849,6 +2007,7 @@ mod tests {
             remote: None,
             default_scope: Scope::Local,
             system_prompt: "sys".to_string(),
+            system_prompt_tail: String::new(),
             tools: Vec::new(), // chat mode
             window: crate::ui_port::WindowToken(0xC02),
             session_tx: None,
@@ -1856,6 +2015,8 @@ mod tests {
             cwd: None,
             memory: None,
             skills: Vec::new(),
+            file_skills: None,
+            skill_files: Vec::new(),
         };
         let mut p = RecordTools(Vec::new());
         run_agent_loop(&mut p, &env, &handle, "hi".into());
@@ -2433,6 +2594,538 @@ mod tests {
             }
             other => panic!("expected an error status, got {other:?}"),
         }
+    }
+
+    // ── File-skill tools (load_skill) ────────────────────────────────────
+
+    /// A real temp global library with one `deploy.md` skill, frozen into
+    /// the env the way [`hydrate_skill_files`] leaves it (scan done, roster
+    /// spliced). Returns the env and the skill's absolute path. Skills live
+    /// on disk through `LocalStore`, so tests share the real read path.
+    fn file_skill_env(
+        answer: impl Fn(SessionRequest) + Send + Sync + 'static,
+    ) -> (AgentEnv, String) {
+        // A unique dir per call: these tests run in parallel and a shared
+        // path would let one test's cleanup wipe another's files mid-run.
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let global = temp_dir(&format!(
+            "file_skills_{}",
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let deploy = std::path::Path::new(&global).join("deploy.md");
+        std::fs::write(
+            &deploy,
+            "---\nname: deploy\ndescription: Ship the app\n---\nStep 1: build.\nStep 2: deploy.\n",
+        )
+        .unwrap();
+        let mut env = env_with_answer(answer);
+        env.file_skills = Some(crate::agent::skill_files::SkillDirs::for_test(
+            &global,
+            None,
+            Scope::Local,
+        ));
+        env.system_prompt = "HEAD".to_string();
+        env.system_prompt_tail = "TAIL".to_string();
+        hydrate_skill_files(&mut env);
+        let path = deploy.to_string_lossy().to_string();
+        (env, path)
+    }
+
+    #[test]
+    fn load_skill_parks_with_source_path_and_body_preview() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let (env, path) =
+            file_skill_env(|req| panic!("loading a skill must not reach the bridge: {req:?}"));
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Loading.",
+                    vec![call(
+                        "c1",
+                        "load_skill",
+                        serde_json::json!({"name": "deploy"}),
+                    )],
+                ),
+                outcome("Got the instructions.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "deploy the app".into())
+        });
+
+        assert!(wait_for_pending(&handle), "load_skill must park");
+        {
+            let s = handle.lock().unwrap();
+            match s.pending.as_ref().unwrap() {
+                PendingApproval::Command {
+                    name,
+                    target_label,
+                    command,
+                    ..
+                } => {
+                    assert_eq!(name, "load_skill");
+                    assert_eq!(*target_label, path, "the modal shows the source path");
+                    assert!(command.contains("Step 1: build."), "{command}");
+                }
+                other => panic!("expected a command approval, got {other:?}"),
+            }
+        }
+        send_decision(&handle, ApprovalDecision::Reject);
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Rejected);
+        assert_eq!(card.path, path);
+    }
+
+    #[test]
+    fn load_skill_apply_feeds_the_body_back_as_tool_result() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let (env, path) =
+            file_skill_env(|req| panic!("loading a skill must not reach the bridge: {req:?}"));
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Loading.",
+                    vec![call(
+                        "c1",
+                        "load_skill",
+                        serde_json::json!({"name": "deploy"}),
+                    )],
+                ),
+                outcome("Will follow the steps.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "deploy the app".into())
+        });
+
+        assert!(wait_for_pending(&handle));
+        send_decision(&handle, ApprovalDecision::Apply);
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Ok);
+        assert_eq!(card.scope, Some(Scope::Local));
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                let content = &results[0].content;
+                assert!(content.contains("Loaded skill \"deploy\""), "{content}");
+                assert!(content.contains(&path), "{content}");
+                assert!(content.contains("global layer"), "{content}");
+                assert!(content.contains("nothing has been executed"), "{content}");
+                assert!(content.contains("Step 2: deploy."), "{content}");
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_skill_reject_feeds_rejection_to_the_model() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let (env, _path) =
+            file_skill_env(|req| panic!("no request may fire after a rejection: {req:?}"));
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Loading.",
+                    vec![call(
+                        "c1",
+                        "load_skill",
+                        serde_json::json!({"name": "deploy"}),
+                    )],
+                ),
+                outcome("Understood, moving on.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "deploy the app".into())
+        });
+
+        assert!(wait_for_pending(&handle));
+        send_decision(&handle, ApprovalDecision::Reject);
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        match &s.history[2] {
+            ChatItem::ToolResults { results } => {
+                assert!(results[0].content.contains("rejected loading this skill"));
+            }
+            other => panic!("expected tool results, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_skill_unknown_name_errors_without_parking() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let (env, _path) =
+            file_skill_env(|req| panic!("no request may fire for an unknown skill: {req:?}"));
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Trying.",
+                    vec![call(
+                        "c1",
+                        "load_skill",
+                        serde_json::json!({"name": "nope"}),
+                    )],
+                ),
+                outcome("Got it, not available.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "deploy".into())
+        });
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        assert!(s.pending.is_none(), "an unknown skill must never park");
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        match &card.status {
+            ToolStatus::Error(m) => {
+                assert!(m.contains("unknown skill \"nope\""), "{m}");
+                assert!(m.contains("available skills"), "{m}");
+                assert!(m.contains("deploy"), "{m}");
+            }
+            other => panic!("expected an error status, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_skill_ambiguous_name_errors_without_parking() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let (mut env, _path) =
+            file_skill_env(|req| panic!("no request may fire for an ambiguous skill: {req:?}"));
+        // Inject the colliding roster directly: two real files differing
+        // only by case cannot coexist in one dir on a case-insensitive fs
+        // (the second write would overwrite the first), but the frozen
+        // roster can legitimately hold both after a case-sensitive scan
+        // (e.g. a remote project layer).
+        let mk = |name: &str| crate::agent::skill_files::SkillFile {
+            name: name.to_string(),
+            description: String::new(),
+            source: crate::agent::skill_files::SkillSource::Global,
+            path: format!("/tmp/portal_skills/{name}.md"),
+            scope: Scope::Local,
+        };
+        env.skill_files = vec![mk("deploy"), mk("Deploy")];
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Trying.",
+                    vec![call(
+                        "c1",
+                        "load_skill",
+                        serde_json::json!({"name": "DEPLOY"}),
+                    )],
+                ),
+                outcome("Understood.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "deploy".into())
+        });
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        assert!(s.pending.is_none(), "an ambiguous skill must never park");
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        match &card.status {
+            ToolStatus::Error(m) => {
+                assert!(m.contains("ambiguous skill name"), "{m}");
+                assert!(m.contains("candidates"), "{m}");
+            }
+            other => panic!("expected an error status, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_skill_unreadable_file_errors_without_parking() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let (env, path) =
+            file_skill_env(|req| panic!("no request may fire for an unreadable skill: {req:?}"));
+        // The scan froze the roster before the file vanished — the runtime
+        // read must now fail cleanly instead of parking on a dead preview.
+        std::fs::remove_file(&path).unwrap();
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Loading.",
+                    vec![call(
+                        "c1",
+                        "load_skill",
+                        serde_json::json!({"name": "deploy"}),
+                    )],
+                ),
+                outcome("Understood.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "deploy".into())
+        });
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        assert!(s.pending.is_none(), "an unreadable skill must never park");
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        match &card.status {
+            ToolStatus::Error(m) => {
+                assert!(m.contains("cannot read skill \"deploy\""), "{m}");
+            }
+            other => panic!("expected an error status, got {other:?}"),
+        }
+    }
+
+    /// HARD SAFETY RULE: `load_skill` must park for the user's explicit
+    /// confirmation even when `auto_apply` is on — skill instructions only
+    /// enter the conversation through a human-approved gate.
+    #[test]
+    fn load_skill_never_bypassed_by_auto_apply() {
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        handle.lock().unwrap().auto_apply = true;
+        let (env, _path) =
+            file_skill_env(|req| panic!("loading a skill must not reach the bridge: {req:?}"));
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Loading.",
+                    vec![call(
+                        "c1",
+                        "load_skill",
+                        serde_json::json!({"name": "deploy"}),
+                    )],
+                ),
+                outcome("Loaded.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "deploy".into())
+        });
+
+        assert!(
+            wait_for_pending(&handle),
+            "auto_apply must NOT bypass the load_skill modal"
+        );
+        {
+            let s = handle.lock().unwrap();
+            assert!(s.auto_apply, "the switch itself must stay untouched");
+        }
+        send_decision(&handle, ApprovalDecision::Apply);
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        assert_eq!(card.status, ToolStatus::Ok);
+    }
+
+    #[test]
+    fn load_skill_without_scanned_files_errors_cleanly() {
+        // Defensive backstop: the capability filter should never let this
+        // call through with an empty scan — if it does, the runner answers
+        // with a clean error instead of panicking or parking.
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let env =
+            env_with_answer(|req| panic!("no request may fire without scanned skills: {req:?}"));
+        let provider = Scripted {
+            turns: vec![
+                outcome(
+                    "Loading.",
+                    vec![call(
+                        "c1",
+                        "load_skill",
+                        serde_json::json!({"name": "deploy"}),
+                    )],
+                ),
+                outcome("Understood.", vec![]),
+            ],
+        };
+        let env = Arc::new(env);
+        let rh = Arc::clone(&handle);
+        let re = Arc::clone(&env);
+        let runner = std::thread::spawn(move || {
+            let mut p = provider;
+            run_agent_loop(&mut p, &re, &rh, "deploy".into())
+        });
+        runner.join().unwrap();
+
+        let s = handle.lock().unwrap();
+        assert!(s.pending.is_none());
+        let card = match &s.entries[2] {
+            TranscriptEntry::Tool(c) => c,
+            other => panic!("expected tool card, got {other:?}"),
+        };
+        match &card.status {
+            ToolStatus::Error(m) => {
+                assert!(m.contains("file skills are disabled for this run"), "{m}");
+            }
+            other => panic!("expected an error status, got {other:?}"),
+        }
+    }
+
+    // ── hydrate_skill_files (the pre-turn freeze) ────────────────────────
+
+    fn hydrated_env(global: String, project: Option<&str>, tools: Vec<ToolSpec>) -> AgentEnv {
+        let mut env = env();
+        env.tools = tools;
+        env.file_skills = Some(crate::agent::skill_files::SkillDirs::for_test(
+            &global,
+            project,
+            Scope::Local,
+        ));
+        env.system_prompt = "HEAD".to_string();
+        env.system_prompt_tail = "TAIL".to_string();
+        env
+    }
+
+    fn write_skill(dir: &str, file: &str, content: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(std::path::Path::new(dir).join(file), content).unwrap();
+    }
+
+    #[test]
+    fn hydrate_appends_roster_before_the_prompt_tail() {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let global = temp_dir(&format!(
+            "hydrate_roster_{}",
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        write_skill(
+            &global,
+            "deploy.md",
+            "---\ndescription: Ship it\n---\nBuild, then deploy.\n",
+        );
+        let mut env = hydrated_env(global, None, tool_specs());
+        hydrate_skill_files(&mut env);
+
+        let p = &env.system_prompt;
+        assert!(p.starts_with("HEAD"), "the head must survive untouched");
+        assert!(p.contains("File skills"), "{p}");
+        assert!(p.contains("name: deploy"), "{p}");
+        assert!(p.contains("source: global"), "{p}");
+        assert!(p.ends_with("TAIL"), "the tail must land after the roster");
+        let (roster_at, tail_at) = (p.find("name: deploy").unwrap(), p.find("TAIL").unwrap());
+        assert!(
+            p.find("HEAD").unwrap() < roster_at && roster_at < tail_at,
+            "order must be head → roster → tail"
+        );
+        assert_eq!(env.skill_files.len(), 1);
+        assert!(env
+            .tools
+            .iter()
+            .any(|t| t.name == crate::agent::tools::TOOL_LOAD_SKILL));
+    }
+
+    #[test]
+    fn hydrate_strips_load_skill_when_scan_finds_nothing() {
+        // A path that does not exist = an empty layer; the model must see
+        // neither a roster nor the tool in that case.
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let global = temp_dir(&format!(
+            "hydrate_empty_{}",
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&global);
+        let mut env = hydrated_env(global, None, tool_specs());
+        hydrate_skill_files(&mut env);
+
+        assert!(
+            !env.tools
+                .iter()
+                .any(|t| t.name == crate::agent::tools::TOOL_LOAD_SKILL),
+            "load_skill must be stripped when the scan finds nothing"
+        );
+        assert!(env.skill_files.is_empty());
+        assert_eq!(env.system_prompt, "HEADTAIL");
+    }
+
+    #[test]
+    fn hydrate_is_a_noop_for_chat_turns() {
+        // Chat turns advertise no tools: no roster, no scan side effects,
+        // and the prompt is still head + tail verbatim.
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let global = temp_dir(&format!(
+            "hydrate_chat_{}",
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        write_skill(
+            &global,
+            "deploy.md",
+            "---\ndescription: Ship it\n---\nBuild, then deploy.\n",
+        );
+        let mut env = hydrated_env(global.clone(), None, Vec::new());
+        env.file_skills = Some(crate::agent::skill_files::SkillDirs::for_test(
+            &global,
+            None,
+            Scope::Local,
+        ));
+        hydrate_skill_files(&mut env);
+
+        assert!(env.skill_files.is_empty());
+        assert_eq!(env.system_prompt, "HEADTAIL");
+    }
+
+    #[test]
+    fn hydrate_without_file_skills_keeps_the_prompt() {
+        // file_skills: None ⇔ disabled for the turn — hydrate must not scan,
+        // not strip, and not splice; the capability filter owns the strip.
+        let mut env = hydrated_env("/nonexistent/portal-skills".to_string(), None, tool_specs());
+        env.file_skills = None;
+        hydrate_skill_files(&mut env);
+
+        assert!(env.skill_files.is_empty());
+        assert_eq!(env.system_prompt, "HEADTAIL");
+        assert!(env
+            .tools
+            .iter()
+            .any(|t| t.name == crate::agent::tools::TOOL_LOAD_SKILL));
     }
 
     /// Stopping mid-command must detach the capture from the session's tap

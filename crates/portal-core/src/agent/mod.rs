@@ -8,13 +8,15 @@
 //! Layout: [`types`] (transcript/approval state), [`tools`] (schemas +
 //! parsing + planning), [`store`] (FileStore: local fs / remote SFTP),
 //! [`diff`] (zero-dep line diff), [`memory`] (cross-conversation knowledge
-//! with a secret gate), [`skills`] (user snippets as agent tools) and
-//! [`runner`] (the loop runner).
+//! with a secret gate), [`skills`] (user snippets as agent tools),
+//! [`skill_files`] (markdown skill files on disk) and [`runner`] (the loop
+//! runner).
 
 pub mod diff;
 pub mod memory;
 pub mod runner;
 pub mod session;
+pub mod skill_files;
 pub mod skills;
 pub mod store;
 pub mod tools;

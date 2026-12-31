@@ -198,6 +198,11 @@ pub struct AgentContext {
     /// carries no Skills block and the `run_skill` tool is stripped). A
     /// non-empty vec lists every skill the model may run this turn.
     pub skills: Vec<crate::config::Snippet>,
+    /// File-skill directories for this turn, folded with the same settings
+    /// switch: `None` ⇔ file skills are off (no roster is injected and the
+    /// `load_skill` tool is stripped). The scan itself runs on the runner
+    /// thread before turn 1 — the UI never touches skill files.
+    pub file_skills: Option<crate::agent::skill_files::SkillDirs>,
 }
 
 impl std::fmt::Debug for AgentContext {
@@ -218,21 +223,26 @@ impl std::fmt::Debug for AgentContext {
             )
             .field("memory", &self.memory.is_some())
             .field("skills", &self.skills.len())
+            .field("file_skills", &self.file_skills.is_some())
             .finish()
     }
 }
 
-/// Build the agent system prompt: tool contract + execution context + the
-/// same Markdown contract the chat assistant uses (so replies render in the
-/// drawer's zero-dependency markdown view). `memories` are the scope-matched
-/// knowledge entries for this turn ([`crate::agent::memory::inject_for_prompt`]
-/// output); an empty slice renders no memory block at all. `skills` is the
-/// snippet snapshot for the turn; an empty slice renders no Skills block.
-pub fn build_agent_system_prompt(
+/// Build the agent system prompt in two parts. The **head** is everything up
+/// to and including the snippet-skills block; the **tail** is the rest
+/// (memory, terminal digest, tool rules, Markdown contract). The runner
+/// splices the file-skill roster between the two right after the scan —
+/// the prompt is rebuilt from `env.system_prompt` on every turn, so the
+/// tail has to survive separately for that insertion. `memories` are the
+/// scope-matched knowledge entries for this turn
+/// ([`crate::agent::memory::inject_for_prompt`] output); an empty slice
+/// renders no memory block at all. `skills` is the snippet snapshot for the
+/// turn; an empty slice renders no Skills block.
+pub fn build_agent_prompt_parts(
     ctx: &AgentContext,
     memories: &[KnowledgeEntry],
     skills: &[crate::config::Snippet],
-) -> String {
+) -> (String, String) {
     let shell = if ctx.env.shell.is_empty() {
         "sh"
     } else {
@@ -243,7 +253,7 @@ pub fn build_agent_system_prompt(
     } else {
         ctx.local_root.as_str()
     };
-    let mut s = format!(
+    let mut head = format!(
         "You are Portal's file agent: you read and edit files directly with the \
          provided tools instead of suggesting commands.\n\n\
          Context:\n\
@@ -265,7 +275,7 @@ pub fn build_agent_system_prompt(
             match &ctx.remote_watch {
                 Some(_) => {
                     let state = ctx.remote_state.as_deref().unwrap_or("connected");
-                    s.push_str(&format!(
+                    head.push_str(&format!(
                         "- The focused session runs on remote host {host}; file tools act \
                          there by DEFAULT over an SFTP channel on that very connection \
                          (starting directory {root}) — omit scope or pass \"remote\"; pass \
@@ -278,7 +288,7 @@ pub fn build_agent_system_prompt(
                     ));
                 }
                 None => {
-                    s.push_str(&format!(
+                    head.push_str(&format!(
                         "- The focused session runs on remote host {host} (starting \
                          directory {root}), but no SFTP endpoint can be reached on it yet \
                          (the server may lack the subsystem). File tools default to that \
@@ -289,30 +299,31 @@ pub fn build_agent_system_prompt(
             }
         }
         (crate::agent::types::Scope::Remote, None) => {
-            s.push_str(
+            head.push_str(
                 "- File tools default to the focused session's remote host; no SFTP channel \
                  is connected, so \"remote\" calls fail until one is available — report \
                  that instead of writing to the local machine.\n",
             );
         }
         (crate::agent::types::Scope::Local, _) => {
-            s.push_str(
+            head.push_str(
                 "- File tools act on the local machine by DEFAULT (the focused session is \
                  local). Omit scope; pass \"remote\" only if the user asks for a host \
                  served over SFTP, which none currently is.\n",
             );
         }
     }
-    s.push_str(&crate::agent::session::roster_prompt_block(&ctx.roster));
+    head.push_str(&crate::agent::session::roster_prompt_block(&ctx.roster));
     // Stable knowledge lands before the volatile screen snapshot: the
     // roster grounds addressing, skills and memory state durable facts,
     // the digest is the most ephemeral layer.
-    s.push_str(&crate::agent::skills::prompt_block(skills));
-    s.push_str(&crate::agent::memory::prompt_block(memories));
+    head.push_str(&crate::agent::skills::prompt_block(skills));
+
+    let mut tail = crate::agent::memory::prompt_block(memories);
     if let Some(d) = &ctx.terminal_digest {
-        s.push_str(&crate::terminal::digest::prompt_block(d));
+        tail.push_str(&crate::terminal::digest::prompt_block(d));
     }
-    s.push_str(
+    tail.push_str(
         "\nTool rules:\n\
          - Paths must be absolute.\n\
          - Read a file before editing it, so old_string matches its exact current content.\n\
@@ -328,7 +339,21 @@ pub fn build_agent_system_prompt(
          - Do not use Markdown tables; present tabular data as lists.\n\
          - Write math in LaTeX: inline `$...$`, display `$$...$$`.",
     );
-    s
+    (head, tail)
+}
+
+/// Build the agent system prompt: tool contract + execution context + the
+/// same Markdown contract the chat assistant uses (so replies render in the
+/// drawer's zero-dependency markdown view). See [`build_agent_prompt_parts`]
+/// for the head/tail split the runner uses to splice in the file-skill
+/// roster.
+pub fn build_agent_system_prompt(
+    ctx: &AgentContext,
+    memories: &[KnowledgeEntry],
+    skills: &[crate::config::Snippet],
+) -> String {
+    let (head, tail) = build_agent_prompt_parts(ctx, memories, skills);
+    format!("{head}{tail}")
 }
 
 /// Build the default system prompt describing the execution environment so the
@@ -388,11 +413,13 @@ pub fn build_system_prompt(
     s
 }
 
-/// Tool set + system prompt for one drawer mode (pure, so tests can pin the
-/// mapping): chat advertises no tools and uses the command-assistant prompt;
-/// agent advertises the file-tool set and uses the agent prompt. Memory-off
+/// Tool set + system prompt parts for one drawer mode (pure, so tests can
+/// pin the mapping): chat advertises no tools and uses the command-assistant
+/// prompt (empty tail — it needs no roster splice point); agent advertises
+/// the file-tool set and the agent prompt split into head/tail. Memory-off
 /// turns (`ctx.memory == None`) have the memory tools stripped from the
-/// agent set, skills-off turns (`ctx.skills` empty) the `run_skill` tool —
+/// agent set, skills-off turns (`ctx.skills` empty) the `run_skill` tool,
+/// file-skills-off turns (`ctx.file_skills == None`) the `load_skill` tool —
 /// the model must neither see nor call what is disabled. `memories` and
 /// `skills` feed the prompt blocks in both modes (knowledge informs answers
 /// even in chat).
@@ -400,12 +427,10 @@ fn mode_capabilities(
     agent_mode: bool,
     ctx: &AgentContext,
     memories: &[KnowledgeEntry],
-) -> (Vec<ToolSpec>, String) {
-    let (mut tools, prompt) = if agent_mode {
-        (
-            crate::agent::tools::tool_specs(),
-            build_agent_system_prompt(ctx, memories, &ctx.skills),
-        )
+) -> (Vec<ToolSpec>, String, String) {
+    let (mut tools, head, tail) = if agent_mode {
+        let (head, tail) = build_agent_prompt_parts(ctx, memories, &ctx.skills);
+        (crate::agent::tools::tool_specs(), head, tail)
     } else {
         (
             Vec::new(),
@@ -416,6 +441,7 @@ fn mode_capabilities(
                 memories,
                 &ctx.skills,
             ),
+            String::new(),
         )
     };
     if ctx.memory.is_none() {
@@ -424,7 +450,10 @@ fn mode_capabilities(
     if ctx.skills.is_empty() {
         tools.retain(|t| !crate::agent::tools::is_skill_tool(&t.name));
     }
-    (tools, prompt)
+    if ctx.file_skills.is_none() {
+        tools.retain(|t| !crate::agent::tools::is_file_skill_tool(&t.name));
+    }
+    (tools, head, tail)
 }
 
 /// Start one AI turn on a background thread — the single spawn entry point,
@@ -465,7 +494,7 @@ pub fn begin_ai_turn(
         ),
         None => Vec::new(),
     };
-    let (tools, system_prompt) = mode_capabilities(agent_mode, &ctx, &memories);
+    let (tools, system_prompt, system_prompt_tail) = mode_capabilities(agent_mode, &ctx, &memories);
     let env = crate::agent::runner::AgentEnv {
         local: Box::new(crate::agent::store::LocalStore),
         remote: remote_watch.map(|watch| {
@@ -473,6 +502,7 @@ pub fn begin_ai_turn(
                 as Box<dyn crate::agent::store::FileStore>
         }),
         system_prompt,
+        system_prompt_tail,
         tools,
         window: ctx.window,
         default_scope: ctx.default_scope,
@@ -484,6 +514,10 @@ pub fn begin_ai_turn(
         memory: ctx.memory.clone(),
         // Snippet snapshot frozen at send time; empty ⇔ skills disabled.
         skills: ctx.skills.clone(),
+        // File-skill dirs frozen at send time; None ⇔ file skills disabled.
+        // The scan itself runs on the runner thread, before turn 1.
+        file_skills: ctx.file_skills.clone(),
+        skill_files: Vec::new(),
     };
     // The stream layer polls this flag between chunks, so Stop cancels an
     // in-flight model request instead of waiting for it to finish.
@@ -517,6 +551,7 @@ mod tests {
             terminal_digest: None,
             memory: None,
             skills: Vec::new(),
+            file_skills: None,
         }
     }
 
@@ -608,7 +643,7 @@ mod tests {
     #[test]
     fn mode_capabilities_chat_advertises_no_tools() {
         let ctx = agent_ctx();
-        let (tools, prompt) = mode_capabilities(false, &ctx, &[]);
+        let (tools, prompt, tail) = mode_capabilities(false, &ctx, &[]);
         assert!(tools.is_empty(), "chat mode must advertise no tools");
         // The chat prompt is the command-assistant one (env + code blocks).
         assert_eq!(
@@ -622,6 +657,8 @@ mod tests {
             )
         );
         assert!(prompt.contains("```sh"));
+        // Chat never needs the roster splice point: its tail stays empty.
+        assert!(tail.is_empty(), "chat prompts must have an empty tail");
         // Empty roster → no roster block.
         assert!(!prompt.contains("Addressing contract"));
     }
@@ -657,8 +694,13 @@ mod tests {
     #[test]
     fn mode_capabilities_agent_advertises_file_tools() {
         let mut ctx = agent_ctx();
-        // Memory + skills on → the full tool set, capability tools included.
+        // Memory + skills + file skills on → the full tool set.
         ctx.memory = Some(temp_store());
+        ctx.file_skills = Some(crate::agent::skill_files::SkillDirs::for_test(
+            "/tmp/full-lens-skills",
+            None,
+            crate::agent::types::Scope::Local,
+        ));
         ctx.skills = vec![crate::config::Snippet {
             id: "1".into(),
             name: "deploy".into(),
@@ -666,15 +708,19 @@ mod tests {
             group: String::new(),
             description: String::new(),
         }];
-        let (tools, prompt) = mode_capabilities(true, &ctx, &[]);
+        let (tools, head, tail) = mode_capabilities(true, &ctx, &[]);
         let specs = crate::agent::tools::tool_specs();
         assert_eq!(tools.len(), specs.len());
         assert_eq!(
             tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
             specs.iter().map(|t| t.name.as_str()).collect::<Vec<_>>()
         );
-        assert_eq!(prompt, build_agent_system_prompt(&ctx, &[], &ctx.skills));
-        assert!(prompt.contains("edit_file"));
+        assert_eq!(
+            format!("{head}{tail}"),
+            build_agent_system_prompt(&ctx, &[], &ctx.skills)
+        );
+        assert!(head.contains("file agent"));
+        assert!(tail.contains("edit_file"));
     }
 
     /// A store over a nonexistent path: empty, and saves would go nowhere
@@ -693,7 +739,7 @@ mod tests {
         // groups are stripped from the agent set; the file/session tools
         // stay.
         let ctx = agent_ctx();
-        let (tools, _) = mode_capabilities(true, &ctx, &[]);
+        let (tools, ..) = mode_capabilities(true, &ctx, &[]);
         assert_eq!(tools.len(), 12);
         assert!(
             tools
@@ -705,7 +751,7 @@ mod tests {
         // Memory on, skills off → the two memory tools come back.
         let mut on = agent_ctx();
         on.memory = Some(temp_store());
-        let (tools, _) = mode_capabilities(true, &on, &[]);
+        let (tools, ..) = mode_capabilities(true, &on, &[]);
         assert_eq!(tools.len(), 14);
         assert!(tools
             .iter()
@@ -723,7 +769,7 @@ mod tests {
             group: String::new(),
             description: String::new(),
         }];
-        let (tools, _) = mode_capabilities(true, &sk, &[]);
+        let (tools, ..) = mode_capabilities(true, &sk, &[]);
         assert_eq!(tools.len(), 13);
         assert!(tools
             .iter()
@@ -732,14 +778,20 @@ mod tests {
             .iter()
             .all(|t| !crate::agent::tools::is_memory_tool(&t.name)));
 
-        // Both on → the full set.
+        // Both on → the full set. load_skill joins only when file-skill
+        // dirs are folded in too (agent_ctx() ships None).
         let mut both = sk;
         both.memory = Some(temp_store());
-        let (tools, _) = mode_capabilities(true, &both, &[]);
-        assert_eq!(tools.len(), 15);
+        both.file_skills = Some(crate::agent::skill_files::SkillDirs::for_test(
+            "/tmp/both-on-skills",
+            None,
+            crate::agent::types::Scope::Local,
+        ));
+        let (tools, ..) = mode_capabilities(true, &both, &[]);
+        assert_eq!(tools.len(), 16);
 
         // Chat mode advertises no tools in either case.
-        let (chat_tools, _) = mode_capabilities(false, &both, &[]);
+        let (chat_tools, ..) = mode_capabilities(false, &both, &[]);
         assert!(chat_tools.is_empty());
     }
 
@@ -748,12 +800,64 @@ mod tests {
         // Empty skills ⇔ disabled: run_skill must vanish from the set while
         // every other tool stays.
         let ctx = agent_ctx();
-        let (tools, _) = mode_capabilities(true, &ctx, &[]);
+        let (tools, ..) = mode_capabilities(true, &ctx, &[]);
         assert!(
             tools
                 .iter()
                 .all(|t| !crate::agent::tools::is_skill_tool(&t.name)),
             "a skills-off turn must not offer run_skill"
+        );
+    }
+
+    #[test]
+    fn mode_capabilities_strips_load_skill_when_file_skills_none() {
+        // file_skills: None ⇔ file-skills disabled: load_skill must vanish
+        // from the set while every other tool stays; Some(dirs) keeps it.
+        let mut on = agent_ctx();
+        on.file_skills = Some(crate::agent::skill_files::SkillDirs::for_test(
+            "/tmp/work/.portal/skills",
+            None,
+            crate::agent::types::Scope::Local,
+        ));
+        let ctx = agent_ctx();
+        let (off, ..) = mode_capabilities(true, &ctx, &[]);
+        let (enabled, ..) = mode_capabilities(true, &on, &[]);
+        assert!(
+            off.iter()
+                .all(|t| !crate::agent::tools::is_file_skill_tool(&t.name)),
+            "a file-skills-off turn must not offer load_skill"
+        );
+        assert!(
+            enabled
+                .iter()
+                .any(|t| t.name == crate::agent::tools::TOOL_LOAD_SKILL),
+            "a file-skills-on turn must offer load_skill"
+        );
+    }
+
+    #[test]
+    fn agent_prompt_head_ends_after_skills_block_and_tail_holds_rules() {
+        // The split point matters: the runner splices the file-skill roster
+        // between head and tail, so the head must end with the snippet block
+        // and the tail must carry memory → digest → tool rules, in order.
+        let mut ctx = agent_ctx();
+        ctx.roster = vec![roster_row(7, 3, true)];
+        ctx.terminal_digest = Some(crate::terminal::digest::TerminalDigest {
+            viewport: "vaniot@mac ~ % cargo test".to_string(),
+            tail: String::new(),
+            jobs: Vec::new(),
+        });
+        let (head, tail) = build_agent_prompt_parts(&ctx, &[], &[]);
+        assert!(head.contains("Addressing contract"));
+        assert!(!head.contains("Tool rules:"));
+        assert!(tail.contains("Tool rules:"));
+        assert!(tail.contains("Markdown contract"));
+        assert!(tail.contains("cargo test"), "digest belongs to the tail");
+        let joined = format!("{head}{tail}");
+        assert_eq!(joined, build_agent_system_prompt(&ctx, &[], &[]));
+        assert!(
+            joined.find("session 3").unwrap() < joined.find("cargo test").unwrap(),
+            "roster must stay before the digest"
         );
     }
 

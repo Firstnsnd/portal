@@ -1262,6 +1262,13 @@ pub fn snippets_file_path() -> PathBuf {
     config_dir().join("snippets.json")
 }
 
+/// Get the AI file-skill library directory (`<config_dir>/skills`). Never
+/// created by Portal — the skills scanner treats a missing dir as empty and
+/// the UI teaches the path in its empty state.
+pub fn skills_dir() -> PathBuf {
+    config_dir().join("skills")
+}
+
 /// Load snippets from JSON file. A missing file is empty; a corrupt file is
 /// quarantined as `.bad` (preserving the original) and loads as empty.
 pub fn load_snippets(path: &Path) -> Vec<Snippet> {

@@ -261,6 +261,10 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
             terminal_digest,
             memory,
             skills,
+            // Wired up in the file-skills commit: the dirs fold needs
+            // panel_ctx.remote_ready(), which the UI-side scan plumbing
+            // ships with.
+            file_skills: None,
         };
         begin_ai_turn(
             llm_config,

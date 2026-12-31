@@ -2029,6 +2029,10 @@ impl PortalApp {
                             terminal_digest,
                             memory: memory_enabled.then(|| std::sync::Arc::clone(&ai_memory)),
                             skills,
+                            // Wired up in the file-skills commit: the dirs
+                            // fold needs panel_ctx.remote_ready(), which the
+                            // UI-side scan plumbing ships with.
+                            file_skills: None,
                         };
                         begin_ai_turn(
                             llm_config,
