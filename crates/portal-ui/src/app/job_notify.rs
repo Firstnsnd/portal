@@ -104,8 +104,9 @@ pub(crate) fn passes_duration_gate(secs: u64, level: &NotificationLevel) -> bool
 /// never-run `Idle` (the default), never on `Failed` staying `Failed` (a
 /// stuck-failed handle must not re-ping every frame). `stopped_by_user`
 /// suppresses: a run the user ended themselves is not news. The payload-free
-/// [`AgentPhase`] comparison matters — `is_running()` counts `Failed` as
-/// running, which would swallow the failure edge entirely.
+/// [`AgentPhase`] comparison matters — the scan needs the prev → cur edge,
+/// and comparing full statuses would clone `Failed`'s error string every
+/// frame.
 fn agent_completion_edge(
     prev: AgentPhase,
     cur: AgentPhase,

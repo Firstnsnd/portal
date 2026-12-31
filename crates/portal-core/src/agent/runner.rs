@@ -3989,4 +3989,43 @@ mod tests {
         );
         assert_eq!(s.status, RunStatus::Idle, "a clean error, not a crash");
     }
+
+    /// A transport-level failure (`os error 54`, HTTP 4xx/5xx, missing API
+    /// key) is terminal: the state must report not-running — a Failed that
+    /// counted as running held the composer locked and made the idle guard
+    /// reject every retry forever — and a fresh loop must pass the guard,
+    /// run cleanly, and clear the error.
+    #[test]
+    fn failed_turn_is_terminal_and_next_send_recovers() {
+        struct Reset;
+        impl TurnProvider for Reset {
+            fn turn(
+                &mut self,
+                _items: &[ChatItem],
+                _tools: &[ToolSpec],
+                _on_text: &mut dyn FnMut(&str),
+            ) -> Result<TurnOutcome, String> {
+                Err("request failed: http://localhost:8787/v1/messages: Network Error: Connection reset by peer (os error 54)".to_string())
+            }
+        }
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let e = env();
+        run_agent_loop(&mut Reset, &e, &handle, "hi".into());
+        {
+            let s = handle.lock().unwrap();
+            assert!(matches!(s.status, RunStatus::Failed(_)), "{:?}", s.status);
+            assert!(!s.is_running(), "a failed turn is over");
+            assert!(s.decisions.is_none());
+            assert!(s.error.is_some());
+        }
+        // What the unlocked composer enables: the idle guard lets a fresh
+        // loop through, and the loop start resets the failure.
+        let mut p = Scripted {
+            turns: vec![outcome("recovered.", vec![])],
+        };
+        run_agent_loop(&mut p, &e, &handle, "again".into());
+        let s = handle.lock().unwrap();
+        assert_eq!(s.status, RunStatus::Idle);
+        assert!(s.error.is_none(), "{:?}", s.error);
+    }
 }

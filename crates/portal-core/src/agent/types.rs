@@ -227,8 +227,19 @@ pub struct AgentRunState {
 pub type AgentRunHandle = Arc<Mutex<AgentRunState>>;
 
 impl AgentRunState {
+    /// A run is live only while it is working: streaming, executing tools,
+    /// or parked for approval. `Failed` is terminal like `Idle` — the
+    /// runner thread has returned and nothing will ever flip the status
+    /// back, so counting it as running held the composer locked, spun the
+    /// thinking bubble, stalled the feedback watcher's idle wait, and made
+    /// the runner's idle guard reject every retry forever after any
+    /// transport error (connection reset, HTTP 4xx/5xx, missing API key).
+    /// The next send resets the state in `run_agent_loop`.
     pub fn is_running(&self) -> bool {
-        !matches!(self.status, RunStatus::Idle)
+        matches!(
+            self.status,
+            RunStatus::Streaming | RunStatus::ExecutingTools | RunStatus::WaitingApproval
+        )
     }
 }
 
@@ -256,6 +267,29 @@ mod tests {
         assert!(!s.auto_apply);
         assert!(s.started_at.is_none());
         assert!(!s.stopped_by_user);
+    }
+
+    /// Only live work counts as running; `Failed` is terminal — the runner
+    /// thread has returned, so it must not hold the composer locked or trip
+    /// the idle guard (see [`AgentRunState::is_running`]).
+    #[test]
+    fn failed_status_is_terminal_not_running() {
+        for status in [
+            RunStatus::Streaming,
+            RunStatus::ExecutingTools,
+            RunStatus::WaitingApproval,
+        ] {
+            let s = AgentRunState {
+                status: status.clone(),
+                ..AgentRunState::default()
+            };
+            assert!(s.is_running(), "{status:?} must count as running");
+        }
+        let s = AgentRunState {
+            status: RunStatus::Failed("request failed: os error 54".into()),
+            ..AgentRunState::default()
+        };
+        assert!(!s.is_running(), "a failed turn is over");
     }
 
     #[test]
