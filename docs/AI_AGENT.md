@@ -248,6 +248,20 @@ directories. The contract the model is held to:
 - A stale id produces a recoverable error listing the ids that DO exist,
   prompting a fresh `list_sessions`.
 
+### Terminal snapshot
+
+Each send embeds a bounded snapshot of the **focused pane's** terminal: the
+live viewport (≤ 2 000 characters), the scrollback just above it (last
+60 rows / 2 000 characters) and up to three recently finished long jobs
+(exit code + duration only — no command text). Settings → AI
+"terminal context" gates the whole block (default on); it is captured at
+send time (or, for a run-feedback turn, when the command lands) and frozen
+into the system prompt. While the pane is on the **alternate screen**
+(vim, htop, a pager), the viewport is suppressed — a full-screen TUI is
+redraw noise — and the prompt renders a note explaining that instead; the
+scrollback and jobs are unaffected (alt-buffer scrolling never reaches
+scrollback).
+
 ## History management & wire degradation
 
 - The wire history is trimmed to the last 160 items by dropping **whole
@@ -364,6 +378,9 @@ With a real model configured (Settings → AI) and a throwaway directory:
   (`FileStore`; `LocalStore`, `RemoteStore`), `diff.rs` (Myers line diff).
 - `crates/portal-core/src/terminal/ai_capture.rs` — sentinel wrapping, output capture, display
   rewrite, `run_command_result` formatting.
+- `crates/portal-core/src/terminal/digest.rs` — the bounded terminal snapshot
+  (viewport / scrollback tail / finished jobs) rendered by `prompt_block`;
+  alternate-screen viewports are suppressed with an explanatory note.
 - `crates/portal-ui/src/app/ai_session_bridge.rs` — the GUI-side executor: roster snapshots,
   id resolution, request execution, command arming.
 - `crates/portal-ui/src/ui/types/session.rs` — `TerminalSession::run_ai_command`, the single

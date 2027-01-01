@@ -367,4 +367,48 @@ mod tests {
             "pane 0 is blank — the unfocused pane's content must not leak in"
         );
     }
+
+    #[test]
+    fn focused_terminal_digest_suppresses_alt_screen_viewport() {
+        use crate::ui::views::ai_drawer::focused_terminal_digest;
+
+        // A TUI frame alone (no scrollback, no jobs) contributes no block —
+        // same contract as a blank session.
+        let tui = tab_with(4, vec![local_session(40, "/tmp")]);
+        {
+            let mut g = tui.sessions[0].grid.lock().unwrap();
+            g.enter_alt_screen();
+            for row in g.cells.iter_mut() {
+                for c in row.iter_mut() {
+                    c.c = '~';
+                }
+            }
+        }
+        assert!(
+            focused_terminal_digest(&tui, true).is_none(),
+            "a pure alt-screen frame is redraw noise, not digest material"
+        );
+
+        // Pre-TUI scrollback survives: suppressed viewport, live tail.
+        let tab = tab_with(5, vec![local_session(50, "/tmp")]);
+        {
+            let mut g = tab.sessions[0].grid.lock().unwrap();
+            let mut row = g.cells[0].clone();
+            row[0].c = 'p';
+            row[1].c = 's';
+            g.scrollback.push_back(row);
+            g.scrollback_wrapped.push_back(false);
+            g.enter_alt_screen();
+            for cells in g.cells.iter_mut() {
+                cells[0].c = '~';
+            }
+        }
+        let d = focused_terminal_digest(&tab, true).expect("scrollback survives");
+        assert!(d.alt_screen);
+        assert!(d.viewport.is_empty());
+        assert_eq!(d.tail, "ps");
+
+        // The privacy gate still wins over everything.
+        assert!(focused_terminal_digest(&tab, false).is_none());
+    }
 }

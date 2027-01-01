@@ -2571,6 +2571,25 @@ mod replay_harness {
         h.feed(b"\x1b[5;5Hx"); // CUP sets it again in the main buffer
         assert!(h.grid.program_uses_positioning, "CUP must set the flag again");
     }
+
+    #[test]
+    fn is_alt_screen_tracks_decset_1049() {
+        // The getter is the AI digest's suppression signal, so it must be
+        // pinned to the actual DECSET/DECRST wiring — not just to the
+        // enter/exit helpers.
+        let mut h = Harness::new(100, 30);
+        assert!(!h.grid.is_alt_screen());
+        h.feed(b"\x1b[?1049h");
+        assert!(h.grid.is_alt_screen(), "?1049h must raise the alt flag");
+        h.feed(b"\x1b[?1049l");
+        assert!(!h.grid.is_alt_screen(), "?1049l must clear the alt flag");
+
+        // Direct enter/exit must drive the same getter.
+        h.grid.enter_alt_screen();
+        assert!(h.grid.is_alt_screen());
+        h.grid.exit_alt_screen();
+        assert!(!h.grid.is_alt_screen());
+    }
 }
 
 #[cfg(test)]

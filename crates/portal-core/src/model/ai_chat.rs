@@ -898,6 +898,7 @@ mod tests {
         ctx.roster = vec![roster_row(7, 3, true)];
         ctx.terminal_digest = Some(crate::terminal::digest::TerminalDigest {
             viewport: "vaniot@mac ~ % cargo test".to_string(),
+            alt_screen: false,
             tail: String::new(),
             jobs: Vec::new(),
         });
@@ -928,6 +929,7 @@ mod tests {
         ctx.roster = vec![roster_row(7, 3, true)];
         ctx.terminal_digest = Some(crate::terminal::digest::TerminalDigest {
             viewport: "vaniot@mac ~ % cargo test".to_string(),
+            alt_screen: false,
             tail: String::new(),
             jobs: Vec::new(),
         });
@@ -986,6 +988,7 @@ mod tests {
         }];
         let digest = crate::terminal::digest::TerminalDigest {
             viewport: "vaniot@mac ~ % cargo test".to_string(),
+            alt_screen: false,
             tail: String::new(),
             jobs: Vec::new(),
         };
@@ -1097,6 +1100,7 @@ mod tests {
     fn both_prompts_render_terminal_digest_block() {
         let digest = crate::terminal::digest::TerminalDigest {
             viewport: "vaniot@mac ~ % cargo test".to_string(),
+            alt_screen: false,
             tail: "warning: unused import".to_string(),
             jobs: vec![crate::terminal::digest::JobSummary {
                 exit_code: Some(0),
@@ -1124,6 +1128,27 @@ mod tests {
         let chat_p = build_system_prompt(&ctx.env, &ctx.roster, Some(&digest), &[], &[]);
         assert!(chat_p.contains("Focused terminal snapshot"));
         assert!(chat_p.contains("Scrollback just above the screen"));
+    }
+
+    #[test]
+    fn alt_screen_digest_replaces_viewport_with_a_note() {
+        let digest = crate::terminal::digest::TerminalDigest {
+            viewport: String::new(),
+            alt_screen: true,
+            tail: "before vim".to_string(),
+            jobs: Vec::new(),
+        };
+        let mut ctx = agent_ctx();
+        ctx.terminal_digest = Some(digest.clone());
+        let agent_p = build_agent_system_prompt(&ctx, &[], &[]);
+        let chat_p = build_system_prompt(&ctx.env, &ctx.roster, Some(&digest), &[], &[]);
+        for p in [&agent_p, &chat_p] {
+            assert!(p.contains("Focused terminal snapshot"));
+            assert!(p.contains("alternate screen"), "the note must say why");
+            // "content withheld" must not read as "blank screen".
+            assert!(!p.contains("(screen is empty)"));
+            assert!(p.contains("before vim"), "tail survives the suppression");
+        }
     }
 
     #[test]

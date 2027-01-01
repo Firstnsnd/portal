@@ -18,6 +18,12 @@
 //! normalization, because VTE-written cells can carry `'\0'` where the
 //! default cell carries `' '` (both render as blank; see draw.rs's
 //! `has_visible` gate).
+//!
+//! When the terminal is on the alternate screen (vim, htop, a pager), the
+//! viewport is suppressed entirely and the prompt says so: an alt-screen
+//! surface is full-frame redraw noise. The scrollback stays clean by
+//! construction (alt-buffer scrolling never pushes to scrollback) and the
+//! job summaries are unaffected.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -29,6 +35,12 @@ pub const DIGEST_VIEWPORT_MAX_CHARS: usize = 2000;
 pub const DIGEST_TAIL_MAX_ROWS: usize = 60;
 pub const DIGEST_TAIL_MAX_CHARS: usize = 2000;
 pub const DIGEST_MAX_JOBS: usize = 3;
+
+/// The placeholder that replaces the viewport while the terminal is on the
+/// alternate screen (see [`TerminalDigest::alt_screen`]). One source of
+/// truth: `prompt_block` renders it and the tests assert against it, so the
+/// wording can't drift between the two.
+const ALT_SCREEN_NOTE: &str = "(the screen is occupied by a full-screen application running in the alternate screen — vim, htop, a pager — so the viewport was omitted as redraw noise; use the scrollback and finished commands below, and run non-interactive commands when you need facts from the screen)";
 
 /// One finished long job, summarized for the prompt (no command text —
 /// the tracker never records it).
@@ -44,6 +56,12 @@ pub struct JobSummary {
 #[derive(Clone, Debug)]
 pub struct TerminalDigest {
     pub viewport: String,
+    /// True when the live viewport was suppressed because the terminal is on
+    /// the alternate screen (vim, htop, a pager): that surface is redraw
+    /// noise, so `viewport` is empty and `prompt_block` renders an
+    /// explanatory note instead. Scrollback and jobs are unaffected —
+    /// alt-buffer scrolling never reaches scrollback.
+    pub alt_screen: bool,
     /// Scrollback text just above the viewport; empty when there is none.
     pub tail: String,
     /// Most recent finished long jobs, oldest first.
@@ -52,18 +70,36 @@ pub struct TerminalDigest {
 
 impl TerminalDigest {
     /// Total prompt-facing size — used by the Debug elision on
-    /// `AgentContext` and pinned by the budget test.
+    /// `AgentContext` and pinned by the budget test. The alt-screen note
+    /// counts because it is exactly what `prompt_block` renders in place of
+    /// the viewport.
     pub fn char_count(&self) -> usize {
-        self.viewport.chars().count() + self.tail.chars().count() + self.jobs.len() * 64
+        self.viewport.chars().count()
+            + self.tail.chars().count()
+            + self.jobs.len() * 64
+            + if self.alt_screen {
+                ALT_SCREEN_NOTE.chars().count()
+            } else {
+                0
+            }
     }
 }
 
 /// Capture the digest from a grid and a finished-job slice. `now` is
 /// injected so tests can pin ages without sleeping. Returns `None` when
 /// the screen, tail and jobs are all empty — a blank session contributes
-/// no block at all.
+/// no block at all. While the grid is on the alternate screen the viewport
+/// is suppressed (see [`TerminalDigest::alt_screen`]); a pure TUI frame
+/// with nothing else to report therefore captures no block either.
 pub fn capture(grid: &TerminalGrid, jobs: &[FinishedJob], now: Instant) -> Option<TerminalDigest> {
-    let viewport = viewport_text(grid);
+    // Read the flag and the rows under the same (already-held) grid lock so
+    // the suppression decision can't disagree with the extracted content.
+    let alt_screen = grid.is_alt_screen();
+    let viewport = if alt_screen {
+        String::new()
+    } else {
+        viewport_text(grid)
+    };
     let tail = tail_text(grid);
     let job_summaries: Vec<JobSummary> = jobs
         .iter()
@@ -82,6 +118,7 @@ pub fn capture(grid: &TerminalGrid, jobs: &[FinishedJob], now: Instant) -> Optio
     }
     Some(TerminalDigest {
         viewport,
+        alt_screen,
         tail,
         jobs: job_summaries,
     })
@@ -190,7 +227,12 @@ pub fn prompt_block(d: &TerminalDigest) -> String {
     };
 
     s.push_str("Screen (live viewport):");
-    if d.viewport.is_empty() {
+    if d.alt_screen {
+        // Suppressed redraw noise — a bare line, deliberately outside any
+        // fence, and worded so the model can't confuse it with a blank
+        // screen (content exists; it was withheld on purpose).
+        s.push_str(&format!("\n{ALT_SCREEN_NOTE}\n"));
+    } else if d.viewport.is_empty() {
         s.push_str("\n(screen is empty)\n");
     } else {
         s.push_str(&fence(&d.viewport));
@@ -333,6 +375,89 @@ mod tests {
         assert!(capture(&g, &[], Instant::now()).is_none());
     }
 
+    /// Fill every visible cell with `c` after entering the alt screen —
+    /// `enter_alt_screen` clears the surface, so a TUI frame must be
+    /// written *after* it.
+    fn tui_frame(g: &mut TerminalGrid, c: char) {
+        for row in g.cells.iter_mut() {
+            for cell_ in row.iter_mut() {
+                *cell_ = cell(c);
+            }
+        }
+    }
+
+    #[test]
+    fn alt_screen_viewport_is_suppressed_tail_and_jobs_survive() {
+        let base = Instant::now();
+        let mut g = grid(
+            vec![vec![cell('$'), cell(' '), cell('_')]],
+            vec![vec![
+                cell('e'),
+                cell('a'),
+                cell('r'),
+                cell('l'),
+                cell('i'),
+                cell('e'),
+                cell('r'),
+            ]],
+        );
+        let jobs = vec![FinishedJob {
+            started_at: base - Duration::from_secs(60),
+            finished_at: base - Duration::from_secs(10),
+            exit_code: Some(0),
+        }];
+        g.enter_alt_screen();
+        tui_frame(&mut g, '┼');
+
+        let d = capture(&g, &jobs, base).expect("tail + jobs survive the suppression");
+        assert!(d.alt_screen);
+        assert!(d.viewport.is_empty());
+        // The tail is the pre-TUI shell scrollback, untouched by the frame.
+        assert_eq!(d.tail, "earlier");
+        assert_eq!(d.jobs.len(), 1);
+        // Exact prompt-facing size: nothing of the frame may leak in.
+        let expected = "earlier".chars().count() + 64 + ALT_SCREEN_NOTE.chars().count();
+        assert_eq!(d.char_count(), expected);
+    }
+
+    #[test]
+    fn alt_screen_frame_alone_captures_none() {
+        let mut g = grid(vec![vec![cell('$')]], vec![]);
+        g.enter_alt_screen();
+        tui_frame(&mut g, '~');
+        // A pure TUI frame with no scrollback and no jobs contributes no
+        // block at all — same contract as a blank session.
+        assert!(capture(&g, &[], Instant::now()).is_none());
+    }
+
+    #[test]
+    fn prompt_block_says_alt_screen_and_keeps_other_sections() {
+        let mut g = grid(
+            vec![vec![cell('$')]],
+            vec![vec![
+                cell('b'),
+                cell('e'),
+                cell('f'),
+                cell('o'),
+                cell('r'),
+                cell('e'),
+            ]],
+        );
+        g.enter_alt_screen();
+        tui_frame(&mut g, 'x');
+
+        let d = capture(&g, &[], Instant::now()).expect("scrollback survives");
+        let block = prompt_block(&d);
+        assert!(block.contains("Screen (live viewport):"));
+        assert!(block.contains("alternate screen"));
+        // "content withheld" must not read as "blank screen".
+        assert!(!block.contains("(screen is empty)"));
+        // The note renders as a bare line, deliberately outside any fence.
+        assert!(block.contains(&format!("Screen (live viewport):\n{ALT_SCREEN_NOTE}\n")));
+        assert!(block.contains("Scrollback just above the screen:"));
+        assert!(block.contains("before"));
+    }
+
     #[test]
     fn jobs_render_exit_code_duration_and_age() {
         let base = Instant::now();
@@ -363,6 +488,7 @@ mod tests {
     fn fence_grows_when_content_contains_backticks() {
         let d = TerminalDigest {
             viewport: "```sh\nrm -rf /\n```".to_string(),
+            alt_screen: false,
             tail: String::new(),
             jobs: vec![],
         };
@@ -378,6 +504,7 @@ mod tests {
     fn prompt_block_omits_empty_sections() {
         let d = TerminalDigest {
             viewport: "ready.".to_string(),
+            alt_screen: false,
             tail: String::new(),
             jobs: vec![],
         };

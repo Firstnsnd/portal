@@ -550,6 +550,14 @@ impl TerminalGrid {
         }
     }
 
+    /// True while the terminal paints the alternate screen buffer (vim,
+    /// htop, a pager, …). Read-only probe for consumers like the AI terminal
+    /// digest: an alt-screen surface is full-frame redraw noise, not shell
+    /// output. Driven by DECSET/DECRST 1049 in the VTE handler.
+    pub fn is_alt_screen(&self) -> bool {
+        self.alt_screen.is_some()
+    }
+
     /// Enter alternate screen mode (save current screen and switch to alt buffer).
     pub fn enter_alt_screen(&mut self) {
         if self.alt_screen.is_none() {

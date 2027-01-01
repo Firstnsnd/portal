@@ -331,8 +331,10 @@ impl SessionKind {
     /// Snapshot this session's terminal for the AI prompt: live viewport
     /// text, scrollback tail, recently finished long jobs. `None` when the
     /// screen/tail/jobs are all empty or a lock is poisoned — a blank
-    /// session contributes no prompt block at all. Read-only and brief:
-    /// the grid lock is held only for the extraction.
+    /// session contributes no prompt block at all. A viewport on the
+    /// alternate screen (vim, htop, a pager) is suppressed — the prompt
+    /// says so — while scrollback and jobs are still reported. Read-only
+    /// and brief: the grid lock is held only for the extraction.
     pub fn capture_terminal_digest(
         &self,
         now: std::time::Instant,
@@ -1000,6 +1002,32 @@ mod tests {
             "/bin/sh".to_string(),
         );
         assert!(blank.capture_terminal_digest(Instant::now()).is_none());
+    }
+
+    #[test]
+    fn capture_terminal_digest_suppresses_alt_screen_viewport() {
+        let real = RealPtySession::dead_placeholder(12, 3);
+        {
+            let mut g = real.grid.lock().unwrap();
+            // Pre-TUI shell scrollback — must survive the suppression.
+            let mut row: Vec<_> = g.cells[0].clone();
+            row[0].c = 'p';
+            row[1].c = 's';
+            g.scrollback.push_back(row);
+            g.scrollback_wrapped.push_back(false);
+            g.enter_alt_screen();
+            // The TUI frame lands on the (fresh) alt surface.
+            for cells in g.cells.iter_mut() {
+                cells[0].c = '~';
+            }
+        }
+        let kind = SessionKind::Local(real, "/bin/sh".to_string());
+        let d = kind
+            .capture_terminal_digest(Instant::now())
+            .expect("scrollback must produce a digest despite the alt screen");
+        assert!(d.alt_screen);
+        assert!(d.viewport.is_empty(), "alt-screen frame must be suppressed");
+        assert_eq!(d.tail, "ps");
     }
 
     /// ROOT-CAUSE regression: the grid and the PTY must NEVER diverge. If the
