@@ -984,10 +984,13 @@ impl PortalApp {
                 .size(FONT_SM)
                 .strong(),
         );
-        widgets::text_input(
+        // Same field width as the rest of the settings page — a full-width
+        // input here would stretch across the whole panel.
+        widgets::fixed_input(
             ui,
             &mut self.ai_memory_draft,
             lang.t("ai_memory_new_entry"),
+            SETTINGS_FIELD_W,
             theme,
         );
         ui.horizontal(|ui| {
