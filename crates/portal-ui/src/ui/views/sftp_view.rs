@@ -2163,17 +2163,13 @@ pub fn render_sftp_dialogs(window: &mut AppWindow, ui: &mut egui::Ui, cx: &mut W
             .title_bar(false)
             .frame(widgets::dialog_frame(cx.theme))
             .show(ui.ctx(), |ui| {
-                ui.horizontal(|ui| {
-                    let _ = icons::show(ui, Icon::Pencil, IconStyle::DIALOG, cx.theme.accent);
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(cx.language.t("rename"))
-                            .size(15.0)
-                            .color(cx.theme.fg_primary)
-                            .strong(),
-                    );
-                });
-                ui.add_space(10.0);
+                widgets::dialog_title(
+                    ui,
+                    cx.theme,
+                    Icon::Pencil,
+                    cx.theme.accent,
+                    cx.language.t("rename"),
+                );
 
                 ui.label(
                     egui::RichText::new(cx.language.t("new_name"))
@@ -2312,17 +2308,13 @@ pub fn render_sftp_dialogs(window: &mut AppWindow, ui: &mut egui::Ui, cx: &mut W
             .title_bar(false)
             .frame(widgets::dialog_frame(cx.theme))
             .show(ui.ctx(), |ui| {
-                ui.horizontal(|ui| {
-                    let _ = icons::show(ui, Icon::FolderPlus, IconStyle::DIALOG, cx.theme.accent);
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(cx.language.t("new_folder"))
-                            .size(15.0)
-                            .color(cx.theme.fg_primary)
-                            .strong(),
-                    );
-                });
-                ui.add_space(10.0);
+                widgets::dialog_title(
+                    ui,
+                    cx.theme,
+                    Icon::FolderPlus,
+                    cx.theme.accent,
+                    cx.language.t("new_folder"),
+                );
 
                 ui.label(
                     egui::RichText::new(cx.language.t("folder_name"))
@@ -2433,17 +2425,13 @@ pub fn render_sftp_dialogs(window: &mut AppWindow, ui: &mut egui::Ui, cx: &mut W
             .title_bar(false)
             .frame(widgets::dialog_frame(cx.theme))
             .show(ui.ctx(), |ui| {
-                ui.horizontal(|ui| {
-                    let _ = icons::show(ui, Icon::FilePlus, IconStyle::DIALOG, cx.theme.accent);
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(cx.language.t("new_file"))
-                            .size(15.0)
-                            .color(cx.theme.fg_primary)
-                            .strong(),
-                    );
-                });
-                ui.add_space(10.0);
+                widgets::dialog_title(
+                    ui,
+                    cx.theme,
+                    Icon::FilePlus,
+                    cx.theme.accent,
+                    cx.language.t("new_file"),
+                );
 
                 ui.label(
                     egui::RichText::new(cx.language.t("file_name"))
@@ -2555,77 +2543,28 @@ pub fn render_sftp_dialogs(window: &mut AppWindow, ui: &mut egui::Ui, cx: &mut W
     if let Some(ref dialog) = window.sftp_confirm_delete {
         let names = dialog.names.clone();
         let panel = dialog.panel;
-        let mut open = true;
-        widgets::modal_overlay(
-            ui.ctx(),
-            egui::Id::new("modal_overlay").with("sftp_delete_file"),
-            cx.theme,
-        );
-        egui::Window::new(cx.language.t("delete_file"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .min_size(egui::vec2(280.0, 0.0))
-            .default_size(egui::vec2(DIALOG_WIDTH_SM, 0.0))
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .title_bar(false)
-            .frame(widgets::dialog_frame(cx.theme))
-            .show(ui.ctx(), |ui| {
-                ui.horizontal(|ui| {
-                    let _ = icons::show(ui, Icon::TriangleAlert, IconStyle::DIALOG, cx.theme.red);
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(cx.language.t("delete_file"))
-                            .size(15.0)
-                            .color(cx.theme.fg_primary)
-                            .strong(),
-                    );
-                });
-                ui.add_space(10.0);
-
-                let confirm_msg = if names.len() == 1 {
-                    cx.language.tf("delete_file_confirm", &names[0])
-                } else {
-                    cx.language
-                        .tf("delete_items_confirm", &names.len().to_string())
-                };
-                ui.label(
-                    egui::RichText::new(confirm_msg)
-                        .size(13.0)
-                        .color(cx.theme.fg_primary),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(cx.language.t("confirm_delete"))
-                        .size(11.0)
-                        .color(cx.theme.fg_dim),
-                );
-
-                ui.add_space(16.0);
-
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(widgets::danger_button(
-                                cx.language.t("delete_file"),
-                                cx.theme,
-                            ))
-                            .clicked()
-                        {
-                            delete_action = Some((panel, names.clone()));
-                            close_delete = true;
-                        }
-                        if ui
-                            .add(widgets::secondary_button(cx.language.t("cancel"), cx.theme))
-                            .clicked()
-                        {
-                            close_delete = true;
-                        }
-                    });
-                });
-            });
-        if !open {
-            close_delete = true;
+        let confirm_msg = if names.len() == 1 {
+            cx.language.tf("delete_file_confirm", &names[0])
+        } else {
+            cx.language
+                .tf("delete_items_confirm", &names.len().to_string())
+        };
+        let spec = widgets::ConfirmDialog {
+            id: egui::Id::new("sftp_delete_file"),
+            title: cx.language.t("delete_file"),
+            message: &confirm_msg,
+            detail: Some(cx.language.t("confirm_delete")),
+            warning: None,
+            confirm_label: cx.language.t("delete_file"),
+            cancel_label: cx.language.t("cancel"),
+        };
+        match widgets::confirm_dialog(ui.ctx(), cx.theme, spec) {
+            Some(widgets::ConfirmOutcome::Confirmed) => {
+                delete_action = Some((panel, names.clone()));
+                close_delete = true;
+            }
+            Some(widgets::ConfirmOutcome::Cancelled) => close_delete = true,
+            None => {}
         }
     }
     if close_delete {

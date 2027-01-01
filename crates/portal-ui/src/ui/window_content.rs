@@ -802,7 +802,7 @@ impl PortalApp {
                     .show(ctx, |ui| {
                         ui.label(
                             egui::RichText::new(self.language.tf("update_available", &version))
-                                .size(15.0)
+                                .size(crate::ui::tokens::DIALOG_TITLE_SIZE)
                                 .strong()
                                 .color(self.theme.fg_primary),
                         );

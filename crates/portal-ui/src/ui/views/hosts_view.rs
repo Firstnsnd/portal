@@ -521,65 +521,23 @@ pub fn render_hosts_view(
             .get(idx)
             .map(|h| h.name.clone())
             .unwrap_or_default();
-        let mut open = true;
-        widgets::modal_overlay(
-            ctx,
-            egui::Id::new("modal_overlay").with("delete_host"),
-            cx.theme,
-        );
-        egui::Window::new(cx.language.t("delete_host"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .fixed_size([340.0, 0.0])
-            .title_bar(false)
-            .frame(widgets::dialog_frame(cx.theme))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let _ = icons::show(ui, Icon::TriangleAlert, IconStyle::DIALOG, cx.theme.red);
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(cx.language.t("delete_host"))
-                            .size(15.0)
-                            .color(cx.theme.fg_primary)
-                            .strong(),
-                    );
-                });
-                ui.add_space(10.0);
-
-                ui.label(
-                    egui::RichText::new(cx.language.tf("delete_confirm", &host_name))
-                        .color(cx.theme.fg_primary)
-                        .size(13.0),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(cx.language.t("confirm_delete"))
-                        .color(cx.theme.fg_dim)
-                        .size(11.0),
-                );
-                ui.add_space(16.0);
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(widgets::danger_button(cx.language.t("delete"), cx.theme))
-                            .clicked()
-                        {
-                            actions.delete_host = Some(idx);
-                            window.confirm_delete_host = None;
-                        }
-                        if ui
-                            .add(widgets::secondary_button(cx.language.t("cancel"), cx.theme))
-                            .clicked()
-                        {
-                            window.confirm_delete_host = None;
-                        }
-                    });
-                });
-            });
-        if !open {
-            window.confirm_delete_host = None;
+        let message = cx.language.tf("delete_confirm", &host_name);
+        let spec = widgets::ConfirmDialog {
+            id: egui::Id::new("delete_host"),
+            title: cx.language.t("delete_host"),
+            message: &message,
+            detail: Some(cx.language.t("confirm_delete")),
+            warning: None,
+            confirm_label: cx.language.t("delete"),
+            cancel_label: cx.language.t("cancel"),
+        };
+        match widgets::confirm_dialog(ctx, cx.theme, spec) {
+            Some(widgets::ConfirmOutcome::Confirmed) => {
+                actions.delete_host = Some(idx);
+                window.confirm_delete_host = None;
+            }
+            Some(widgets::ConfirmOutcome::Cancelled) => window.confirm_delete_host = None,
+            None => {}
         }
     }
 

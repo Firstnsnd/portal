@@ -1067,66 +1067,26 @@ impl PortalApp {
 
         // Delete confirmation (same modal shape as snippets/keychain).
         if let Some(id) = self.ai_memory_confirm_delete {
-            let mut open = true;
-            let mut confirmed = false;
-            let mut cancelled = false;
-            widgets::modal_overlay(
-                ctx,
-                egui::Id::new("modal_overlay").with("delete_ai_memory"),
-                theme,
-            );
-            egui::Window::new(lang.t("delete"))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .fixed_size([340.0, 0.0])
-                .title_bar(false)
-                .frame(widgets::dialog_frame(theme))
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        let _ = icons::show(ui, Icon::TriangleAlert, IconStyle::DIALOG, theme.red);
-                        ui.add_space(SPACE_XS);
-                        ui.label(
-                            egui::RichText::new(lang.t("delete"))
-                                .size(15.0)
-                                .color(theme.fg_primary)
-                                .strong(),
-                        );
+            let spec = widgets::ConfirmDialog {
+                id: egui::Id::new("delete_ai_memory"),
+                title: lang.t("delete"),
+                message: lang.t("ai_memory_delete_confirm"),
+                detail: None,
+                warning: None,
+                confirm_label: lang.t("delete"),
+                cancel_label: lang.t("cancel"),
+            };
+            match widgets::confirm_dialog(ctx, theme, spec) {
+                Some(widgets::ConfirmOutcome::Confirmed) => {
+                    portal::agent::memory::with_store(&mem, |s| {
+                        s.remove(id);
                     });
-                    ui.add_space(10.0);
-                    ui.label(
-                        egui::RichText::new(lang.t("ai_memory_delete_confirm"))
-                            .color(theme.fg_primary),
-                    );
-                    ui.add_space(SPACE_LG);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(widgets::danger_button(lang.t("delete"), theme))
-                                .clicked()
-                            {
-                                confirmed = true;
-                            }
-                            if ui
-                                .add(widgets::secondary_button(lang.t("cancel"), theme))
-                                .clicked()
-                            {
-                                cancelled = true;
-                            }
-                        });
-                    });
-                });
-            // Close paths: the X button (`open == false`) or Cancel. Delete
-            // wins when both fire the same frame (impossible in practice).
-            if !open || cancelled {
-                self.ai_memory_confirm_delete = None;
-            }
-            if confirmed {
-                portal::agent::memory::with_store(&mem, |s| {
-                    s.remove(id);
-                });
-                self.ai_memory_confirm_delete = None;
+                    self.ai_memory_confirm_delete = None;
+                }
+                Some(widgets::ConfirmOutcome::Cancelled) => {
+                    self.ai_memory_confirm_delete = None;
+                }
+                None => {}
             }
         }
     }

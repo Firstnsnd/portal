@@ -171,6 +171,31 @@ pub fn dialog_frame(theme: &ThemeColors) -> egui::Frame {
     }
 }
 
+/// A dialog's title row: DIALOG-size icon, one `SPACE_XS` gap, strong
+/// `DIALOG_TITLE_SIZE` heading in `fg_primary`, then `DIALOG_TITLE_GAP`
+/// before the body. Every modal title — the confirm dialogs (via
+/// [`confirm_dialog`]) and the bespoke form dialogs — renders through this
+/// so size and gap cannot drift between dialogs.
+pub fn dialog_title(
+    ui: &mut egui::Ui,
+    theme: &ThemeColors,
+    icon: Icon,
+    color: egui::Color32,
+    text: &str,
+) {
+    ui.horizontal(|ui| {
+        let _ = icons::show(ui, icon, IconStyle::DIALOG, color);
+        ui.add_space(crate::ui::tokens::SPACE_XS);
+        ui.label(
+            egui::RichText::new(text)
+                .size(crate::ui::tokens::DIALOG_TITLE_SIZE)
+                .color(theme.fg_primary)
+                .strong(),
+        );
+    });
+    ui.add_space(crate::ui::tokens::DIALOG_TITLE_GAP);
+}
+
 /// Completely flat drawer/panel frame: no shadow, no rounding, no stroke, no
 /// margin. Pair with [`drawer_seam`] for the 1px content-facing hairline.
 pub fn flat_drawer_frame(fill: egui::Color32) -> egui::Frame {
@@ -304,6 +329,99 @@ pub fn modal_overlay(ctx: &egui::Context, id: egui::Id, theme: &ThemeColors) {
             ui.painter().rect_filled(screen, 0.0, theme.overlay_bg);
             ui.allocate_rect(screen, egui::Sense::click());
         });
+}
+
+// ============================================================================
+// Confirm Dialogs
+// ============================================================================
+
+/// How a [`confirm_dialog`] interaction ended. There is no Esc / X close:
+/// these dialogs have no title bar and the builder wires no Esc shortcut
+/// (the modal overlay deliberately does not block keyboard, and a global
+/// Esc here would fight the terminal underneath), so `Cancelled` means the
+/// cancel button.
+#[derive(Debug)]
+pub enum ConfirmOutcome {
+    Confirmed,
+    Cancelled,
+}
+
+/// Spec for [`confirm_dialog`] — the shared destructive-confirmation modal
+/// (hosts / snippets / credentials / AI memory / SFTP delete). The alert
+/// icon row, token width (`DIALOG_WIDTH_MD`), centered anchor, right-aligned
+/// danger+secondary footer and the modal overlay are all built in — no
+/// variant knobs, the five sites are byte-identical modulo text.
+pub struct ConfirmDialog<'a> {
+    /// Site identity: the window's egui id (tests read its area rect) and
+    /// the overlay's suffix (`modal_overlay` + `with(self)`). Explicit ids
+    /// keep windows apart even when two sites share a localized title
+    /// ("Delete" would otherwise hash to the same auto id).
+    pub id: egui::Id,
+    pub title: &'a str,
+    pub message: &'a str,
+    /// Second line, `FONT_SM` `fg_dim` ("this cannot be undone" class).
+    pub detail: Option<&'a str>,
+    /// Red `FONT_SM` warning above `detail` (e.g. the bound-hosts list).
+    pub warning: Option<&'a str>,
+    pub confirm_label: &'a str,
+    pub cancel_label: &'a str,
+}
+
+/// Draw the shared destructive-confirmation modal. Call while the site's
+/// confirm flag is set; `Some(ConfirmOutcome::Confirmed)` runs the
+/// destruction, any other result (or `None` = still open, nothing clicked)
+/// clears the flag.
+pub fn confirm_dialog(
+    ctx: &egui::Context,
+    theme: &ThemeColors,
+    spec: ConfirmDialog<'_>,
+) -> Option<ConfirmOutcome> {
+    let mut outcome = None;
+    modal_overlay(ctx, egui::Id::new("modal_overlay").with(spec.id), theme);
+    egui::Window::new(spec.title)
+        .id(spec.id)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .fixed_size([crate::ui::tokens::DIALOG_WIDTH_MD, 0.0])
+        .title_bar(false)
+        .frame(dialog_frame(theme))
+        .show(ctx, |ui| {
+            dialog_title(ui, theme, Icon::TriangleAlert, theme.red, spec.title);
+            ui.label(
+                egui::RichText::new(spec.message)
+                    .color(theme.fg_primary)
+                    .size(crate::ui::tokens::FONT_BASE),
+            );
+            if let Some(warning) = spec.warning {
+                ui.add_space(crate::ui::tokens::SPACE_XS);
+                ui.label(
+                    egui::RichText::new(warning)
+                        .color(theme.red)
+                        .size(crate::ui::tokens::FONT_SM),
+                );
+            }
+            if let Some(detail) = spec.detail {
+                ui.add_space(crate::ui::tokens::SPACE_XS);
+                ui.label(
+                    egui::RichText::new(detail)
+                        .color(theme.fg_dim)
+                        .size(crate::ui::tokens::FONT_SM),
+                );
+            }
+            ui.add_space(crate::ui::tokens::SPACE_LG);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(danger_button(spec.confirm_label, theme)).clicked() {
+                        outcome = Some(ConfirmOutcome::Confirmed);
+                    }
+                    if ui.add(secondary_button(spec.cancel_label, theme)).clicked() {
+                        outcome = Some(ConfirmOutcome::Cancelled);
+                    }
+                });
+            });
+        });
+    outcome
 }
 
 /// Style a dropdown/combobox popup for consistent appearance.
@@ -961,5 +1079,186 @@ mod visual_tests {
             dialog_clicked.load(Ordering::Relaxed),
             "the overlay must leave the dialog itself clickable"
         );
+    }
+
+    // -- confirm_dialog ------------------------------------------------------
+
+    fn confirm_screen() -> egui::Rect {
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))
+    }
+
+    fn confirm_raw() -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(confirm_screen()),
+            ..Default::default()
+        }
+    }
+
+    /// The spec every confirm test uses. The button labels differ from the
+    /// title on purpose — online sites reuse the title text as the confirm
+    /// label ("Delete"), which would make shape-scanning ambiguous.
+    fn confirm_spec(
+        detail: Option<&'static str>,
+        warning: Option<&'static str>,
+    ) -> ConfirmDialog<'static> {
+        ConfirmDialog {
+            id: egui::Id::new("confirm_test"),
+            title: "Remove it",
+            message: "Are you sure?",
+            detail,
+            warning,
+            confirm_label: "Confirm!",
+            cancel_label: "Dismiss!",
+        }
+    }
+
+    /// Shared fixture: draw the dialog for two settling frames (a Window does
+    /// not honor its anchor on the first pass). Returns the context, the
+    /// settled window rect, the settling frame's shapes, and the draw closure
+    /// so click tests can keep rendering the SAME dialog across event frames.
+    fn confirm_dialog_fixture(
+        detail: Option<&'static str>,
+        warning: Option<&'static str>,
+    ) -> (
+        egui::Context,
+        egui::Rect,
+        Vec<egui::epaint::ClippedShape>,
+        impl Fn(&egui::Context, &mut Option<ConfirmOutcome>),
+    ) {
+        let theme = test_theme();
+        let ctx = egui::Context::default();
+        let draw = move |ctx: &egui::Context, outcome: &mut Option<ConfirmOutcome>| {
+            *outcome = confirm_dialog(ctx, &theme, confirm_spec(detail, warning));
+        };
+        let mut outcome = None;
+        let _ = ctx.run(confirm_raw(), |ctx| draw(ctx, &mut outcome));
+        let out = ctx.run(confirm_raw(), |ctx| draw(ctx, &mut outcome));
+        // Read the settled geometry AFTER frame 2: the first pass leaves the
+        // window at the origin (sizing pass), the anchor lands on the second.
+        let area = ctx.memory(|m| m.area_rect(egui::Id::new("confirm_test")));
+        (
+            ctx,
+            area.expect("the dialog window rendered"),
+            out.shapes,
+            draw,
+        )
+    }
+
+    /// The painted rect of the LAST (lowest) text shape matching `text` —
+    /// the footer row when a string could appear twice. Buttons carry no
+    /// explicit egui id, so shape-scanning is how tests find them.
+    fn lowest_text_rect(shapes: &[egui::epaint::ClippedShape], text: &str) -> Option<egui::Rect> {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                _ => None,
+            })
+            .max_by_key(|r: &egui::Rect| r.top().to_bits())
+    }
+
+    /// Press + release at `at`, rendering the same dialog each frame.
+    fn click_confirm_dialog(
+        ctx: &egui::Context,
+        draw: &impl Fn(&egui::Context, &mut Option<ConfirmOutcome>),
+        at: egui::Pos2,
+        outcome: &mut Option<ConfirmOutcome>,
+    ) {
+        for pressed in [true, false] {
+            let mut raw = confirm_raw();
+            raw.events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            let _ = ctx.run(raw, |ctx| draw(ctx, outcome));
+        }
+    }
+
+    #[test]
+    fn confirm_dialog_paints_overlay_and_centered_token_width_window() {
+        let theme = test_theme();
+        let (ctx, window, shapes, _draw) = confirm_dialog_fixture(None, None);
+        let _ = ctx;
+        let screen = confirm_screen();
+        assert!(
+            shapes.iter().any(|cs| matches!(&cs.shape,
+                egui::Shape::Rect(r)
+                    if r.fill == theme.overlay_bg
+                        && r.rect.width() >= screen.width()
+                        && r.rect.height() >= screen.height())),
+            "the dialog must paint the full-screen overlay backdrop"
+        );
+        let eps = 0.5;
+        assert!(
+            (window.center().x - screen.center().x).abs() <= eps
+                && (window.center().y - screen.center().y).abs() <= eps,
+            "the dialog must sit centered on screen, got {window:?}"
+        );
+        let want = crate::ui::tokens::DIALOG_WIDTH_MD + 2.0 * 20.0;
+        assert!(
+            (window.width() - want).abs() <= eps,
+            "the dialog width must be the DIALOG_WIDTH_MD token plus the frame's \
+             two 20px margins, got {} (want {want})",
+            window.width()
+        );
+    }
+
+    #[test]
+    fn confirm_dialog_confirms_on_confirm_click() {
+        let (ctx, _window, shapes, draw) = confirm_dialog_fixture(None, None);
+        let at = lowest_text_rect(&shapes, "Confirm!")
+            .expect("the confirm button's text must be painted")
+            .center();
+        let mut outcome = None;
+        click_confirm_dialog(&ctx, &draw, at, &mut outcome);
+        assert!(
+            matches!(outcome, Some(ConfirmOutcome::Confirmed)),
+            "clicking the confirm button must report Confirmed, got {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn confirm_dialog_cancels_on_cancel_click() {
+        let (ctx, _window, shapes, draw) = confirm_dialog_fixture(None, None);
+        let at = lowest_text_rect(&shapes, "Dismiss!")
+            .expect("the cancel button's text must be painted")
+            .center();
+        let mut outcome = None;
+        click_confirm_dialog(&ctx, &draw, at, &mut outcome);
+        assert!(
+            matches!(outcome, Some(ConfirmOutcome::Cancelled)),
+            "clicking the cancel button must report Cancelled, got {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn confirm_dialog_renders_warning_and_detail_rows_when_present() {
+        let (_ctx, _window, shapes, _draw) =
+            confirm_dialog_fixture(Some("Cannot be undone"), Some("3 hosts use it"));
+        for text in ["Are you sure?", "3 hosts use it", "Cannot be undone"] {
+            assert!(
+                shapes
+                    .iter()
+                    .any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == text)),
+                "the dialog must paint the {text:?} row"
+            );
+        }
+    }
+
+    #[test]
+    fn confirm_dialog_omits_warning_and_detail_rows_when_none() {
+        let (_ctx, _window, shapes, _draw) = confirm_dialog_fixture(None, None);
+        for text in ["3 hosts use it", "Cannot be undone"] {
+            assert!(
+                !shapes
+                    .iter()
+                    .any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == text)),
+                "a dialog without {text:?} must not paint that row"
+            );
+        }
     }
 }

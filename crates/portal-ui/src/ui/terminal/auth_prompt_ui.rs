@@ -147,14 +147,10 @@ pub fn render_auth_prompt_window(
                     theme,
                 ));
                 if ui
-                    .add(
-                        egui::Button::new(
-                            egui::RichText::new(language.t("cancel"))
-                                .color(theme.red)
-                                .size(13.0),
-                        )
-                        .frame(false),
-                    )
+                    .add(crate::ui::widgets::text_button(
+                        language.t("cancel"),
+                        theme.red,
+                    ))
                     .clicked()
                 {
                     action = AuthPromptUiAction::Cancelled;

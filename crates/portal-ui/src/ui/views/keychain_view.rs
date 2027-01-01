@@ -261,77 +261,29 @@ pub fn render_keychain_view(
             .filter(|h| h.credential_id.as_ref() == Some(delete_id))
             .map(|h| h.name.clone())
             .collect();
-        let mut open = true;
-        widgets::modal_overlay(
-            ctx,
-            egui::Id::new("modal_overlay").with("delete_credential"),
-            cx.theme,
-        );
-        egui::Window::new("delete_credential")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .fixed_size([340.0, 0.0])
-            .title_bar(false)
-            .frame(widgets::dialog_frame(cx.theme))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let _ = icons::show(ui, Icon::TriangleAlert, IconStyle::DIALOG, cx.theme.red);
-                    ui.add_space(SPACE_XS);
-                    ui.label(
-                        egui::RichText::new(cx.language.t("delete_credential"))
-                            .size(15.0)
-                            .color(cx.theme.fg_primary)
-                            .strong(),
-                    );
-                });
-                ui.add_space(10.0);
-                ui.label(
-                    egui::RichText::new(cx.language.tf("delete_confirm", &cred_name))
-                        .color(cx.theme.fg_primary)
-                        .size(FONT_BASE),
-                );
-                ui.add_space(SPACE_XS);
-                if !bound_hosts.is_empty() {
-                    ui.label(
-                        egui::RichText::new(
-                            cx.language
-                                .tf("delete_credential_bound_warning", &bound_hosts.join(", ")),
-                        )
-                        .color(cx.theme.red)
-                        .size(FONT_SM),
-                    );
-                    ui.add_space(SPACE_XS);
-                }
-                ui.label(
-                    egui::RichText::new(cx.language.t("confirm_delete"))
-                        .color(cx.theme.fg_dim)
-                        .size(FONT_SM),
-                );
-                ui.add_space(SPACE_LG);
-
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(widgets::danger_button(cx.language.t("delete"), cx.theme))
-                            .clicked()
-                        {
-                            credential_to_delete = Some(delete_id.clone());
-                            window.credential_dialog.confirm_delete = None;
-                        }
-                        if ui
-                            .add(widgets::secondary_button(cx.language.t("cancel"), cx.theme))
-                            .clicked()
-                        {
-                            window.credential_dialog.confirm_delete = None;
-                        }
-                    });
-                });
-            });
-
-        if !open {
-            window.credential_dialog.confirm_delete = None;
+        let warning = (!bound_hosts.is_empty()).then(|| {
+            cx.language
+                .tf("delete_credential_bound_warning", &bound_hosts.join(", "))
+        });
+        let message = cx.language.tf("delete_confirm", &cred_name);
+        let spec = widgets::ConfirmDialog {
+            id: egui::Id::new("delete_credential"),
+            title: cx.language.t("delete_credential"),
+            message: &message,
+            detail: Some(cx.language.t("confirm_delete")),
+            warning: warning.as_deref(),
+            confirm_label: cx.language.t("delete"),
+            cancel_label: cx.language.t("cancel"),
+        };
+        match widgets::confirm_dialog(ctx, cx.theme, spec) {
+            Some(widgets::ConfirmOutcome::Confirmed) => {
+                credential_to_delete = Some(delete_id.clone());
+                window.credential_dialog.confirm_delete = None;
+            }
+            Some(widgets::ConfirmOutcome::Cancelled) => {
+                window.credential_dialog.confirm_delete = None;
+            }
+            None => {}
         }
     }
 

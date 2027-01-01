@@ -76,6 +76,8 @@
 // tokens.rs
 SPACE_XS = 4.0; SPACE_SM = 8.0; SPACE_MD = 12.0;
 SPACE_LG = 16.0; SPACE_XL = 24.0; SPACE_2XL = 32.0;
+// 弹窗标题行→正文间距，刻意不在 SPACE_* 尺度上（历史习语 10.0）
+DIALOG_TITLE_GAP = 10.0;
 ```
 
 ### 3.2 字号
@@ -83,8 +85,12 @@ SPACE_LG = 16.0; SPACE_XL = 24.0; SPACE_2XL = 32.0;
 ```rust
 // tokens.rs
 FONT_XS = 10.0; FONT_SM = 11.0; FONT_MD = 12.0; FONT_BASE = 13.0;
+// tokens.rs — 一切弹窗的标题行（widgets::dialog_title 内置）
+DIALOG_TITLE_SIZE = 15.0;
 // widgets.rs
 FONT_SIZE_LABEL = 12.0; FONT_SIZE_INPUT = 12.0; FONT_SIZE_TITLE = 14.0;
+// FONT_SIZE_TITLE 仅限 hosts 抽屉表单的区块标题（14.0 strong），
+// 勿与弹窗标题（DIALOG_TITLE_SIZE 15.0）混用。
 ```
 
 ### 3.3 圆角
@@ -117,6 +123,8 @@ RADIUS_SURFACE = 8.0; // rounded-lg：一切表面——对话框、菜单、toa
 | Drawer 底部按钮区高 | `DRAWER_FOOTER_H`（ScrollArea 必须预留） | `widgets`                    |
 | 列表行高     | 52.0                         | `LIST_ROW_HEIGHT`                  |
 | 输入框高     | 20.0                         | `INPUT_HEIGHT`                     |
+| 对话框宽 SM  | 300.0                        | `DIALOG_WIDTH_SM`（SFTP 表单弹窗）       |
+| 对话框宽 MD  | 340.0                        | `DIALOG_WIDTH_MD`（确认删除弹窗，builder 内置） |
 | 按钮最小     | 80×32                        | `widgets` primary/secondary/danger |
 | 搜索栏      | 280×~32                      | `render.rs`                        |
 | 导航栏宽     | `screen×0.14 clamp(150,200)` | `nav_panel.rs`                     |
@@ -132,7 +140,12 @@ RADIUS_SURFACE = 8.0; // rounded-lg：一切表面——对话框、菜单、toa
 
 ### 3.6 模态遮罩（modal overlay）
 
-一切模态对话框打开时必须先调用 `widgets::modal_overlay(ctx, id, theme)`（id 用 `egui::Id::new("modal_overlay").with(站点名)`），当前 18 站点：AI run_confirm/agent_approval、hosts/snippets/keychain 删除、SFTP ×5、cwd 权限 + 更新 ×4 + ZMODEM、owner_gate、SSH 2FA。
+一切模态对话框打开时必须先调用 `widgets::modal_overlay(ctx, id, theme)`（id 用 `egui::Id::new("modal_overlay").with(站点名)`），当前 21 站点：AI run_confirm/agent_approval、hosts/snippets/keychain/settings(AI 记忆) 删除、SFTP ×5、cwd 权限 + 更新 ×5 + ZMODEM、owner_gate、SSH 2FA。
+
+**弹窗标题行与删除确认弹窗一律走共享 widgets**（禁止手搓）：
+
+- **删除确认弹窗一律 `widgets::confirm_dialog(ctx, theme, ConfirmDialog{..}) -> Option<ConfirmOutcome>`**：遮罩、显式站点 id、居中锚点、`DIALOG_WIDTH_MD` 宽、标题行（TriangleAlert/DIALOG/red）、右对齐 danger+secondary 页脚全部内建；无变体参数，五站（hosts/snippets/keychain/settings/SFTP 删除）逐字节同构。`Cancelled` = 取消按钮（无标题栏即无 X，builder 也不接 Esc——遮罩不挡键盘，全局 Esc 会与下层终端争抢）。
+- **弹窗标题行一律 `widgets::dialog_title(ui, theme, icon, color, text)`**：DIALOG 图标 + `SPACE_XS` + `DIALOG_TITLE_SIZE` strong `fg_primary` + `DIALOG_TITLE_GAP`。唯一例外是 update_available（无图标行，仅直接引用 `DIALOG_TITLE_SIZE`）。
 
 实现要点（**禁止"简化"**）：
 
