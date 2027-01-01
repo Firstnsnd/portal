@@ -245,92 +245,114 @@ pub(super) fn draw_composer(
                     // Reconcile the Memory popup slot with the derived
                     // state: the slot never heals itself, so a drawer closed
                     // mid-popup must be closed here too (selection capture
-                    // freezes while any popup is open). Both directions are
-                    // guarded by OUR id — a bare `close_popup` would also
-                    // kill the SFTP breadcrumb popup.
+                    // freezes while any popup is open). Memory's popup slot
+                    // is a single global slot shared with e.g. the SFTP
+                    // breadcrumb popup: we open only into an empty slot, act
+                    // and draw only while we own it, and the close direction
+                    // stays guarded by OUR id — a bare `close_popup` would
+                    // also kill the breadcrumb popup.
                     let mut slash_completed = false;
                     let slash_popup = super::slash::popup_id(composer_id);
                     if let Some(state) = &slash {
-                        if !ui.memory(|m| m.is_popup_open(slash_popup)) {
+                        // Open only into an EMPTY slot: opening into an
+                        // occupied one would silently displace the other
+                        // popup.
+                        if !ui.memory(|m| m.any_popup_open()) {
                             ui.memory_mut(|m| m.open_popup(slash_popup));
                         }
-                        // ↑/↓ move the highlight (the history engine above
-                        // stood down); re-park the caret so the TextEdit's
-                        // consumed arrow stays invisible.
-                        if let Some(up) = arrow {
-                            let sel = if up {
-                                state.selected.saturating_sub(1)
-                            } else {
-                                (state.selected + 1).min(state.rows.len() - 1)
-                            };
-                            ui.ctx().data_mut(|d| {
-                                d.insert_temp(
-                                    super::slash::sel_id(composer_id),
-                                    (state.filter.clone(), sel),
-                                );
-                            });
-                            park_caret(ui, composer_id, composer_text);
-                        }
-                        // Enter picks the highlighted row instead of sending.
-                        let mut picked = if enter_pressed {
-                            state
-                                .rows
-                                .get(state.selected)
-                                .map(|s| super::slash::complete(&s.name, &state.rest))
-                        } else {
-                            None
-                        };
-                        // The popup anchors on the input box's outer rect
-                        // (the TextEdit rect plus the frame margin).
-                        let anchor = ui.interact(
-                            resp.rect.expand2(egui::vec2(10.0, 8.0)),
-                            composer_id.with("slash_anchor"),
-                            egui::Sense::hover(),
-                        );
-                        if let Some(click_pick) = super::slash::draw_popup(
-                            ui,
-                            theme,
-                            lang,
-                            state,
-                            slash_popup,
-                            &anchor,
-                            composer_id,
-                        ) {
-                            picked = Some(click_pick);
-                        }
-                        if let Some(new_text) = picked {
-                            *composer_text = new_text;
-                            slash_completed = true;
-                            if ui.memory(|m| m.is_popup_open(slash_popup)) {
-                                ui.memory_mut(|m| m.close_popup());
+                        // Act and draw only while WE own the slot. A picker
+                        // displaced by another popup sits out that popup's
+                        // turn — not rendered, not interactive, not latched
+                        // — and reopens once the slot frees.
+                        if ui.memory(|m| m.is_popup_open(slash_popup)) {
+                            // ↑/↓ move the highlight (the history engine
+                            // above stood down); re-park the caret so the
+                            // TextEdit's consumed arrow stays invisible.
+                            // Like the history engine and Enter below, the
+                            // arrows need composer focus — an unfocused
+                            // composer must not scroll the picker.
+                            if resp.has_focus() {
+                                if let Some(up) = arrow {
+                                    let sel = if up {
+                                        state.selected.saturating_sub(1)
+                                    } else {
+                                        (state.selected + 1).min(state.rows.len() - 1)
+                                    };
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(
+                                            super::slash::sel_id(composer_id),
+                                            (state.filter.clone(), sel),
+                                        );
+                                    });
+                                    park_caret(ui, composer_id, composer_text);
+                                }
                             }
-                            ui.ctx().data_mut(|d| {
-                                d.insert_temp(
-                                    super::slash::sel_id(composer_id),
-                                    (state.filter.clone(), 0usize),
-                                );
-                            });
-                            // A completion rewrote the draft wholesale; the
-                            // TextEdit's stored char index belongs to the old
-                            // one (it only clamps, never remaps), so the
-                            // caret would land mid-skill-name and the next
-                            // keystroke would puncture it. Park it at the
-                            // end — same contract as recall above.
-                            park_caret(ui, composer_id, composer_text);
-                            // A row click blurred the composer (Sense::click
-                            // is focusable); hand focus back so typing
-                            // continues and the terminal panes never grab
-                            // the keystrokes.
-                            ui.ctx().memory_mut(|m| m.request_focus(composer_id));
-                        } else if !ui.memory(|m| m.is_popup_open(slash_popup)) {
-                            // egui closed the popup for us — Escape, or a
-                            // click outside both the composer and the picker.
-                            // Latch the draft so the reconcile above does not
-                            // instantly reopen it; any edit clears the latch.
-                            let draft = composer_text.clone();
-                            ui.ctx().data_mut(|d| {
-                                d.insert_temp(super::slash::latch_id(composer_id), draft);
-                            });
+                            // Enter picks the highlighted row instead of sending.
+                            let mut picked = if enter_pressed {
+                                state
+                                    .rows
+                                    .get(state.selected)
+                                    .map(|s| super::slash::complete(&s.name, &state.rest))
+                            } else {
+                                None
+                            };
+                            // The popup anchors on the input box's outer rect
+                            // (the TextEdit rect plus the frame margin).
+                            let anchor = ui.interact(
+                                resp.rect.expand2(egui::vec2(10.0, 8.0)),
+                                composer_id.with("slash_anchor"),
+                                egui::Sense::hover(),
+                            );
+                            if let Some(click_pick) = super::slash::draw_popup(
+                                ui,
+                                theme,
+                                lang,
+                                state,
+                                slash_popup,
+                                &anchor,
+                                composer_id,
+                            ) {
+                                picked = Some(click_pick);
+                            }
+                            if let Some(new_text) = picked {
+                                *composer_text = new_text;
+                                slash_completed = true;
+                                if ui.memory(|m| m.is_popup_open(slash_popup)) {
+                                    ui.memory_mut(|m| m.close_popup());
+                                }
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(
+                                        super::slash::sel_id(composer_id),
+                                        (state.filter.clone(), 0usize),
+                                    );
+                                });
+                                // A completion rewrote the draft wholesale; the
+                                // TextEdit's stored char index belongs to the old
+                                // one (it only clamps, never remaps), so the
+                                // caret would land mid-skill-name and the next
+                                // keystroke would puncture it. Park it at the
+                                // end — same contract as recall above.
+                                park_caret(ui, composer_id, composer_text);
+                                // A row click blurred the composer (Sense::click
+                                // is focusable); hand focus back so typing
+                                // continues and the terminal panes never grab
+                                // the keystrokes.
+                                ui.ctx().memory_mut(|m| m.request_focus(composer_id));
+                            } else if !ui.memory(|m| m.is_popup_open(slash_popup))
+                                && !ui.memory(|m| m.any_popup_open())
+                            {
+                                // egui closed the popup for us — Escape, or a
+                                // click outside both the composer and the
+                                // picker. Latch the draft so the reconcile
+                                // above does not instantly reopen it; any edit
+                                // clears the latch. A DISPLACED picker (another
+                                // popup owns the slot) is not a dismissal and
+                                // must not latch.
+                                let draft = composer_text.clone();
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(super::slash::latch_id(composer_id), draft);
+                                });
+                            }
                         }
                     } else if ui.memory(|m| m.is_popup_open(slash_popup)) {
                         ui.memory_mut(|m| m.close_popup());

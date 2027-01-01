@@ -45,8 +45,10 @@ struct Snapshot {
 /// eagerly: the library lists LOCAL skills only (≤40 small markdown files),
 /// and this runs once per click — never per frame, never under the state
 /// lock. A file that cannot be read (deleted between scan and click,
-/// non-UTF-8, permission) yields an empty body; the viewer then shows the
-/// no-content note instead of lines.
+/// permission) yields an empty body; non-UTF-8 bytes decode lossily
+/// (replacement chars) so a damaged file still shows what it has — the
+/// viewer then shows the no-content note instead of lines only when
+/// nothing was readable at all.
 pub(super) fn open_state(
     skills: &[SkillFile],
     selected: usize,
@@ -62,10 +64,32 @@ pub(super) fn open_state(
 }
 
 /// Read a skill body from local disk, capped so a pathological file cannot
-/// stall the UI. Pure in behavior for tests: a missing path degrades to an
-/// empty body, never a panic.
+/// stall the UI. The read itself is bounded — `File::open` + `take` stops
+/// at the chars→bytes upper bound (UTF-8: at most 4 bytes per char, plus 3
+/// bytes of slack for a clipped multibyte tail) instead of slurping a
+/// gigabyte-scale file before capping. Pure in behavior for tests: a
+/// missing path degrades to an empty body, never a panic.
 fn read_skill_body(path: &str) -> String {
-    cap_body(&std::fs::read_to_string(path).unwrap_or_default())
+    use std::io::Read as _;
+    let max_bytes = portal::agent::tools::MAX_TOOL_RESULT_CHARS as u64 * 4 + 3;
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(_) => return String::new(),
+    };
+    let mut buf = Vec::new();
+    if file.take(max_bytes).read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    cap_body(&String::from_utf8_lossy(&buf))
+}
+
+/// The ScrollArea salt for a viewer body face, carrying the selected file's
+/// path: a fixed salt would keep the old scroll offset when the left column
+/// switches selection — new content, stale position. The face string keeps
+/// the raw and markdown layouts distinct sibling salts (they render in the
+/// same child Ui slot and would otherwise collide).
+fn body_salt(face: &str, path: &str) -> egui::Id {
+    egui::Id::new("ai_skill_viewer_body").with(face).with(path)
 }
 
 /// Cap a body to its first [`portal::agent::tools::MAX_TOOL_RESULT_CHARS`]
@@ -365,6 +389,7 @@ pub(super) fn render_skill_viewer(
                                 theme,
                                 lang,
                                 &snap.body,
+                                &snap.path,
                                 snap.raw,
                                 body_rect.width(),
                                 body_rect.height(),
@@ -670,6 +695,7 @@ fn render_skill_body(
     theme: &ThemeColors,
     lang: crate::ui::Language,
     body: &str,
+    path: &str,
     raw: bool,
     col_w: f32,
     col_h: f32,
@@ -692,9 +718,9 @@ fn render_skill_body(
         return;
     }
     if raw {
-        render_source_body(ui, theme, lang, body, col_w, col_h, composer);
+        render_source_body(ui, theme, lang, body, path, col_w, col_h, composer);
     } else {
-        render_markdown_body(ui, theme, lang, body, col_w, col_h, composer);
+        render_markdown_body(ui, theme, lang, body, path, col_w, col_h, composer);
     }
 }
 
@@ -702,11 +728,13 @@ fn render_skill_body(
 /// a virtualized fixed-height line listing, capped with a tail note.
 /// `col_w`/`col_h` are the column's explicit size (the caller's layout
 /// context would otherwise cap the ScrollArea at `interact_size.y`).
+#[allow(clippy::too_many_arguments)]
 fn render_source_body(
     ui: &mut egui::Ui,
     theme: &ThemeColors,
     lang: crate::ui::Language,
     body: &str,
+    path: &str,
     col_w: f32,
     col_h: f32,
     composer: &mut ComposerSink<'_>,
@@ -731,7 +759,7 @@ fn render_source_body(
             // the one extra virtual row at the bottom.
             let tail_row = if lines.len() > shown { 1 } else { 0 };
             egui::ScrollArea::both()
-                .id_salt("ai_skill_viewer_body")
+                .id_salt(body_salt("raw", path))
                 .auto_shrink([false, false])
                 .max_width(col_w)
                 .max_height(col_h)
@@ -829,11 +857,13 @@ fn render_source_rows(
 /// drawer-wide `SelectionCapture::begin_frame`/`end_frame` bracket around
 /// the whole drawer render is all the capture plumbing it needs (inline
 /// spans self-register).
+#[allow(clippy::too_many_arguments)]
 fn render_markdown_body(
     ui: &mut egui::Ui,
     theme: &ThemeColors,
     lang: crate::ui::Language,
     body: &str,
+    path: &str,
     col_w: f32,
     col_h: f32,
     composer: &mut ComposerSink<'_>,
@@ -849,10 +879,10 @@ fn render_markdown_body(
         .show(ui, |ui| {
             let inner_w = (col_w - 28.0).max(80.0);
             egui::ScrollArea::vertical()
-                // Distinct salt from the raw face's: the two faces are
-                // sibling layouts in the same child Ui slot and the default
-                // salt would collide.
-                .id_salt("ai_skill_viewer_body_md")
+                // Distinct salt from the raw face's (body_salt's face
+                // segment): the two faces are sibling layouts in the same
+                // child Ui slot and the default salt would collide.
+                .id_salt(body_salt("md", path))
                 .auto_shrink([false, false])
                 .max_width(col_w)
                 .max_height(col_h)
@@ -2036,6 +2066,43 @@ mod tests {
             "a missing file degrades to an empty body"
         );
         assert!(state.raw, "the viewer opens on the raw face");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The body ScrollArea salt must change with the selection: a fixed
+    /// salt keeps the old scroll offset when the left column switches
+    /// selection (new content, stale position).
+    #[test]
+    fn body_salt_differs_per_selection() {
+        let raw_a = body_salt("raw", "/skills/a.md");
+        let raw_b = body_salt("raw", "/skills/b.md");
+        let md_a = body_salt("md", "/skills/a.md");
+        assert_ne!(raw_a, raw_b, "the path segment must vary per selection");
+        assert_ne!(raw_a, md_a, "the faces must stay distinct sibling salts");
+        assert_eq!(raw_a, body_salt("raw", "/skills/a.md"), "stable per pair");
+    }
+
+    /// read_skill_body never slurps an unbounded file: a write beyond the
+    /// chars→bytes upper bound is read, decoded, and capped to exactly the
+    /// char budget; a missing path still degrades to an empty body.
+    #[test]
+    fn read_skill_body_bounds_the_read() {
+        let max = portal::agent::tools::MAX_TOOL_RESULT_CHARS;
+        let dir =
+            std::env::temp_dir().join(format!("portal_skill_viewer_bound_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("huge.md");
+        std::fs::write(&path, "a".repeat(max * 2)).expect("write");
+
+        let body = read_skill_body(path.to_str().unwrap());
+        assert_eq!(body.chars().count(), max, "exactly the char budget");
+        assert!(body.chars().all(|c| c == 'a'));
+
+        assert_eq!(
+            read_skill_body(dir.join("missing.md").to_str().unwrap()),
+            "",
+            "a missing path degrades to an empty body"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

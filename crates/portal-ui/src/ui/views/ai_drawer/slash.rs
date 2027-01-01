@@ -10,7 +10,7 @@
 use eframe::egui;
 
 use crate::ui::tokens as tk;
-use portal::agent::skill_files::{slash_matches, slash_token, SkillFile};
+use portal::agent::skill_files::{slash_matches, slash_prefix_len, slash_token, SkillFile};
 
 use super::diff_viewer::fit_middle;
 
@@ -76,15 +76,24 @@ pub(super) fn derive<'a>(
     text: &str,
     skills: &'a [SkillFile],
 ) -> Option<SlashState<'a>> {
-    let token = slash_token(text)?;
-    let filter = &token[1..];
+    // The send path trims the draft before dispatch, so a
+    // leading-whitespace draft still resolves — derive from the trimmed
+    // text so the picker agrees instead of silently offering nothing.
+    let trimmed = text.trim_start();
+    let token = slash_token(trimmed)?;
+    let filter = &token[slash_prefix_len(token)?..];
     let m = slash_matches(skills, filter, MAX_SLASH_ROWS);
     if m.rows.is_empty() || m.exact.is_some() {
         return None;
     }
-    // Esc latch: while the draft is byte-identical to the one dismissed,
-    // stay closed; any edit clears the block. Re-insert to refresh the
-    // temp's timestamp — untouched temps are pruned after two frames.
+    // Esc latch: while the draft is — up to surrounding whitespace — the
+    // one dismissed, stay closed; any real edit clears the block. The
+    // multiline TextEdit turns Enter into a newline wherever the caret
+    // sits, so a dismissed draft can come back whitespace-padded without
+    // the user editing anything; the send path trims, so those drafts are
+    // semantically identical and the "Esc, then Enter sends raw" contract
+    // holds. Re-insert to refresh the temp's timestamp — untouched temps
+    // are pruned after two frames.
     let latched: Option<String> = ctx.data_mut(|d| {
         let prev: Option<String> = d.get_temp(latch_id(composer_id));
         if let Some(s) = &prev {
@@ -92,7 +101,7 @@ pub(super) fn derive<'a>(
         }
         prev
     });
-    if latched.as_deref() == Some(text) {
+    if latched.as_deref().map(str::trim) == Some(text.trim()) {
         return None;
     }
     // Highlight: reset when the filter changed since the stored selection,
@@ -113,16 +122,18 @@ pub(super) fn derive<'a>(
         total: m.total,
         selected,
         filter: filter.to_string(),
-        rest: text[token.len()..].to_string(),
+        rest: trimmed[token.len()..].to_string(),
     })
 }
 
 /// Rewrite the draft for a picked skill: the token is replaced by
 /// `/{name} ` and whatever followed it is carried over (`"/de prod"` +
 /// pick deploy → `"/deploy prod"`; a bare `"/de"` → `"/deploy "` so the
-/// next keystroke edits the args, not the name).
+/// next keystroke edits the args, not the name). `rest` is trimmed on
+/// *both* ends: the composer's TextEdit turns Enter into `\n`, so args
+/// entered via the keyboard trail a newline that must not ride along.
 pub(super) fn complete(name: &str, rest: &str) -> String {
-    let tail = rest.trim_start();
+    let tail = rest.trim();
     if tail.is_empty() {
         format!("/{name} ")
     } else {
@@ -291,37 +302,74 @@ mod tests {
                     let cid = composer_id();
                     derived = derive(ctx, cid, text, skills);
                     let popup = popup_id(cid);
+                    // Mirror the composer's plain-modifier arrow read.
+                    let plain_arrow = ctx.input(|i| {
+                        let plain = !i.modifiers.shift
+                            && !i.modifiers.alt
+                            && !i.modifiers.ctrl
+                            && !i.modifiers.command;
+                        if !plain {
+                            return None;
+                        }
+                        if i.key_pressed(egui::Key::ArrowUp) {
+                            Some(true)
+                        } else if i.key_pressed(egui::Key::ArrowDown) {
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    });
                     if let Some(state) = &derived {
-                        if !ctx.memory(|m| m.is_popup_open(popup)) {
+                        if !ctx.memory(|m| m.any_popup_open()) {
                             ctx.memory_mut(|m| m.open_popup(popup));
                         }
-                        let anchor = ui.interact(
-                            resp_rect.expand2(egui::vec2(10.0, 8.0)),
-                            cid.with("slash_anchor"),
-                            egui::Sense::hover(),
-                        );
-                        offered = draw_popup(
-                            ui,
-                            &theme,
-                            crate::ui::Language::English,
-                            state,
-                            popup,
-                            &anchor,
-                            cid,
-                        );
-                        // Mirror the composer's post-draw reconciliation:
-                        // a completion rewrites the draft wholesale and
-                        // closes; otherwise an egui-closed slot (Escape /
-                        // outside click) latches the draft.
-                        if let Some(new_text) = offered.clone() {
-                            *text = new_text;
-                            ctx.memory_mut(|m| m.close_popup());
-                            ctx.data_mut(|d| {
-                                d.insert_temp(sel_id(cid), (state.filter.clone(), 0usize));
-                            });
-                            ctx.memory_mut(|m| m.request_focus(cid));
-                        } else if !ctx.memory(|m| m.is_popup_open(popup)) {
-                            ctx.data_mut(|d| d.insert_temp(latch_id(cid), text.clone()));
+                        if ctx.memory(|m| m.is_popup_open(popup)) {
+                            // Mirror the composer's focus-gated picker
+                            // arrows: ↑/↓ move the highlight only when the
+                            // stand-in composer has focus.
+                            if te.response.has_focus() {
+                                if let Some(up) = plain_arrow {
+                                    let sel = if up {
+                                        state.selected.saturating_sub(1)
+                                    } else {
+                                        (state.selected + 1).min(state.rows.len() - 1)
+                                    };
+                                    ctx.data_mut(|d| {
+                                        d.insert_temp(sel_id(cid), (state.filter.clone(), sel));
+                                    });
+                                }
+                            }
+                            let anchor = ui.interact(
+                                resp_rect.expand2(egui::vec2(10.0, 8.0)),
+                                cid.with("slash_anchor"),
+                                egui::Sense::hover(),
+                            );
+                            offered = draw_popup(
+                                ui,
+                                &theme,
+                                crate::ui::Language::English,
+                                state,
+                                popup,
+                                &anchor,
+                                cid,
+                            );
+                            // Mirror the composer's post-draw reconciliation:
+                            // a completion rewrites the draft wholesale and
+                            // closes; otherwise an egui-closed slot (Escape /
+                            // outside click) latches the draft — but a slot
+                            // DISPLACED by another popup is not a dismissal.
+                            if let Some(new_text) = offered.clone() {
+                                *text = new_text;
+                                ctx.memory_mut(|m| m.close_popup());
+                                ctx.data_mut(|d| {
+                                    d.insert_temp(sel_id(cid), (state.filter.clone(), 0usize));
+                                });
+                                ctx.memory_mut(|m| m.request_focus(cid));
+                            } else if !ctx.memory(|m| m.is_popup_open(popup))
+                                && !ctx.memory(|m| m.any_popup_open())
+                            {
+                                ctx.data_mut(|d| d.insert_temp(latch_id(cid), text.clone()));
+                            }
                         }
                     } else if ctx.memory(|m| m.is_popup_open(popup)) {
                         ctx.memory_mut(|m| m.close_popup());
@@ -482,8 +530,117 @@ mod tests {
         // before the picker saw the draft.
         assert_eq!(complete("deploy", "\n"), "/deploy ");
         assert_eq!(complete("deploy", "\nprod"), "/deploy prod");
+        // A trailing newline (Enter after typed args) must not ride along.
+        assert_eq!(complete("deploy", "\nprod\n"), "/deploy prod");
         // Skill names may contain spaces — completion must not mangle them.
         assert_eq!(complete("deploy prod", ""), "/deploy prod ");
+    }
+
+    /// A leading-whitespace draft dispatches on send (the send path trims),
+    /// so the picker must derive on the trimmed text — no whitespace draft
+    /// may silently get no picker — and the completion rewrites the draft
+    /// without carrying the leading blank.
+    #[test]
+    fn slash_popup_derives_on_leading_whitespace() {
+        let ctx = egui::Context::default();
+        let skills = library();
+
+        let mut text = " /de".to_string();
+        let (state, _) = frame_with(&ctx, &skills, &mut text);
+        let state = state.expect("a whitespace-prefixed draft must still open the picker");
+        assert_eq!(state.filter, "de");
+        assert_eq!(state.rest, "");
+        assert_eq!(
+            complete(state.rows[state.selected].name.as_str(), &state.rest),
+            "/deploy ",
+            "the completion must not carry the leading blank"
+        );
+    }
+
+    /// Memory's popup slot is a single global slot (the SFTP breadcrumb
+    /// popup shares it): our picker must neither steal an occupied slot nor
+    /// treat the displacement as a user dismissal (no latch), and it
+    /// recovers the moment the slot frees.
+    #[test]
+    fn slash_popup_yields_the_slot_to_another_popup() {
+        let ctx = egui::Context::default();
+        let skills = library();
+        let cid = composer_id();
+        let popup = popup_id(cid);
+        let other = egui::Id::new("test_breadcrumb_popup");
+
+        ctx.memory_mut(|m| m.open_popup(other));
+        let mut text = "/de".to_string();
+        let (state, _) = frame_with(&ctx, &skills, &mut text);
+        assert!(state.is_some(), "derive is independent of slot ownership");
+        assert!(
+            ctx.memory(|m| m.is_popup_open(other)),
+            "the other popup keeps the slot"
+        );
+        assert!(
+            !ctx.memory(|m| m.is_popup_open(popup)),
+            "our picker must not steal the slot"
+        );
+        assert!(
+            ctx.data(|d| d.get_temp::<String>(latch_id(cid)).is_none()),
+            "displacement is not a dismissal — no latch"
+        );
+
+        // Once the slot frees, the picker opens normally.
+        ctx.memory_mut(|m| m.close_popup());
+        let (state, _) = frame_with(&ctx, &skills, &mut text);
+        assert!(state.is_some());
+        assert!(
+            ctx.memory(|m| m.is_popup_open(popup)),
+            "the picker opens once the slot frees"
+        );
+    }
+
+    /// The picker's ↑/↓ need composer focus, like the history engine and
+    /// Enter: an unfocused composer must not move the highlight.
+    #[test]
+    fn slash_popup_arrows_require_composer_focus() {
+        let ctx = egui::Context::default();
+        let skills = library();
+        let cid = composer_id();
+        let arrow_down = || -> egui::RawInput {
+            let mut input = raw_input();
+            input.events.push(egui::Event::Key {
+                key: egui::Key::ArrowDown,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            });
+            input
+        };
+
+        let mut text = "/de".to_string();
+        let _ = frame_with(&ctx, &skills, &mut text);
+        // No focus was granted to the stand-in composer: the arrow must be
+        // inert. The arrow handler writes the selection temp AFTER derive
+        // reads it, so the effect of a frame's arrow is visible on the NEXT
+        // frame — hence the trailing plain frame after every arrow.
+        let _ = frame_with_input(&ctx, &skills, &mut text, arrow_down());
+        let (state, _) = frame_with(&ctx, &skills, &mut text);
+        assert_eq!(
+            state.expect("picker open").selected,
+            0,
+            "unfocused composer: arrows must not move the highlight"
+        );
+
+        // Focused composer: the same arrow moves the highlight down.
+        // request_focus lands at the frame's end_pass, so one settling
+        // frame must run before the arrow is seen with focus on.
+        ctx.memory_mut(|m| m.request_focus(cid));
+        let _ = frame_with(&ctx, &skills, &mut text);
+        let _ = frame_with_input(&ctx, &skills, &mut text, arrow_down());
+        let (state, _) = frame_with(&ctx, &skills, &mut text);
+        assert_eq!(
+            state.expect("picker open").selected,
+            1,
+            "focused composer: the arrow moves the highlight"
+        );
     }
 
     /// A row click completes the draft: the popup renders, the row is
