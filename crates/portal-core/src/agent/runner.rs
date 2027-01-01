@@ -231,9 +231,10 @@ fn hydrate_skill_files(env: &mut AgentEnv, user_message: &str) {
     let tail = std::mem::take(&mut env.system_prompt_tail);
     if let Some(dirs) = env.file_skills.clone() {
         let agent_turn = !env.tools.is_empty();
-        // Chat: only a `/`-prefixed draft can dispatch (the composer sends
-        // trimmed text and `slash_dispatch_split` demands the bare prefix).
-        let maybe_dispatch = user_message.starts_with('/');
+        // Chat: only a slash-prefixed draft can dispatch (the composer sends
+        // trimmed text and `slash_dispatch_split` demands the bare prefix;
+        // ASCII `/` or full-width `／`).
+        let maybe_dispatch = crate::agent::skill_files::slash_prefix_len(user_message).is_some();
         if agent_turn || maybe_dispatch {
             let files = crate::agent::skill_files::scan_dirs(
                 &dirs,

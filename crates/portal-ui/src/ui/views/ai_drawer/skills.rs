@@ -93,7 +93,7 @@ pub(super) fn slash_library_for(
     composer_text: &str,
     tab: &mut Tab,
 ) -> Vec<SkillFile> {
-    if skills_enabled && composer_text.starts_with('/') {
+    if skills_enabled && portal::agent::skill_files::slash_prefix_len(composer_text).is_some() {
         ensure_library(tab)
     } else {
         Vec::new()

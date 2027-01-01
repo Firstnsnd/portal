@@ -413,6 +413,17 @@ fn one_line(text: &str) -> String {
     }
 }
 
+/// Unicode case-insensitive equality — the ONE folding every skill-name
+/// comparison uses ([`resolve_skill_file`], [`slash_matches`]' exact pick,
+/// and [`slash_dispatch_split`], matching the popup filter's
+/// `to_lowercase` `contains`). Full Unicode folding is what keeps an
+/// accented name ("Ähm") behaving identically in the popup and at
+/// dispatch; folding the popup one way and the dispatch another let the
+/// popup offer a match the dispatch silently dropped.
+fn ci_eq(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
 /// Resolve a skill file by name: exact match, then a single
 /// case-insensitive match. Ambiguous or unknown names list candidates
 /// (same shape as [`crate::config::resolve_snippet_command`]).
@@ -421,10 +432,7 @@ pub fn resolve_skill_file<'a>(files: &'a [SkillFile], name: &str) -> Result<&'a 
     if let Some(file) = files.iter().find(|f| f.name == wanted) {
         return Ok(file);
     }
-    let matches: Vec<&SkillFile> = files
-        .iter()
-        .filter(|f| f.name.eq_ignore_ascii_case(wanted))
-        .collect();
+    let matches: Vec<&SkillFile> = files.iter().filter(|f| ci_eq(&f.name, wanted)).collect();
     match matches.as_slice() {
         [one] => Ok(one),
         [] => Err(format!(
@@ -460,19 +468,37 @@ fn list_names(names: &[&str]) -> String {
 // commands the skill suggests still go through `run_command` and its own
 // approval, exactly like a model-initiated `load_skill` would.
 
+/// Byte length of a leading slash on a draft: the ASCII `/` (1) or the
+/// full-width solidus `／` (3, U+FF0F — what CJK IMEs emit in punctuation
+/// mode). `None` = the draft does not start with either. Every slash-prefix
+/// decision (token, dispatch split, the runner's dispatch gate, the
+/// composer's library gate) funnels through this one helper so the two
+/// spellings can never drift apart again.
+pub fn slash_prefix_len(text: &str) -> Option<usize> {
+    if text.starts_with('/') {
+        Some(1)
+    } else if text.starts_with('／') {
+        Some('／'.len_utf8())
+    } else {
+        None
+    }
+}
+
 /// The leading slash token of a draft, if any: `Some(token)` when `text`
-/// starts with `/` followed by at least one non-whitespace char. The token
-/// includes the `/` and stops at the first whitespace
+/// starts with a slash (ASCII `/` or full-width `／` — see
+/// [`slash_prefix_len`]) followed by at least one non-whitespace char. The
+/// token includes the slash and stops at the first whitespace
 /// (`"/deploy prod"` → `Some("/deploy")`, `"/"` → `Some("/")`,
 /// `"hello /dep"` → `None`).
 pub fn slash_token(text: &str) -> Option<&str> {
-    let rest = text.strip_prefix('/')?;
+    let prefix = slash_prefix_len(text)?;
+    let rest = &text[prefix..];
     let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
     // `"/"` alone (or `"/ "` — nothing typed yet) is not a token.
     if end == 0 {
         return None;
     }
-    Some(&text[..1 + end])
+    Some(&text[..prefix + end])
 }
 
 /// The candidate rows for the composer's popup: name ci-substring matches
@@ -492,16 +518,8 @@ pub fn slash_matches<'a>(files: &'a [SkillFile], filter: &str, cap: usize) -> Sl
         .iter()
         .filter(|f| f.name.to_lowercase().contains(&wanted))
         .collect();
-    let exact = if matched
-        .iter()
-        .filter(|f| f.name.eq_ignore_ascii_case(filter))
-        .count()
-        == 1
-    {
-        matched
-            .iter()
-            .find(|f| f.name.eq_ignore_ascii_case(filter))
-            .copied()
+    let exact = if matched.iter().filter(|f| ci_eq(&f.name, filter)).count() == 1 {
+        matched.iter().find(|f| ci_eq(&f.name, filter)).copied()
     } else {
         None
     };
@@ -511,21 +529,27 @@ pub fn slash_matches<'a>(files: &'a [SkillFile], filter: &str, cap: usize) -> Sl
 }
 
 /// Split a draft into the skill it invokes and the argument text that
-/// follows the invocation, if the draft is a `/name…` dispatch. The name
-/// match is the longest skill name that is an ASCII-case-insensitive
-/// prefix of the text after `/` and ends at whitespace or end-of-text —
-/// so a name that itself contains spaces (`deploy prod`) still resolves
-/// when the user completed it from the popup. Ambiguous longest matches
-/// (two names differing only by case) resolve to nothing, mirroring
-/// [`resolve_skill_file`].
+/// follows the invocation, if the draft is a `/name…` dispatch (ASCII `/`
+/// or full-width `／`). The name match is the longest skill name that is a
+/// case-insensitive ([`ci_eq`]) prefix of the text after the slash and
+/// ends at whitespace or end-of-text — so a name that itself contains
+/// spaces (`deploy prod`) still resolves when the user completed it from
+/// the popup. Ambiguity is decided *after* the whole scan: a strictly
+/// longer match clears an earlier same-length collision, but two
+/// same-length collisions with nothing longer (two names differing only by
+/// case, a duplicate) resolve to nothing, mirroring
+/// [`resolve_skill_file`]. Deciding early instead would let a collision
+/// pair mask a longer unique name sorted after it.
 pub fn slash_dispatch_split<'a, 't>(
     files: &'a [SkillFile],
     text: &'t str,
 ) -> Option<(&'a SkillFile, &'t str)> {
-    let rest = text.strip_prefix('/')?;
-    // Longest name (in bytes — names are compared ASCII-ci, and a
-    // multi-byte char never equals an ASCII byte) wins.
+    let prefix = slash_prefix_len(text)?;
+    let rest = &text[prefix..];
+    // Longest name (in bytes — names are compared case-insensitively, and
+    // a multi-byte char never equals an ASCII byte) wins.
     let mut best: Option<(&SkillFile, usize)> = None;
+    let mut ambiguous = false;
     for file in files {
         let len = file.name.len();
         if len == 0 || !rest.is_char_boundary(len) {
@@ -533,19 +557,28 @@ pub fn slash_dispatch_split<'a, 't>(
         }
         let (head, tail) = rest.split_at(len);
         let boundary = tail.is_empty() || tail.starts_with(|c: char| c.is_whitespace());
-        if boundary && head.eq_ignore_ascii_case(&file.name) {
-            let better = match best {
-                Some((_, best_len)) => len > best_len,
-                None => true,
-            };
-            if better {
-                best = Some((file, len));
-            } else if len == best.map(|(_, l)| l).unwrap_or(0) {
-                // Same-length ci collision (e.g. "Lint" vs "lint"):
-                // ambiguous, resolve to nothing.
-                return None;
+        if boundary && ci_eq(head, &file.name) {
+            match best.map(|(_, best_len)| best_len) {
+                Some(best_len) if len > best_len => {
+                    // Strictly longer: this is unambiguously the better
+                    // match, and it retroactively settles any earlier
+                    // same-length collision.
+                    best = Some((file, len));
+                    ambiguous = false;
+                }
+                Some(best_len) if len == best_len => {
+                    // Same-length ci collision (e.g. "Lint" vs "lint"):
+                    // remember it, but keep scanning — a strictly longer
+                    // match further down the list still wins.
+                    ambiguous = true;
+                }
+                None => best = Some((file, len)),
+                _ => {}
             }
         }
+    }
+    if ambiguous {
+        return None;
     }
     let (file, len) = best?;
     Some((file, &rest[len..]))
@@ -1079,6 +1112,63 @@ mod tests {
             skill("deploy", "", SkillSource::Global, "/p2"),
         ];
         assert!(slash_dispatch_split(&dup, "/deploy x").is_none());
+    }
+
+    #[test]
+    fn slash_dispatch_collision_does_not_mask_a_longer_match() {
+        // Scan order puts the collision pair ("Deploy"/"deploy") before the
+        // longer "deploy x" (ci sort). The greedy split used to bail on the
+        // collision and silently send "/deploy x run" as chat text.
+        let files = vec![
+            skill("Deploy", "", SkillSource::Global, "/p1"),
+            skill("deploy", "", SkillSource::Global, "/p2"),
+            skill("deploy x", "", SkillSource::Global, "/p3"),
+        ];
+        // The longer unique name clears the earlier collision.
+        let (f, rest) = slash_dispatch_split(&files, "/deploy x run").unwrap();
+        assert_eq!(f.path, "/p3");
+        assert_eq!(rest, " run");
+        let (f, rest) = slash_dispatch_split(&files, "/deploy x").unwrap();
+        assert_eq!(f.path, "/p3");
+        assert_eq!(rest, "");
+        // Without the longer match the collision still resolves to nothing.
+        assert!(slash_dispatch_split(&files, "/deploy run").is_none());
+    }
+
+    #[test]
+    fn slash_name_folding_is_unicode_everywhere() {
+        // The popup filter folds with full `to_lowercase`; dispatch, exact
+        // pick, and resolve used ASCII-only folding — an accented name was
+        // offered by the popup yet silently sent as chat on Enter.
+        let files = vec![skill("Ähm", "", SkillSource::Global, "/p1")];
+        let (f, rest) = slash_dispatch_split(&files, "/ähm deploy now").unwrap();
+        assert_eq!(f.path, "/p1");
+        assert_eq!(rest, " deploy now");
+        assert_eq!(
+            resolve_skill_file(&files, "ähm").map(|f| f.path.as_str()),
+            Ok("/p1"),
+        );
+        let m = slash_matches(&files, "ähm", 8);
+        assert_eq!(m.exact.map(|f| f.path.as_str()), Some("/p1"));
+    }
+
+    #[test]
+    fn full_width_solidus_dispatches_like_ascii() {
+        assert_eq!(slash_prefix_len("/deploy"), Some(1));
+        assert_eq!(slash_prefix_len("／deploy"), Some('／'.len_utf8()));
+        assert_eq!(slash_prefix_len("x/deploy"), None);
+        assert_eq!(slash_prefix_len(""), None);
+        // Dispatch, token, and the gates treat ／ exactly like /.
+        let files = vec![skill("deploy", "", SkillSource::Global, "/p1")];
+        let (f, rest) = slash_dispatch_split(&files, "／deploy run").unwrap();
+        assert_eq!(f.path, "/p1");
+        assert_eq!(rest, " run");
+        assert_eq!(slash_token("／deploy prod"), Some("／deploy"));
+        assert_eq!(slash_token("／部署 上线"), Some("／部署"));
+        assert_eq!(slash_token("／"), None);
+        assert_eq!(slash_token("／ deploy"), None);
+        // Bare ASCII behaviour untouched.
+        assert_eq!(slash_token("/deploy"), Some("/deploy"));
     }
 
     #[test]
