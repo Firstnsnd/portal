@@ -59,7 +59,7 @@ pub use orb::{render_orb, ORB_MARGIN, ORB_RADIUS};
 pub(crate) use panel_ctx::agent_panel_context;
 use panel_ctx::render_exec_env_row;
 use skill_viewer::{open_state, render_skill_viewer};
-use skills::{ensure_library, paint_corner_entry};
+use skills::{corner_entry_visible, ensure_library, paint_corner_entry, slash_library_for};
 use transcript::draw_transcript;
 
 /// Terminal panes never shrink below this width while the AI drawer is open
@@ -117,6 +117,13 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
     }
     // First-use gate for the corner entry's immediate hover hint.
     let skills_entry_used = handle.lock().map(|s| s.skills_entry_used).unwrap_or(true);
+    // The corner entry is the takeover's open button — read whether the
+    // takeover is already up before the dock renders (the flag must be off
+    // the state lock while closures borrow it).
+    let skill_viewer_open = handle
+        .lock()
+        .map(|s| s.skill_viewer.is_some())
+        .unwrap_or(false);
     let panel_ctx = agent_panel_context(window);
     let Some(tab) = window.tabs.get_mut(active) else {
         return;
@@ -190,14 +197,11 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
                     // Context chip row directly above the input: what the
                     // NEXT message will act on (host + remote readiness).
                     render_exec_env_row(ui, theme, lang, &panel_ctx, tab);
-                    // The `/` picker's library: scanned only while a slash
-                    // draft is live (the TTL cache makes this at most one
-                    // scan per 2 s of typing).
-                    let slash_library = if composer_text.starts_with('/') {
-                        ensure_library(tab)
-                    } else {
-                        Vec::new()
-                    };
+                    // The `/` picker's library: gated (skills enabled AND a
+                    // slash draft live) and TTL-cached — at most one scan
+                    // per 2 s of typing.
+                    let slash_library =
+                        slash_library_for(cx.ai_skills_enabled, &composer_text, tab);
                     let input_rect = draw_composer(
                         ui,
                         theme,
@@ -212,15 +216,18 @@ pub fn render_ai_drawer(window: &mut AppWindow, ctx: &egui::Context, cx: &mut Wi
                     );
                     // The skill browser's entry rides just outside the input
                     // box's top-right corner; clicking it opens the
-                    // full-window takeover (folded below the dock).
-                    if paint_corner_entry(
-                        ui,
-                        theme,
-                        lang,
-                        input_rect,
-                        skills_strip_id.with("corner_entry"),
-                        skills_entry_used,
-                    ) {
+                    // full-window takeover (folded below the dock) — and is
+                    // hidden while that takeover is up.
+                    if corner_entry_visible(skill_viewer_open)
+                        && paint_corner_entry(
+                            ui,
+                            theme,
+                            lang,
+                            input_rect,
+                            skills_strip_id.with("corner_entry"),
+                            skills_entry_used,
+                        )
+                    {
                         skills_entry_wanted = true;
                     }
                 });

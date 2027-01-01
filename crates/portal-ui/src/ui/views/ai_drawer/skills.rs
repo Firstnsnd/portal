@@ -81,6 +81,35 @@ pub(super) fn paint_corner_entry(
     resp.clicked()
 }
 
+/// The composer's `/` picker library for this frame: empty unless skills
+/// are enabled AND a slash draft is live (the TTL cache makes this at most
+/// one scan per 2 s of typing). With the gate off the dispatch expands
+/// nothing — offering completions would send `/name` to the model as bare
+/// text — so the picker must not open at all. Pure gate (the scan itself
+/// stays in [`ensure_library`]) so the gate is testable without a real
+/// drawer frame.
+pub(super) fn slash_library_for(
+    skills_enabled: bool,
+    composer_text: &str,
+    tab: &mut Tab,
+) -> Vec<SkillFile> {
+    if skills_enabled && composer_text.starts_with('/') {
+        ensure_library(tab)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Whether the composer corner entry renders this frame. It IS the
+/// takeover's open button, so while the full-window skill browser is up the
+/// entry must be gone — clicking it there would re-run `open_state` and
+/// reset the browser's position. (8e33c72 guarded this; the 5012cfc
+/// refactor dropped the guard and the reset shipped with it.) Pure so the
+/// hiding contract is testable headless.
+pub(super) fn corner_entry_visible(skill_viewer_open: bool) -> bool {
+    !skill_viewer_open
+}
+
 /// Whether the Skills listing needs a rescan: never scanned, or the 2 s TTL
 /// has run out. Pure (cache in, bool out) so tests pin the TTL.
 fn skills_cache_stale(
@@ -156,6 +185,62 @@ mod tests {
     #[test]
     fn skills_cache_never_scanned_is_stale() {
         assert!(skills_cache_stale(&None, std::time::Instant::now()));
+    }
+
+    /// With the skills gate OFF, a live `/` draft must yield an empty
+    /// library AND no scan at all — the dispatch would expand nothing, so
+    /// the picker must not open, and the (possibly SFTP-speed) scan must
+    /// not run per frame.
+    #[test]
+    fn slash_library_gate_off_yields_nothing_and_never_scans() {
+        let mut tab = crate::ui::pane::test_tab("gate off");
+        let lib = slash_library_for(false, "/deploy", &mut tab);
+        assert!(lib.is_empty(), "the gate must suppress the picker library");
+        assert!(
+            tab.skills_cache.is_none(),
+            "a gated frame must not pay for a scan (cache must stay cold)"
+        );
+    }
+
+    /// With the gate ON, only a slash-prefixed draft opens the library — a
+    /// plain draft neither shows rows nor pays for a scan.
+    #[test]
+    fn slash_library_requires_a_leading_slash() {
+        let mut tab = crate::ui::pane::test_tab("no slash");
+        let lib = slash_library_for(true, "why is vim slow over this hop?", &mut tab);
+        assert!(lib.is_empty());
+        assert!(tab.skills_cache.is_none(), "no draft, no scan");
+    }
+
+    /// Gate ON + live slash draft: the library is served (scan runs, cache
+    /// warms). File CONTENTS stay unasserted — this machine's global layer
+    /// is whatever it is.
+    #[test]
+    fn slash_library_scans_for_a_live_slash_draft() {
+        let mut tab = crate::ui::pane::test_tab("slash draft");
+        let lib = slash_library_for(true, "/de", &mut tab);
+        assert!(
+            tab.skills_cache.is_some(),
+            "a live slash draft must have warmed the library cache"
+        );
+        // The returned rows ARE the cached snapshot.
+        let cached = tab.skills_cache.as_ref().map(|(_, files)| files.clone());
+        assert_eq!(lib, cached.unwrap_or_default());
+    }
+
+    /// The corner entry is the takeover's open button: while the full-window
+    /// skill browser is up it must be gone (clicking it there would reset
+    /// the browser's position); closed, it is back.
+    #[test]
+    fn corner_entry_hides_while_the_takeover_is_open() {
+        assert!(
+            corner_entry_visible(false),
+            "closed takeover: the entry is the open button and must show"
+        );
+        assert!(
+            !corner_entry_visible(true),
+            "open takeover: the entry must be hidden, not a reset button"
+        );
     }
 
     #[test]

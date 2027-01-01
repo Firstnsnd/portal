@@ -310,6 +310,13 @@ pub(super) fn draw_composer(
                                     (state.filter.clone(), 0usize),
                                 );
                             });
+                            // A completion rewrote the draft wholesale; the
+                            // TextEdit's stored char index belongs to the old
+                            // one (it only clamps, never remaps), so the
+                            // caret would land mid-skill-name and the next
+                            // keystroke would puncture it. Park it at the
+                            // end — same contract as recall above.
+                            park_caret(ui, composer_id, composer_text);
                             // A row click blurred the composer (Sense::click
                             // is focusable); hand focus back so typing
                             // continues and the terminal panes never grab
@@ -835,6 +842,68 @@ mod tests {
             do_send.as_deref(),
             Some("/deploy"),
             "after completion the next Enter sends the draft"
+        );
+    }
+
+    /// A completion rewrites the draft wholesale; the caret must be parked
+    /// at the end of the NEW text. The TextEdit only clamps its stored char
+    /// index — Enter first becomes a "\n" appended to "/de" (index 4), and
+    /// without the composer's park that index rides straight into
+    /// "/deploy ", leaving the caret mid-name where the next keystroke
+    /// punctures it ("/dexploy "). The SEED's caret-at-end park belongs to
+    /// `seed_draft` (it simulates typing); everything after the Enter
+    /// completion frame is the production path's doing.
+    #[test]
+    fn slash_completion_parks_the_caret_at_the_end() {
+        let ctx = egui::Context::default();
+        let composer_id = egui::Id::new("slash_composer");
+        let chat: AiChatHandle = Arc::new(Mutex::new(AiChatState::default()));
+        let skills = skill_library();
+        focus_composer(&ctx, composer_id);
+
+        let mut composer = String::new();
+        seed_draft(&ctx, &chat, &skills, &mut composer, composer_id, "/de");
+        {
+            let parked = egui::widgets::text_edit::TextEditState::load(&ctx, composer_id)
+                .and_then(|st| st.cursor.char_range())
+                .map(|r| r.primary.index);
+            assert_eq!(
+                parked,
+                Some(3),
+                "the seed simulates typing: caret at the end of \"/de\""
+            );
+        }
+
+        // Enter completes; the composer must park the caret at the end.
+        let (do_send, _, _) = frame(
+            &ctx,
+            &chat,
+            &skills,
+            &mut composer,
+            composer_id,
+            key_input(egui::Key::Enter),
+        );
+        assert!(do_send.is_none(), "Enter must complete, not send");
+        assert_eq!(composer, "/deploy ");
+        {
+            let parked = egui::widgets::text_edit::TextEditState::load(&ctx, composer_id)
+                .and_then(|st| st.cursor.char_range())
+                .map(|r| r.primary.index);
+            assert_eq!(
+                parked,
+                Some("/deploy ".chars().count()),
+                "the caret must sit after the completed name (the newline edit's index would leave it mid-name)"
+            );
+        }
+
+        // And the end-to-end consequence: the next keystroke appends after
+        // the name instead of puncturing it.
+        let mut input = raw_input();
+        input.events.push(egui::Event::Text("x".into()));
+        let _ = frame(&ctx, &chat, &skills, &mut composer, composer_id, input);
+        assert_eq!(
+            composer, "/deploy x",
+            "the next keystroke must append, not puncture the skill name"
         );
     }
 
