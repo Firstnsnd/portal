@@ -551,6 +551,22 @@ pub fn slash_dispatch_split<'a, 't>(
     Some((file, &rest[len..]))
 }
 
+/// The save_memory write-back nudge an approved `load_skill` result and an
+/// expanded slash dispatch both append. One copy of the wording: the two
+/// invocation paths must not drift. Callers gate it on the skill file
+/// actually being able to write memory — the nudge names a tool that must
+/// be advertised this run.
+pub fn memory_nudge(skill_name: &str) -> String {
+    format!(
+        " When the workflow finishes, use save_memory (it asks for approval \
+         like every other write) to record what is worth reusing — root \
+         causes, fixes, gotchas, any steps \"{}\" got wrong — and mention \
+         the skill name so future runs surface it; matching memories appear \
+         automatically in later prompts.",
+        skill_name
+    )
+}
+
 /// The prompt that replaces a leading `/name args` dispatch on the wire:
 /// the typed line verbatim first (it is what the user said and what the
 /// skill-stats trigger records), then a bracketed note telling the model
@@ -560,14 +576,7 @@ pub fn slash_dispatch_split<'a, 't>(
 /// carries (only meaningful when memory tools are advertised this run).
 pub fn expand_slash_prompt(file: &SkillFile, typed: &str, body: &str, memory_on: bool) -> String {
     let guidance = if memory_on {
-        format!(
-            " When the workflow finishes, use save_memory (it asks for approval \
-             like every other write) to record what is worth reusing — root \
-             causes, fixes, gotchas, any steps \"{}\" got wrong — and mention \
-             the skill name so future runs surface it; matching memories appear \
-             automatically in later prompts.",
-            file.name
-        )
+        memory_nudge(&file.name)
     } else {
         String::new()
     };

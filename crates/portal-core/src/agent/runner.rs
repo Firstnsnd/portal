@@ -207,7 +207,7 @@ pub fn spawn_agent_turn<P: TurnProvider + Send + 'static>(
             // `run_agent_loop` takes `&AgentEnv`, so the scan must mutate
             // the local copy before the loop borrows it.
             let mut env = env;
-            hydrate_skill_files(&mut env);
+            hydrate_skill_files(&mut env, &user_message);
             run_agent_loop(&mut provider, &env, &runner_handle, user_message);
         });
     if spawned.is_err() {
@@ -223,24 +223,34 @@ pub fn spawn_agent_turn<P: TurnProvider + Send + 'static>(
 /// turn 1): scan global + project dirs, splice the roster into the prompt
 /// ahead of its volatile tail, and strip `load_skill` when nothing was
 /// found — the model must see neither a roster nor the tool when there is
-/// nothing to load. Chat turns advertise no tools and get no roster, but
-/// the scan still runs and freezes into `skill_files`: a `/name` slash
-/// dispatch in the composer expands client-side in chat turns too.
-fn hydrate_skill_files(env: &mut AgentEnv) {
+/// nothing to load. Chat turns advertise no tools and get no roster; they
+/// only need the frozen scan for a leading `/name` slash dispatch, so a
+/// plain chat message skips the scan entirely (over SFTP it is a serial
+/// listdir-plus-reads tax on every message).
+fn hydrate_skill_files(env: &mut AgentEnv, user_message: &str) {
     let tail = std::mem::take(&mut env.system_prompt_tail);
     if let Some(dirs) = env.file_skills.clone() {
-        let files =
-            crate::agent::skill_files::scan_dirs(&dirs, env.local.as_ref(), env.remote.as_deref());
-        if !env.tools.is_empty() {
-            if files.is_empty() {
-                env.tools
-                    .retain(|t| t.name != crate::agent::tools::TOOL_LOAD_SKILL);
-            } else {
-                let block = crate::agent::skill_files::roster_block(&files);
-                env.system_prompt.push_str(&block);
+        let agent_turn = !env.tools.is_empty();
+        // Chat: only a `/`-prefixed draft can dispatch (the composer sends
+        // trimmed text and `slash_dispatch_split` demands the bare prefix).
+        let maybe_dispatch = user_message.starts_with('/');
+        if agent_turn || maybe_dispatch {
+            let files = crate::agent::skill_files::scan_dirs(
+                &dirs,
+                env.local.as_ref(),
+                env.remote.as_deref(),
+            );
+            if agent_turn {
+                if files.is_empty() {
+                    env.tools
+                        .retain(|t| t.name != crate::agent::tools::TOOL_LOAD_SKILL);
+                } else {
+                    let block = crate::agent::skill_files::roster_block(&files);
+                    env.system_prompt.push_str(&block);
+                }
             }
+            env.skill_files = files;
         }
-        env.skill_files = files;
     }
     env.system_prompt.push_str(&tail);
 }
@@ -259,7 +269,8 @@ struct SlashDispatch {
 /// The user explicitly picked the skill, so no approval dialog gates the
 /// expansion — the commands the skill suggests still go through
 /// `run_command` and its own approval. The body read is fs/SFTP I/O: it
-/// runs here, BEFORE the run-state lock, never under it.
+/// runs here — after the run slot is claimed, never under the lock (the
+/// UI polls the run status every frame and must not wait on it).
 fn expand_slash_dispatch(env: &AgentEnv, typed: &str) -> Option<SlashDispatch> {
     let (skill, _rest) = crate::agent::skill_files::slash_dispatch_split(&env.skill_files, typed)?;
     let store: &dyn FileStore = match skill.scope {
@@ -267,6 +278,10 @@ fn expand_slash_dispatch(env: &AgentEnv, typed: &str) -> Option<SlashDispatch> {
         Scope::Remote => env.remote.as_deref()?,
     };
     let body = store.read(&skill.path).ok()?;
+    // The nudge names `save_memory`, so it may only ride along when that
+    // tool is actually advertised this run: memory on AND a real tool set
+    // (chat turns advertise no tools — memory alone would be dead text).
+    let memory_tools_advertised = env.memory.is_some() && !env.tools.is_empty();
     Some(SlashDispatch {
         name: skill.name.clone(),
         path: skill.path.clone(),
@@ -274,7 +289,7 @@ fn expand_slash_dispatch(env: &AgentEnv, typed: &str) -> Option<SlashDispatch> {
             skill,
             typed,
             &cap_tool_result(body),
-            env.memory.is_some(),
+            memory_tools_advertised,
         ),
     })
 }
@@ -291,17 +306,22 @@ pub fn run_agent_loop(
     // runners into one transcript. The composer disables Send while a run is
     // in flight, so this is a belt-and-braces guard (feedback watcher racing a
     // fresh user message, a slow thread spawn landing after a new turn…).
+    // The guard and the claim share one lock section: from this moment a
+    // second loop must be refused, NOT from when this one's (possibly
+    // SFTP-speed) expansion below finishes.
     {
         let mut s = lock(handle);
         if s.is_running() {
             s.error = Some("an AI turn is already running in this tab".to_string());
             return;
         }
+        s.status = RunStatus::Streaming;
     }
     let (decision_tx, decision_rx) = mpsc::channel::<ApprovalDecision>();
     // Client-side expansion of a leading `/name` dispatch: the wire prompt
     // carries the skill body, while the transcript keeps showing what the
-    // user typed. Computed before the lock (the body read is I/O).
+    // user typed. The body read is I/O — it runs AFTER the claim but never
+    // under the lock (the UI polls the run status every frame).
     let expansion = expand_slash_dispatch(env, &user_message);
     {
         let mut s = lock(handle);
@@ -312,7 +332,6 @@ pub fn run_agent_loop(
             .as_ref()
             .map_or_else(|| user_message.clone(), |d| d.prompt.clone());
         s.history.push(ChatItem::Text(ChatMessage::user(wire)));
-        s.status = RunStatus::Streaming;
         s.error = None;
         s.decisions = Some(decision_tx);
         // Run clock + clear any residue from a previous run that ended in a
@@ -790,14 +809,7 @@ fn execute_skill_file_call(
             // otherwise save_memory is not among the advertised tools and
             // the guidance would be dead text.
             let guidance = if env.memory.is_some() {
-                format!(
-                    " When the workflow finishes, use save_memory (it asks for approval \
-                     like every other write) to record what is worth reusing — root \
-                     causes, fixes, gotchas, any steps \"{}\" got wrong — and mention \
-                     the skill name so future runs surface it; matching memories appear \
-                     automatically in later prompts.",
-                    skill.name
-                )
+                crate::agent::skill_files::memory_nudge(&skill.name)
             } else {
                 String::new()
             };
@@ -2938,7 +2950,7 @@ mod tests {
         ));
         env.system_prompt = "HEAD".to_string();
         env.system_prompt_tail = "TAIL".to_string();
-        hydrate_skill_files(&mut env);
+        hydrate_skill_files(&mut env, "");
         let path = deploy.to_string_lossy().to_string();
         (env, path)
     }
@@ -3539,7 +3551,7 @@ mod tests {
             "---\ndescription: Ship it\n---\nBuild, then deploy.\n",
         );
         let mut env = hydrated_env(global, None, tool_specs());
-        hydrate_skill_files(&mut env);
+        hydrate_skill_files(&mut env, "");
 
         let p = &env.system_prompt;
         assert!(p.starts_with("HEAD"), "the head must survive untouched");
@@ -3570,7 +3582,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&global);
         let mut env = hydrated_env(global, None, tool_specs());
-        hydrate_skill_files(&mut env);
+        hydrate_skill_files(&mut env, "");
 
         assert!(
             !env.tools
@@ -3583,11 +3595,11 @@ mod tests {
     }
 
     #[test]
-    fn hydrate_fills_skill_files_for_chat_turns_without_roster_or_tool() {
+    fn hydrate_fills_skill_files_for_a_chat_slash_dispatch() {
         // Chat turns advertise no tools: no roster, no load_skill, and the
-        // prompt is still head + tail verbatim — but the scan still freezes
-        // into `skill_files`, because a `/name` slash dispatch expands
-        // client-side in chat mode too.
+        // prompt is still head + tail verbatim — but a message that starts
+        // with `/` may dispatch a skill client-side, so that case still
+        // freezes the scan into `skill_files`.
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let global = temp_dir(&format!(
             "hydrate_chat_{}",
@@ -3604,10 +3616,39 @@ mod tests {
             None,
             Scope::Local,
         ));
-        hydrate_skill_files(&mut env);
+        hydrate_skill_files(&mut env, "/deploy prod");
 
         assert_eq!(env.skill_files.len(), 1);
         assert_eq!(env.skill_files[0].name, "deploy");
+        assert_eq!(env.system_prompt, "HEADTAIL");
+        assert!(env.tools.is_empty());
+    }
+
+    #[test]
+    fn hydrate_skips_the_scan_for_a_plain_chat_message() {
+        // Chat + no leading slash: nothing can dispatch, so the (possibly
+        // SFTP-serial) scan must not run at all — `skill_files` stays empty.
+        // This is what keeps an SSH-focused chat turn from paying for the
+        // library on every message.
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let global = temp_dir(&format!(
+            "hydrate_chat_skip_{}",
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        write_skill(
+            &global,
+            "deploy.md",
+            "---\ndescription: Ship it\n---\nBuild, then deploy.\n",
+        );
+        let mut env = hydrated_env(global.clone(), None, Vec::new());
+        env.file_skills = Some(crate::agent::skill_files::SkillDirs::for_test(
+            &global,
+            None,
+            Scope::Local,
+        ));
+        hydrate_skill_files(&mut env, "why is vim slow over this ssh hop?");
+
+        assert!(env.skill_files.is_empty());
         assert_eq!(env.system_prompt, "HEADTAIL");
         assert!(env.tools.is_empty());
     }
@@ -3758,6 +3799,58 @@ mod tests {
     }
 
     #[test]
+    fn chat_expansion_omits_the_memory_nudge_agent_mode_keeps_it() {
+        // The nudge names save_memory — a tool chat turns do not advertise,
+        // even when memory itself is enabled. It must ride along only in
+        // agent turns.
+        assert!(
+            env().memory.is_some(),
+            "the test env ships memory on by default"
+        );
+
+        // Chat: no tools → the expanded text must not invent the tool.
+        let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let (mut env, _path) =
+            file_skill_env(|req| panic!("a slash dispatch must not park: {req:?}"));
+        env.tools = Vec::new();
+        let mut provider = Scripted {
+            turns: vec![outcome("Following the skill.", vec![])],
+        };
+        run_agent_loop(&mut provider, &env, &handle, "/deploy".to_string());
+        let s = handle.lock().unwrap();
+        match &s.history[0] {
+            ChatItem::Text(m) => {
+                assert!(m.content.contains("Step 1: build."));
+                assert!(
+                    !m.content.contains("save_memory"),
+                    "chat turns have no save_memory tool: {}",
+                    m.content
+                );
+            }
+            other => panic!("expected a text item, got {other:?}"),
+        }
+
+        // Agent: tools advertised → the nudge still rides along.
+        let handle2: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
+        let (env2, _path2) =
+            file_skill_env(|req| panic!("a slash dispatch must not park: {req:?}"));
+        assert!(!env2.tools.is_empty());
+        let mut provider2 = Scripted {
+            turns: vec![outcome("Following the skill.", vec![])],
+        };
+        run_agent_loop(&mut provider2, &env2, &handle2, "/deploy".to_string());
+        let s2 = handle2.lock().unwrap();
+        match &s2.history[0] {
+            ChatItem::Text(m) => assert!(
+                m.content.contains("save_memory"),
+                "agent turns keep the nudge: {}",
+                m.content
+            ),
+            other => panic!("expected a text item, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn slash_expansion_caps_the_body_like_load_skill() {
         let handle: AgentRunHandle = Arc::new(Mutex::new(AgentRunState::default()));
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -3779,7 +3872,7 @@ mod tests {
             None,
             Scope::Local,
         ));
-        hydrate_skill_files(&mut env);
+        hydrate_skill_files(&mut env, "");
         let mut provider = Scripted {
             turns: vec![outcome("Ok.", vec![])],
         };
@@ -3797,7 +3890,7 @@ mod tests {
         // not strip, and not splice; the capability filter owns the strip.
         let mut env = hydrated_env("/nonexistent/portal-skills".to_string(), None, tool_specs());
         env.file_skills = None;
-        hydrate_skill_files(&mut env);
+        hydrate_skill_files(&mut env, "");
 
         assert!(env.skill_files.is_empty());
         assert_eq!(env.system_prompt, "HEADTAIL");
