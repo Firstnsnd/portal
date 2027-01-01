@@ -13,6 +13,15 @@ use crate::ui::widgets;
 /// state while visible (cheap enough per probe, pointless per frame).
 const NOTIFY_STATUS_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Shared widths for the settings page's form controls — every field sits on
+/// the `widgets` framed input style at one of these widths, so rows from
+/// different sections align.
+const SETTINGS_FIELD_W: f32 = 300.0;
+/// Width of the inline scope-value input (sits on the same row as its combo).
+const SETTINGS_INLINE_W: f32 = 180.0;
+/// Height cap of the nested memory-entry list (it scrolls internally).
+const MEMORY_LIST_MAX_H: f32 = 240.0;
+
 /// Compact relative label for a memory entry's last-used time (unix secs):
 /// sub-day deltas render as a short `5m`-style chip, older entries fall back
 /// to a plain date. Display only — matches the app's other hand-rolled time
@@ -308,16 +317,12 @@ impl PortalApp {
         ui.horizontal(|ui| {
             ui.label(widgets::field_label(lang.t("custom_font"), theme));
             ui.add_space(SPACE_SM);
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.custom_font_path)
-                    .hint_text(
-                        egui::RichText::new("/path/to/font.ttf")
-                            .color(theme.hint_color())
-                            .italics(),
-                    )
-                    .desired_width(300.0)
-                    .font(egui::FontId::proportional(13.0))
-                    .text_color(theme.fg_primary),
+            let resp = widgets::fixed_input(
+                ui,
+                &mut self.custom_font_path,
+                "/path/to/font.ttf",
+                SETTINGS_FIELD_W,
+                theme,
             );
             if resp.lost_focus() {
                 self.fonts_dirty = true;
@@ -649,12 +654,12 @@ impl PortalApp {
         ui.horizontal(|ui| {
             ui.label(widgets::field_label(lang.t("llm_base_url"), theme));
             ui.add_space(SPACE_SM);
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.settings.llm.base_url)
-                    .hint_text(base_url_hint)
-                    .desired_width(280.0)
-                    .font(egui::FontId::proportional(FONT_BASE))
-                    .text_color(theme.fg_primary),
+            let resp = widgets::fixed_input(
+                ui,
+                &mut self.settings.llm.base_url,
+                base_url_hint,
+                SETTINGS_FIELD_W,
+                theme,
             );
             if resp.lost_focus() {
                 *changed = true;
@@ -665,12 +670,12 @@ impl PortalApp {
         ui.horizontal(|ui| {
             ui.label(widgets::field_label(lang.t("llm_model"), theme));
             ui.add_space(SPACE_SM);
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.settings.llm.model)
-                    .hint_text("gpt-4o / claude-sonnet-4-5")
-                    .desired_width(280.0)
-                    .font(egui::FontId::proportional(FONT_BASE))
-                    .text_color(theme.fg_primary),
+            let resp = widgets::fixed_input(
+                ui,
+                &mut self.settings.llm.model,
+                "gpt-4o / claude-sonnet-4-5",
+                SETTINGS_FIELD_W,
+                theme,
             );
             if resp.lost_focus() {
                 *changed = true;
@@ -681,27 +686,19 @@ impl PortalApp {
         ui.horizontal(|ui| {
             ui.label(widgets::field_label(lang.t("llm_api_key"), theme));
             ui.add_space(SPACE_SM);
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.llm_key_draft)
-                    .password(true)
-                    .hint_text(if self.settings.llm.has_api_key {
-                        "••••••••"
-                    } else {
-                        ""
-                    })
-                    .desired_width(220.0)
-                    .font(egui::FontId::proportional(FONT_BASE))
-                    .text_color(theme.fg_primary),
+            widgets::fixed_password_input(
+                ui,
+                &mut self.llm_key_draft,
+                if self.settings.llm.has_api_key {
+                    "••••••••"
+                } else {
+                    ""
+                },
+                SETTINGS_FIELD_W,
+                theme,
             );
             let save_clicked = ui
-                .add(
-                    egui::Button::new(
-                        egui::RichText::new(lang.t("llm_api_key_save"))
-                            .color(theme.fg_primary)
-                            .size(FONT_BASE),
-                    )
-                    .min_size(egui::vec2(52.0, 26.0)),
-                )
+                .add(widgets::primary_button(lang.t("llm_api_key_save"), theme))
                 .clicked();
             if save_clicked && !self.llm_key_draft.trim().is_empty() {
                 // Storing the AI API key writes the OS keychain — owner-gated
@@ -714,7 +711,6 @@ impl PortalApp {
                     self.store_llm_key_from_draft();
                 }
             }
-            let _ = resp;
         });
 
         ui.horizontal(|ui| {
@@ -725,14 +721,10 @@ impl PortalApp {
             );
             let clear_clicked = self.settings.llm.has_api_key
                 && ui
-                    .add(
-                        egui::Button::new(
-                            egui::RichText::new(lang.t("llm_api_key_clear"))
-                                .color(theme.fg_dim)
-                                .size(FONT_SM),
-                        )
-                        .frame(false),
-                    )
+                    .add(widgets::text_button(
+                        lang.t("llm_api_key_clear"),
+                        theme.fg_dim,
+                    ))
                     .clicked();
             if clear_clicked
                 && self.owner_gate_or_request(
@@ -749,6 +741,8 @@ impl PortalApp {
         // focused terminal at send time (terminal/digest.rs). Read fresh
         // from settings each frame — the next send picks the toggle up
         // with no restart.
+        ui.add_space(SPACE_LG);
+        ui.separator();
         ui.add_space(SPACE_SM);
         let digest = ui.checkbox(
             &mut self.settings.ai_terminal_context,
@@ -784,6 +778,9 @@ impl PortalApp {
                 .size(FONT_SM),
         );
 
+        ui.add_space(SPACE_LG);
+        ui.separator();
+        ui.add_space(SPACE_SM);
         self.render_memory_manager(ctx, ui, theme, lang, changed);
     }
 
@@ -800,7 +797,6 @@ impl PortalApp {
         lang: crate::ui::i18n::Language,
         changed: &mut bool,
     ) {
-        ui.add_space(SPACE_SM);
         let mem_toggle = ui.checkbox(&mut self.settings.ai_memory_enabled, lang.t("ai_memory"));
         if mem_toggle.changed() {
             *changed = true;
@@ -835,7 +831,7 @@ impl PortalApp {
         }
 
         egui::ScrollArea::vertical()
-            .max_height(240.0)
+            .max_height(MEMORY_LIST_MAX_H)
             .show(ui, |ui| {
                 if entries.is_empty() {
                     ui.label(
@@ -846,59 +842,129 @@ impl PortalApp {
                     return;
                 }
                 for e in &entries {
-                    let row = ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("#{}", e.id))
-                                .color(theme.accent)
-                                .size(FONT_SM),
+                    // Two-line house row (§3.7): the entry text on top
+                    // (FONT_BASE), `#id · scope · uses · last-used` beneath
+                    // (FONT_XS). Painter-side layout inside an exact-size
+                    // allocation — the keychain row idiom.
+                    let width = ui.available_width();
+                    let (rect, row) = ui.allocate_exact_size(
+                        egui::vec2(width, LIST_ROW_HEIGHT),
+                        egui::Sense::hover(),
+                    );
+                    widgets::row_hover(ui, rect, row.hovered(), theme);
+
+                    let text_x = rect.min.x + SPACE_MD;
+                    let icon_side = 16.0;
+                    let icon_rect = egui::Rect::from_center_size(
+                        egui::pos2(rect.right() - SPACE_MD - icon_side / 2.0, rect.center().y),
+                        egui::vec2(icon_side, icon_side),
+                    );
+
+                    // Line 1: the entry text, budgeted so it cannot run
+                    // under the delete icon.
+                    let text_galley = widgets::truncate_galley(
+                        ui,
+                        &e.text,
+                        egui::FontId::proportional(FONT_BASE),
+                        theme.fg_primary,
+                        icon_rect.left() - SPACE_SM - text_x,
+                    );
+                    ui.painter().galley(
+                        egui::pos2(text_x, rect.min.y + 18.0 - text_galley.size().y * 0.5),
+                        text_galley,
+                        theme.fg_primary,
+                    );
+
+                    // Line 2: the metadata run, painted segment by segment so
+                    // the last-used chip can flag staleness in warning color;
+                    // a run that would reach the delete icon clips with an
+                    // ellipsis.
+                    let last_color = if memory_is_stale(e.last_used_at) {
+                        theme.warning
+                    } else {
+                        theme.fg_dim
+                    };
+                    let font = egui::FontId::proportional(FONT_XS);
+                    let meta = [
+                        (format!("#{}", e.id), theme.fg_dim),
+                        (e.scope.label().to_owned(), theme.fg_dim),
+                        (memory_use_label(e.use_count, &lang), theme.fg_dim),
+                        (memory_last_used(e.last_used_at), last_color),
+                    ];
+                    let dot =
+                        ui.painter()
+                            .layout_no_wrap(" · ".to_owned(), font.clone(), theme.fg_dim);
+                    let mut x = text_x;
+                    let meta_budget = icon_rect.left() - SPACE_SM - x;
+                    let meta_y = rect.min.y + 34.0;
+                    let mut clipped = false;
+                    for (i, (text, color)) in meta.iter().enumerate() {
+                        let galley =
+                            ui.painter()
+                                .layout_no_wrap(text.clone(), font.clone(), *color);
+                        let (w, h) = (galley.size().x, galley.size().y);
+                        let advance = w + if i == 0 { 0.0 } else { dot.size().x };
+                        if x + advance > meta_budget {
+                            clipped = true;
+                            break;
+                        }
+                        if i > 0 {
+                            ui.painter().galley(
+                                egui::pos2(x, meta_y - dot.size().y * 0.5),
+                                dot.clone(),
+                                theme.fg_dim,
+                            );
+                            x += dot.size().x;
+                        }
+                        ui.painter()
+                            .galley(egui::pos2(x, meta_y - h * 0.5), galley, *color);
+                        x += w;
+                    }
+                    if clipped {
+                        let ell = ui
+                            .painter()
+                            .layout_no_wrap("…".to_string(), font, theme.fg_dim);
+                        ui.painter().galley(
+                            egui::pos2(x, meta_y - ell.size().y * 0.5),
+                            ell,
+                            theme.fg_dim,
                         );
-                        // Clip to one row — entries are stored single-line
-                        // (whitespace-collapsed at add time) but can be long.
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&e.text)
-                                    .color(theme.fg_primary)
-                                    .size(FONT_SM),
-                            )
-                            .truncate(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(widgets::danger_button(lang.t("delete"), theme))
-                                .clicked()
-                            {
-                                self.ai_memory_confirm_delete = Some(e.id);
-                            }
-                            // Injection count since creation — how much the
-                            // entry actually earns its place.
-                            ui.label(
-                                egui::RichText::new(memory_use_label(e.use_count, &lang))
-                                    .color(theme.fg_dim)
-                                    .size(FONT_SM),
-                            );
-                            // Long-unused entries read in warning color — a
-                            // prune hint, not an error.
-                            let last_color = if memory_is_stale(e.last_used_at) {
-                                theme.warning
-                            } else {
-                                theme.fg_dim
-                            };
-                            ui.label(
-                                egui::RichText::new(memory_last_used(e.last_used_at))
-                                    .color(last_color)
-                                    .size(FONT_SM),
-                            );
-                            ui.label(
-                                egui::RichText::new(e.scope.label())
-                                    .color(theme.fg_dim)
-                                    .size(FONT_SM),
-                            );
-                        });
-                    });
+                    }
+
+                    // Row-edge delete: the trash icon, dim at rest and red on
+                    // hover — the shared icon_button treatment, drawn inline
+                    // (interact + paint) so it can pin inside the row already
+                    // allocated above.
+                    let trash = ui
+                        .interact(
+                            icon_rect,
+                            ui.id().with("ai_memory_delete").with(e.id),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if trash.hovered() {
+                        ui.painter()
+                            .rect_filled(icon_rect, RADIUS_CONTROL, theme.hover_bg);
+                    }
+                    icons::paint_in_rect(
+                        ui.painter(),
+                        icon_rect,
+                        Icon::Trash2,
+                        IconStyle::INLINE,
+                        if trash.hovered() {
+                            theme.red
+                        } else {
+                            theme.fg_dim
+                        },
+                    );
+                    if trash.clicked() {
+                        self.ai_memory_confirm_delete = Some(e.id);
+                    }
+
                     // Reverse attribution hover: which skills' last load
                     // this entry was part of. Silent when none.
                     if let Some(hint) = memory_influenced_by(&skill_stats, e.id, &lang) {
-                        row.response.on_hover_text(hint);
+                        row.on_hover_text(hint);
                     }
                 }
             });
@@ -918,12 +984,11 @@ impl PortalApp {
                 .size(FONT_SM)
                 .strong(),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut self.ai_memory_draft)
-                .hint_text(lang.t("ai_memory_new_entry"))
-                .desired_width(ui.available_width().min(420.0))
-                .font(egui::FontId::proportional(FONT_BASE))
-                .text_color(theme.fg_primary),
+        widgets::text_input(
+            ui,
+            &mut self.ai_memory_draft,
+            lang.t("ai_memory_new_entry"),
+            theme,
         );
         ui.horizontal(|ui| {
             ui.label(widgets::field_label(lang.t("ai_memory_scope"), theme));
@@ -953,12 +1018,12 @@ impl PortalApp {
                 });
             // Host/dir bindings take a value (global ignores it).
             if self.ai_memory_scope != 0 {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.ai_memory_scope_value)
-                        .hint_text(lang.t("ai_memory_scope_value"))
-                        .desired_width(180.0)
-                        .font(egui::FontId::proportional(FONT_BASE))
-                        .text_color(theme.fg_primary),
+                widgets::fixed_input(
+                    ui,
+                    &mut self.ai_memory_scope_value,
+                    lang.t("ai_memory_scope_value"),
+                    SETTINGS_INLINE_W,
+                    theme,
                 );
             }
             if ui
@@ -1477,16 +1542,12 @@ impl PortalApp {
             ui.horizontal(|ui| {
                 ui.label(widgets::field_label(lang.t("zmodem_download_dir"), theme));
                 ui.add_space(SPACE_SM);
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.zmodem_download_dir)
-                        .hint_text(
-                            egui::RichText::new("~/Downloads")
-                                .color(theme.hint_color())
-                                .italics(),
-                        )
-                        .desired_width(300.0)
-                        .font(egui::FontId::proportional(13.0))
-                        .text_color(theme.fg_primary),
+                let resp = widgets::fixed_input(
+                    ui,
+                    &mut self.zmodem_download_dir,
+                    "~/Downloads",
+                    SETTINGS_FIELD_W,
+                    theme,
                 );
                 if resp.changed() || resp.lost_focus() {
                     *changed = true;

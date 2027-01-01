@@ -480,14 +480,15 @@ pub fn text_area(
     }
 }
 
-/// Fixed-width input for inline use
+/// Fixed-width input for inline use. Like [`text_input`], it hands back the
+/// inner TextEdit's response so callers can key on `lost_focus`/`changed`.
 pub fn fixed_input(
     ui: &mut egui::Ui,
     content: &mut String,
     hint: &str,
     width: f32,
     theme: &ThemeColors,
-) {
+) -> egui::Response {
     let mut inner = None;
     let frame = egui::Frame::none()
         .fill(theme.bg_secondary)
@@ -507,16 +508,18 @@ pub fn fixed_input(
     if let Some(inner) = inner.as_ref() {
         input_focus_ring(ui, frame.response.rect, inner, theme);
     }
+    inner.expect("the frame's closure always runs")
 }
 
-/// Fixed-width password input for inline use
+/// Fixed-width password input for inline use. Returns the inner response,
+/// like [`fixed_input`].
 pub fn fixed_password_input(
     ui: &mut egui::Ui,
     content: &mut String,
     hint: &str,
     width: f32,
     theme: &ThemeColors,
-) {
+) -> egui::Response {
     let mut inner = None;
     let frame = egui::Frame::none()
         .fill(theme.bg_secondary)
@@ -537,6 +540,7 @@ pub fn fixed_password_input(
     if let Some(inner) = inner.as_ref() {
         input_focus_ring(ui, frame.response.rect, inner, theme);
     }
+    inner.expect("the frame's closure always runs")
 }
 
 // ============================================================================

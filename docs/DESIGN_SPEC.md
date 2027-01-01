@@ -151,6 +151,8 @@ RADIUS_SURFACE = 8.0; // rounded-lg：一切表面——对话框、菜单、toa
 - **路径文本一律 monospace**（app 级惯例：sftp 面包屑/permissions、editor 目录标签、工具卡路径、diff 文件名）——prose 前缀可保持比例字体，路径段单独一枚 galley 用 `FontId::monospace`（先例：技能库 footer 的"前缀 + mono 路径"两段布局）；同串内截断只用一种省略号机制（中缀 `shorten_path` 按像素预算动态取字数，像素截断只兜底），杜绝双省略号。
 - 已是目标形态、不动的既有习语：SFTP 拖放目标 `accent_alpha(15)` wash、replay 行 armed `error_dim`/ticked `accent_alpha(15)` 填充、SFTP 列焦点条。
 - 输入框焦点环：五个输入包装（`text_input`/`password_input`/`text_area`/`fixed_input`/`fixed_password_input`）在 `has_focus() || hovered()` 时画 1px `focus_ring` 描边（`INPUT_ROUNDING`）。
+- **表单控件一律走 `widgets` 共享家族**（2027-01 设置页统一后确立）：按钮只用 `primary_button`/`secondary_button`/`danger_button`/`text_button`/`icon_button`，禁止手搓 `egui::Button`；输入只用 `text_input` 家族——设置页内联行用 `fixed_input`/`fixed_password_input`（字段宽统一 `SETTINGS_FIELD_W` 300，行内小字段 `SETTINGS_INLINE_W` 180）、抽屉堆叠表单用 `form_field` + `text_input`。裸 `TextEdit` 仅限特殊形态（composer、多行编辑器）。`fixed_input`/`fixed_password_input` 返回内层 `Response`，`lost_focus → *changed` 语义照旧。
+- 列表行删除动作 = 行右缘 `icon_button`（Trash2，静态 `fg_dim`、悬停变红 + `row_hover` 洗底），不再用每行常驻 `danger_button`（先例：AI 记忆管理行；行内手绘互斥于预分配行几何时按 `icon_button` 同款行为 inline 实现）。
 
 ### 3.8 图标规范（Lucide + epaint 矢量）
 
